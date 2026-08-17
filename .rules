@@ -1,0 +1,102 @@
+# TypeScript / JavaScript coding guidelines
+
+* Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.
+* Do not write organizational or comments that summarize the code. Comments should only be written in order to explain "why" the code is written in some way in the case there is a reason that is tricky / non-obvious.
+* Prefer implementing functionality in existing files unless it is a new logical component. Avoid creating many small files/modules.
+* Write TypeScript, not JavaScript. Plain `.js`/`.mjs` files only where a tool requires them.
+* Code must pass `tsc` with `strict` enabled, including `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`.
+* Avoid `any`. Use `unknown` and narrow it with type guards. Avoid non-null assertions (`!`) and `as` casts unless the invariant is proven nearby; if a cast is necessary, explain why in a comment.
+* Never use `@ts-ignore`. If suppressing a type error is truly unavoidable, use `@ts-expect-error` with a reason.
+* Annotate the parameter and return types of exported functions. Let TypeScript infer local variables.
+* Use `import type` / `export type` for type-only imports and exports.
+* Prefer `type` aliases and discriminated unions for data. Use `interface` only for shapes meant to be extended or merged. Avoid `enum`; use string literal unions or `as const` objects.
+* Use ES modules only: no `require`, no `module.exports`, no namespaces. Prefer named exports over default exports, except where a convention requires a default export (e.g. `page.tsx`, `layout.tsx`, `spark.config.ts`).
+* Server code must stick to web-standard APIs (`fetch`, `Request`/`Response`, Web Streams, Web Crypto, `URL`, `TextEncoder`). Do not import `node:*` modules or rely on `Buffer` or `process` outside build tooling and tests.
+* Never silently discard errors. Always handle them appropriately:
+  - Let errors propagate when the caller should handle them.
+  - Do not write empty `catch {}` blocks or catch-and-ignore; if an error must not stop execution, log it with enough context to be visible.
+  - Use explicit handling with custom logic when recovery is possible.
+  - Throw `Error` instances (or subclasses), never strings or plain objects. Pass the original error as `cause` when wrapping.
+  - Example: avoid `try { await doThing(); } catch {}` - let it throw, or log and rethrow.
+* Never leave promises floating. `await` them, return them, or explicitly hand them to something that handles rejection. Use `void` only for fire-and-forget calls whose rejection is handled inside the callee.
+* Be careful with operations that may yield `undefined` (array indexing, `Map.get`, optional properties, `find`). Handle the missing case explicitly instead of assuming presence.
+* When implementing operations that may fail (I/O, network, parsing), ensure errors propagate or are surfaced meaningfully to the caller/user, rather than failing silently. Validate untrusted input (request bodies, params, config files) at the boundary.
+* Use `const` by default and `let` only when reassignment is needed. Never use `var`.
+* Use `===` and `!==`. Use `??` rather than `||` for defaults, so that `0`, `''` and `false` are kept.
+* Prefer immutable updates (spread, `map`, `filter`) over mutating shared objects or arrays. Do not mutate function arguments.
+* Use template literals for string building rather than concatenation.
+* Avoid creative additions unless explicitly requested.
+* Use full words for variable names (no abbreviations like "q" for "queue", "e" for "error" or "res" for "response").
+* Follow the usual naming conventions: `camelCase` for variables and functions, `PascalCase` for types and React components, `UPPER_SNAKE_CASE` for module-level constants. File names are `kebab-case`, except where a framework convention fixes them.
+* React:
+  - Write function components and hooks only; no class components except error boundaries.
+  - Follow the Rules of Hooks, and keep effects for synchronizing with external systems, not for deriving state.
+  - Keep `"use client"` boundaries as low in the tree as possible. Server components must not import client-only code, and client components must not import server-only modules (`spark:native/*`, `spark:plugin/*`).
+  - Props passed from server to client components must be serializable.
+* Use `using` / `await using` or `try`/`finally` for resources that need cleanup (readers, locks, timers, subscriptions), and pass an `AbortSignal` through async APIs that can be cancelled.
+* Capture values explicitly in closures and async callbacks, rather than relying on variables that may change before the callback runs.
+  Example:
+  ```ts
+  function makeHandlers(items: readonly Item[]): Array<() => void> {
+    return items.map((item) => () => process(item));
+  }
+  ```
+
+
+# Rust coding guidelines
+
+* Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.
+* Do not write organizational or comments that summarize the code. Comments should only be written in order to explain "why" the code is written in some way in the case there is a reason that is tricky / non-obvious.
+* Prefer implementing functionality in existing files unless it is a new logical component. Avoid creating many small files.
+* Avoid using functions that panic like `unwrap()`, instead use mechanisms like `?` to propagate errors.
+* Be careful with operations like indexing which may panic if the indexes are out of bounds.
+* Never silently discard errors with `let _ =` on fallible operations. Always handle errors appropriately:
+  - Propagate errors with `?` when the calling function should handle them
+  - Use `.log_err()` or similar when you need to ignore errors but want visibility
+  - Use explicit error handling with `match` or `if let Err(...)` when you need custom logic
+  - Example: avoid `let _ = client.request(...).await?;` - use `client.request(...).await?;` instead
+* When implementing async operations that may fail, ensure errors propagate to the UI layer so users get meaningful feedback.
+* Never create files with `mod.rs` paths - prefer `src/some_module.rs` instead of `src/some_module/mod.rs`.
+* When creating new crates, prefer specifying the library root path in `Cargo.toml` using `[lib] path = "...rs"` instead of the default `lib.rs`, to maintain consistent and descriptive naming (e.g., `gpui.rs` or `main.rs`).
+* Avoid creative additions unless explicitly requested
+* Use full words for variable names (no abbreviations like "q" for "queue")
+* Use variable shadowing to scope clones in async contexts for clarity, minimizing the lifetime of borrowed references.
+  Example:
+  ```rust
+  executor.spawn({
+      let task_ran = task_ran.clone();
+      async move {
+          *task_ran.borrow_mut() = true;
+      }
+  });
+  ```
+
+
+# Copyright headers
+
+* Every source file (Rust, TypeScript, JavaScript, CSS, shell scripts) starts with the project's copyright header. The only exceptions are files that cannot carry comments (e.g. JSON) and generated files.
+* Use the comment syntax of the file's language and keep the wording exactly as below. In Rust and TypeScript the header uses `//` line comments:
+  ```rust
+  //
+  // This source file is part of the Spark open source project.
+  //
+  // Copyright (c) 2026 Jaldis B.V.
+  //
+  // Licensed under the MIT OR Apache-2.0 license (the "License");
+  // you may not use this file except in compliance with the License.
+  // You may obtain a copy of the License at
+  //
+  //     https://opensource.org/licenses/MIT
+  //     https://www.apache.org/licenses/LICENSE-2.0
+  //
+  // Unless required by applicable law or agreed to in writing, software
+  // distributed under the License is distributed on an "AS IS" BASIS,
+  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  // See the License for the specific language governing permissions and
+  // limitations under the License.
+  //
+  ```
+* Leave one blank line between the header and the first line of code.
+* In shell scripts, the header follows the shebang line and uses `#` comments.
+* Keep the year a file was first added. Do not update it on later edits.
+* Do not name other projects in headers or comments, including where code was adapted from.

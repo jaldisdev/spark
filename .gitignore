@@ -1,0 +1,49 @@
+# Rust
+target/
+# Cargo.lock is committed deliberately: the repository ships the `spark`
+# binary, so every build should resolve to the same dependency versions, and a
+# dependency bump should arrive as a reviewable change rather than happening
+# silently on whichever machine builds next.
+
+# Generated before `cargo build`: the V8 startup snapshot and the React
+# builds bundled into ESM for the embedded runtime
+crates/*/snapshots/*.bin
+crates/*/src/**/react/vendor/
+
+# Node / pnpm
+node_modules/
+.pnpm-store/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+
+# Node-API addons and the per-platform binary packages filled in by CI
+*.node
+packages/*/bin/
+packages/spark-*/
+
+# Build output
+dist/
+.spark/
+
+# Tests and benchmarks
+coverage/
+test-results/
+playwright-report/
+playwright/.cache/
+benchmark/logs/
+
+# Editors
+.zed/
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# macOS
+.DS_Store
+
+# Environment
+.env
+.env.*
+!.env.example
