@@ -47,17 +47,10 @@ base64 = "0.23.1"
 # Metrics
 prometheus = { version = "0.14.0", default-features = false }
 
-# Routing
-regex = "1.12.3"
-
-# Serialization
-serde = { version = "1.0.229", features = ["derive"] }
-
 # Utility
 bytes = "1.12.1"
 httpdate = "1.0.3"
 mime_guess = "2.0.5"
-percent-encoding = "2.3.2"
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = "2.0.20"
 time = { version = "0.3.55", features = ["formatting", "macros"] }

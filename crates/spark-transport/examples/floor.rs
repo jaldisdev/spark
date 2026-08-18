@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(unix)]
         unix: None,
         quic: Vec::new(),
-        metrics: Vec::new(),
+        metrics: Default::default(),
     };
 
     // `st` builds a current-thread runtime, the shape Granian serves its

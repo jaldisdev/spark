@@ -48,7 +48,7 @@ use crate::transport::{
 };
 use crate::websocket::{self, HandshakeOutcome, WebSocketHandshake};
 
-/// State shared by every connection a worker serves.
+/// State shared by every connection the server serves.
 #[derive(Debug)]
 pub struct ConnectionContext<D: Dispatch> {
     dispatch: D,

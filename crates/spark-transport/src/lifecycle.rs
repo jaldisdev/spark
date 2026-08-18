@@ -54,7 +54,7 @@ pub enum LoggingError {
 
 /// Install the process-wide log subscriber.
 ///
-/// Called once per worker. A second call is a no-op rather than an error,
+/// Called once at startup. A second call is a no-op rather than an error,
 /// because an embedding process may already have installed its own subscriber
 /// and taking it over would silently redirect its logs.
 pub fn init_tracing(config: &LoggingConfig) -> Result<(), LoggingError> {

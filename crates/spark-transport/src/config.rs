@@ -251,10 +251,9 @@ pub struct ServerConfig {
     pub http: HttpVersion,
     pub websockets: bool,
     pub webtransport: bool,
-    pub workers: usize,
     pub runtime_threads: usize,
     pub backlog: u32,
-    /// Upper bound on simultaneously served connections per worker. Connections
+    /// Upper bound on simultaneously served connections. Connections
     /// beyond it wait for a slot rather than being dropped.
     pub max_concurrent_connections: Option<usize>,
     /// Per-session datagram ring depth. The oldest datagram is dropped when full.
@@ -283,7 +282,6 @@ impl Default for ServerConfig {
             http: HttpVersion::default(),
             websockets: true,
             webtransport: true,
-            workers: 1,
             runtime_threads: 2,
             backlog: 1024,
             max_concurrent_connections: None,
@@ -329,7 +327,6 @@ impl ServerConfig {
         }
 
         for (field, value) in [
-            ("workers", self.workers),
             ("runtime_threads", self.runtime_threads),
             ("datagram_queue_capacity", self.datagram_queue_capacity),
             ("stream_queue_capacity", self.stream_queue_capacity),
@@ -398,23 +395,6 @@ mod tests {
         };
         config.validate().expect("http/3 with tls is valid");
         assert!(config.webtransport);
-    }
-
-    #[test]
-    fn zero_workers_is_rejected() {
-        let mut config = ServerConfig {
-            http: HttpVersion::Http1,
-            workers: 0,
-            ..Default::default()
-        };
-        assert_eq!(
-            config.validate(),
-            Err(ConfigError::TooSmall {
-                field: "workers",
-                minimum: 1,
-                value: 0
-            })
-        );
     }
 
     #[test]

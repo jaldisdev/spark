@@ -69,8 +69,6 @@ pub enum ExporterError {
         #[source]
         source: io::Error,
     },
-    #[error("{workers} workers need {workers} consecutive ports, which do not fit")]
-    TooManyWorkers { workers: usize },
 }
 
 /// Where and whether to expose metrics.
@@ -95,7 +93,7 @@ impl Default for ExporterConfig {
 
 /// A bound metrics listener, not yet serving.
 ///
-/// Binding happens before workers are forked, exactly as the application's own
+/// Binding happens before serving starts, exactly as the application's own
 /// sockets do, so a port clash is one clear error at startup.
 #[derive(Debug, Default)]
 pub struct BoundExporter {
@@ -113,57 +111,6 @@ impl BoundExporter {
     pub fn is_empty(&self) -> bool {
         self.listeners.is_empty()
     }
-
-    /// Duplicate the descriptors so a forked worker owns its own.
-    pub fn duplicate(&self) -> io::Result<Self> {
-        Ok(Self {
-            listeners: self
-                .listeners
-                .iter()
-                .map(|listener| listener.try_clone())
-                .collect::<io::Result<Vec<_>>>()?,
-        })
-    }
-}
-
-/// Bind one exporter per worker, or nothing at all when it is switched off.
-///
-/// Workers are separate processes with separate counters, so they cannot share
-/// a port: a scrape would be answered by whichever worker happened to accept
-/// it, and the numbers would jump between workers from one scrape to the next.
-/// Each worker gets `port + its index` instead, and a scraper is pointed at all
-/// of them and sums what it finds.
-///
-/// Binding happens here, in the parent, so a clash is one error at startup
-/// rather than one per worker after the process appears to have started.
-pub fn bind_workers(
-    config: &ExporterConfig,
-    workers: usize,
-) -> Result<Vec<BoundExporter>, ExporterError> {
-    if !config.enabled {
-        return Ok(Vec::new());
-    }
-
-    let mut bound = Vec::with_capacity(workers.max(1));
-    for index in 0..workers.max(1) {
-        let offset = u16::try_from(index).map_err(|_| ExporterError::TooManyWorkers { workers })?;
-        let port = if config.port == 0 {
-            // A kernel-chosen port cannot be offset; each worker simply gets
-            // one of its own.
-            0
-        } else {
-            config
-                .port
-                .checked_add(offset)
-                .ok_or(ExporterError::TooManyWorkers { workers })?
-        };
-        bound.push(bind(&ExporterConfig {
-            port,
-            ..config.clone()
-        })?);
-    }
-
-    Ok(bound)
 }
 
 /// Bind a single exporter, or nothing at all when it is switched off.
@@ -389,83 +336,5 @@ mod tests {
         .expect_err("a second bind on the same port must fail");
 
         assert!(matches!(error, ExporterError::Bind { .. }));
-    }
-
-    #[test]
-    fn every_worker_gets_a_port_of_its_own() {
-        let bound = bind_workers(&enabled_on_ephemeral(), 3).expect("binding must work");
-
-        assert_eq!(bound.len(), 3);
-        let ports: std::collections::BTreeSet<u16> = bound
-            .iter()
-            .flat_map(|exporter| exporter.addresses())
-            .map(|address| address.port())
-            .collect();
-        assert_eq!(ports.len(), 3, "workers must not share a port");
-    }
-
-    #[test]
-    fn worker_ports_follow_on_from_the_configured_one() {
-        // Asking the kernel for a port, releasing it and then asking for that
-        // exact number is a race: anything else on the machine may take it in
-        // between, including another test in this binary. What is being tested
-        // is that the second worker lands one port above the first, so a few
-        // attempts with a fresh base each time is the honest way to get a base
-        // that is free rather than a flake once a run.
-        let mut last: Option<ExporterError> = None;
-
-        for _ in 0..16 {
-            let first = bind(&enabled_on_ephemeral()).expect("binding must work");
-            let base = first.addresses()[0].port();
-            drop(first);
-
-            match bind_workers(
-                &ExporterConfig {
-                    enabled: true,
-                    host: "localhost".to_owned(),
-                    port: base,
-                },
-                2,
-            ) {
-                Ok(bound) => {
-                    assert_eq!(bound[0].addresses()[0].port(), base);
-                    assert_eq!(bound[1].addresses()[0].port(), base + 1);
-                    return;
-                }
-                Err(error) => last = Some(error),
-            }
-        }
-
-        panic!("no free consecutive pair of ports in 16 attempts: {last:?}");
-    }
-
-    #[test]
-    fn no_worker_binds_anything_when_it_is_switched_off() {
-        let bound = bind_workers(&ExporterConfig::default(), 4).expect("binding nothing works");
-
-        assert!(bound.is_empty());
-    }
-
-    #[test]
-    fn a_port_range_that_does_not_fit_is_reported() {
-        let error = bind_workers(
-            &ExporterConfig {
-                enabled: true,
-                host: "localhost".to_owned(),
-                port: u16::MAX,
-            },
-            4,
-        )
-        .expect_err("a range past the last port must fail");
-
-        assert!(matches!(error, ExporterError::TooManyWorkers { .. }));
-    }
-
-    #[test]
-    fn descriptors_can_be_duplicated_for_a_worker() {
-        let bound = bind(&enabled_on_ephemeral()).expect("binding must work");
-        let copy = bound.duplicate().expect("duplicating must work");
-
-        assert_eq!(bound.addresses(), copy.addresses());
     }
 }

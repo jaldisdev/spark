@@ -19,10 +19,8 @@
 
 //! Socket binding and accept loops.
 //!
-//! Binding is separated from serving because the two happen in different
-//! processes: the parent binds every socket once, so a port clash is reported
-//! exactly once and before any worker exists, and each worker then serves the
-//! descriptors it inherited.
+//! Binding is separated from serving so that a port clash is reported once, as
+//! a clear startup error, before anything starts accepting.
 
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -83,12 +81,8 @@ pub struct BoundSockets {
     pub unix: Option<std::os::unix::net::UnixListener>,
     /// UDP sockets for QUIC, bound only when HTTP/3 is enabled.
     pub quic: Vec<std::net::UdpSocket>,
-    /// One metrics listener per worker, each on a port of its own. Empty
-    /// unless observability is switched on.
-    ///
-    /// A forked worker keeps only the entry for its own index; a process that
-    /// serves this set directly serves everything in it.
-    pub metrics: Vec<BoundExporter>,
+    /// The metrics listener. Empty unless observability is switched on.
+    pub metrics: BoundExporter,
 }
 
 impl BoundSockets {
@@ -115,10 +109,9 @@ impl BoundSockets {
 
 /// Bind every socket the configuration calls for.
 ///
-/// `SO_REUSEPORT` is deliberately not set. Workers inherit these descriptors
-/// rather than binding their own, so nothing needs it — and leaving it off is
-/// what makes a port that is already taken fail here, loudly, instead of
-/// quietly starting a second server alongside the first.
+/// `SO_REUSEPORT` is deliberately not set: leaving it off is what makes a port
+/// that is already taken fail here, loudly, instead of quietly starting a
+/// second server alongside the first.
 pub fn bind(config: &ServerConfig) -> Result<BoundSockets, BindError> {
     match &config.bind {
         BindAddress::Tcp { host, port } => {
@@ -239,15 +232,13 @@ fn is_taken(error: &BindError) -> bool {
     )
 }
 
-fn bind_metrics(config: &ServerConfig) -> Result<Vec<BoundExporter>, BindError> {
-    exporter::bind_workers(&config.observability, config.workers).map_err(|error| {
-        BindError::Socket {
-            address: format!(
-                "{}:{}",
-                config.observability.host, config.observability.port
-            ),
-            source: io::Error::other(error.to_string()),
-        }
+fn bind_metrics(config: &ServerConfig) -> Result<BoundExporter, BindError> {
+    exporter::bind(&config.observability).map_err(|error| BindError::Socket {
+        address: format!(
+            "{}:{}",
+            config.observability.host, config.observability.port
+        ),
+        source: io::Error::other(error.to_string()),
     })
 }
 
@@ -432,9 +423,9 @@ pub async fn serve<D: Dispatch>(
         }
     }
 
-    for endpoint in sockets.metrics {
+    if !sockets.metrics.is_empty() {
         let shutdown = shutdown.clone();
-        loops.push(Box::pin(exporter::serve(endpoint, move || {
+        loops.push(Box::pin(exporter::serve(sockets.metrics, move || {
             let shutdown = shutdown.clone();
             async move { shutdown.wait().await }
         })));

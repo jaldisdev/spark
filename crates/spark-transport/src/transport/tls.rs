@@ -98,8 +98,8 @@ impl ResolvesServerCert for ReloadableCertificate {
     }
 }
 
-/// Everything TLS-related that is prepared before workers exist, so a bad
-/// certificate is reported once at startup rather than once per worker.
+/// Everything TLS-related that is prepared before serving starts, so a bad
+/// certificate is reported once at startup rather than on first use.
 #[derive(Clone)]
 pub struct TlsMaterial {
     pub settings: TlsSettings,

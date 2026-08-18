@@ -29,7 +29,7 @@ use std::io;
 
 use tokio::sync::watch;
 
-/// Broadcasts a shutdown request to every part of a worker.
+/// Broadcasts a shutdown request to every part of the server.
 #[derive(Debug)]
 pub struct ShutdownController {
     sender: watch::Sender<bool>,

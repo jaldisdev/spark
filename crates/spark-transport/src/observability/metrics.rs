@@ -57,10 +57,10 @@ fn register<C: prometheus::core::Collector + Clone + 'static>(collector: C) -> C
 /// A metric, if it could be built.
 ///
 /// Building one fails only on a malformed descriptor, which is a mistake in
-/// this file rather than a runtime condition — but a worker that cannot report
+/// this file rather than a runtime condition — but a server that cannot report
 /// a counter should still serve traffic. So the failure is logged and the
 /// metric is simply absent, which every recorder below already copes with,
-/// rather than a panic that takes the worker down over an observability
+/// rather than a panic that takes the server down over an observability
 /// detail.
 type Metric<T> = LazyLock<Option<T>>;
 
@@ -171,7 +171,7 @@ pub static WORKER_STARTED: Metric<IntGauge> = LazyLock::new(|| {
         "spark_server_start_time_seconds",
         IntGauge::with_opts(opts!(
             "spark_server_start_time_seconds",
-            "When this worker began serving, in seconds since the epoch"
+            "When this server began serving, in seconds since the epoch"
         )),
     )
 });
@@ -181,7 +181,7 @@ pub static WORKER_DRAINING: Metric<IntGauge> = LazyLock::new(|| {
         "spark_server_draining",
         IntGauge::with_opts(opts!(
             "spark_server_draining",
-            "1 once this worker has begun shutting down, 0 while it is serving"
+            "1 once this server has begun shutting down, 0 while it is serving"
         )),
     )
 });
@@ -309,7 +309,7 @@ pub fn socket_closed(protocol: SocketProtocol) {
     }
 }
 
-/// Note that this worker has started serving.
+/// Note that this server has started serving.
 pub fn server_started() {
     let epoch_seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -362,7 +362,7 @@ fn declare_known_series() {
     }
 }
 
-/// Note that this worker has begun shutting down.
+/// Note that this server has begun shutting down.
 pub fn server_draining() {
     if let Some(draining) = &*WORKER_DRAINING {
         draining.set(1);
@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_has_served_nothing_still_exposes_what_it_can() {
+    fn a_server_that_has_served_nothing_still_exposes_what_it_can() {
         let _shared = exclusively();
         // A scrape a moment after startup has to carry every metric whose
         // labels are known, or a counter appears only once it is non-zero and
@@ -523,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_lifecycle_is_reported() {
+    fn server_lifecycle_is_reported() {
         let _shared = exclusively();
         server_started();
         let started = WORKER_STARTED.as_ref().expect("the gauge must build");

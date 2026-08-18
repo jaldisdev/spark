@@ -89,8 +89,6 @@ impl TestServer {
             .expect("the application has an address");
         let metrics = *sockets
             .metrics
-            .first()
-            .expect("one exporter per worker, and this is a single worker")
             .addresses()
             .first()
             .expect("the exporter has an address");
@@ -292,36 +290,6 @@ async fn an_error_response_is_counted_by_class() {
     assert!(counted.contains(r#"status="5xx""#), "unexpected: {counted}");
 
     server.shutdown().await;
-}
-
-#[tokio::test]
-async fn each_worker_gets_an_endpoint_of_its_own() {
-    let config = ServerConfig {
-        bind: BindAddress::tcp("localhost", 0),
-        http: HttpVersion::Http1,
-        workers: 3,
-        observability: ExporterConfig {
-            enabled: true,
-            host: "localhost".to_owned(),
-            port: 0,
-        },
-        ..Default::default()
-    };
-
-    let sockets = accept::bind(&config).expect("binding must work");
-    let ports: std::collections::BTreeSet<u16> = sockets
-        .metrics
-        .iter()
-        .flat_map(|endpoint| endpoint.addresses())
-        .map(|address| address.port())
-        .collect();
-
-    assert_eq!(sockets.metrics.len(), 3);
-    assert_eq!(
-        ports.len(),
-        3,
-        "separate processes keep separate counters, so they cannot share a port"
-    );
 }
 
 #[tokio::test]
