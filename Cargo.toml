@@ -26,18 +26,18 @@ http-body = "1.1.0"
 http-body-util = "0.1.4"
 
 # HTTP/3 + QUIC + WebTransport
-quinn = { version = "0.11.11", default-features = false, features = ["rustls-ring", "runtime-tokio", "log"] }
+quinn = { version = "0.11.11", default-features = false, features = ["rustls-aws-lc-rs", "runtime-tokio", "log"] }
 h3 = "0.0.8"
 h3-quinn = { version = "0.0.10", features = ["datagram"] }
 h3-webtransport = "0.1.2"
 h3-datagram = "0.0.2"
 
 # TLS
-rustls = { version = "0.23.45", default-features = false, features = ["tls12", "ring", "logging", "std"] }
+rustls = { version = "0.23.45", default-features = false, features = ["tls12", "aws_lc_rs", "logging", "std"] }
 rustls-pemfile = "2.2.0"
-# Default features would bring aws-lc-rs. Everything here uses ring, and a
-# second crypto provider compiled into the binary is weight nothing calls.
-tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12", "logging"] }
+# aws-lc-rs is the one crypto provider: the runtime's Web Crypto is built on it,
+# so the transport uses it too rather than compiling in ring as a second one.
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 
 # WebSocket framing
 tokio-tungstenite = "0.30.0"
@@ -62,10 +62,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "jso
 tempfile = "3.24.0"
 rcgen = "0.14.7"
 libc = "0.2.189"
-# Test-only. The provider-less rustls feature is deliberate: `rustls` would
-# bring aws-lc-rs, and because rustls is also a normal dependency here the
-# feature unifies across the graph and that C library ends up compiled into the
-# shipped binary. The tests install ring instead, which the server already uses.
+# Test-only. The tests install the same aws-lc-rs provider the server uses.
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider", "http2", "stream"] }
 
 [workspace.lints.rust]
