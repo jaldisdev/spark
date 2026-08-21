@@ -1,0 +1,144 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// Installs the web-standard globals Spark's server code may rely on. The
+// implementations come from Deno's web extensions; only the wiring into
+// `globalThis` lives here.
+
+import { core, internals } from 'ext:core/mod.js';
+
+// Deno's fetch reports OpenTelemetry spans through these slots and loads the
+// full telemetry implementation when they are empty. Spark traces requests in
+// Rust instead, so fetch is given a tracer that is permanently switched off.
+const DID_NOT_ENTER = Symbol('spark.telemetry.didNotEnter');
+internals.__telemetry = {
+  TRACING_ENABLED: false,
+  PROPAGATORS: [],
+  DID_NOT_ENTER,
+  builtinTracer() {
+    throw new Error('tracing is disabled');
+  },
+  ContextManager: { active: () => undefined },
+  enterSpan: () => DID_NOT_ENTER,
+  exitSpan() {},
+};
+internals.__telemetryUtil = {
+  updateSpanFromClientResponse() {},
+  updateSpanFromError() {},
+  updateSpanFromRequest() {},
+};
+
+const url = core.loadExtScript('ext:deno_web/00_url.js');
+const urlPattern = core.loadExtScript('ext:deno_web/01_urlpattern.js');
+const console = core.loadExtScript('ext:deno_web/01_console.js');
+const domException = core.loadExtScript('ext:deno_web/01_dom_exception.js');
+const event = core.loadExtScript('ext:deno_web/02_event.js');
+const structuredClone = core.loadExtScript('ext:deno_web/02_structured_clone.js');
+const timers = core.loadExtScript('ext:deno_web/02_timers.js');
+const abortSignal = core.loadExtScript('ext:deno_web/03_abort_signal.js');
+const base64 = core.loadExtScript('ext:deno_web/05_base64.js');
+const streams = core.loadExtScript('ext:deno_web/06_streams.js');
+const textEncoding = core.loadExtScript('ext:deno_web/08_text_encoding.js');
+const file = core.loadExtScript('ext:deno_web/09_file.js');
+const messagePort = core.loadExtScript('ext:deno_web/13_message_port.js');
+const compression = core.loadExtScript('ext:deno_web/14_compression.js');
+const performance = core.loadExtScript('ext:deno_web/15_performance.js');
+const crypto = core.loadExtScript('ext:deno_crypto/00_crypto.js');
+const headers = core.loadExtScript('ext:deno_fetch/20_headers.js');
+const formData = core.loadExtScript('ext:deno_fetch/21_formdata.js');
+const request = core.loadExtScript('ext:deno_fetch/23_request.js');
+const response = core.loadExtScript('ext:deno_fetch/23_response.js');
+const fetch = core.loadExtScript('ext:deno_fetch/26_fetch.js');
+
+function nonEnumerable(value) {
+  return { value, writable: true, enumerable: false, configurable: true };
+}
+
+function readOnly(value) {
+  return { value, enumerable: true, writable: false, configurable: true };
+}
+
+function getter(get) {
+  return { get, enumerable: true, configurable: true };
+}
+
+const printer = new console.Console((message, level) => core.print(message, level > 1));
+
+Object.defineProperties(globalThis, {
+  AbortController: nonEnumerable(abortSignal.AbortController),
+  AbortSignal: nonEnumerable(abortSignal.AbortSignal),
+  Blob: nonEnumerable(file.Blob),
+  ByteLengthQueuingStrategy: nonEnumerable(streams.ByteLengthQueuingStrategy),
+  CompressionStream: nonEnumerable(compression.CompressionStream),
+  CountQueuingStrategy: nonEnumerable(streams.CountQueuingStrategy),
+  Crypto: nonEnumerable(crypto.Crypto),
+  CryptoKey: nonEnumerable(crypto.CryptoKey),
+  CustomEvent: nonEnumerable(event.CustomEvent),
+  DecompressionStream: nonEnumerable(compression.DecompressionStream),
+  DOMException: nonEnumerable(domException.DOMException),
+  ErrorEvent: nonEnumerable(event.ErrorEvent),
+  Event: nonEnumerable(event.Event),
+  EventTarget: nonEnumerable(event.EventTarget),
+  File: nonEnumerable(file.File),
+  FormData: nonEnumerable(formData.FormData),
+  Headers: nonEnumerable(headers.Headers),
+  MessageChannel: nonEnumerable(messagePort.MessageChannel),
+  MessageEvent: nonEnumerable(event.MessageEvent),
+  MessagePort: nonEnumerable(messagePort.MessagePort),
+  Performance: nonEnumerable(performance.Performance),
+  PromiseRejectionEvent: nonEnumerable(event.PromiseRejectionEvent),
+  ReadableByteStreamController: nonEnumerable(streams.ReadableByteStreamController),
+  ReadableStream: nonEnumerable(streams.ReadableStream),
+  ReadableStreamBYOBReader: nonEnumerable(streams.ReadableStreamBYOBReader),
+  ReadableStreamBYOBRequest: nonEnumerable(streams.ReadableStreamBYOBRequest),
+  ReadableStreamDefaultController: nonEnumerable(streams.ReadableStreamDefaultController),
+  ReadableStreamDefaultReader: nonEnumerable(streams.ReadableStreamDefaultReader),
+  Request: nonEnumerable(request.Request),
+  Response: nonEnumerable(response.Response),
+  SubtleCrypto: nonEnumerable(crypto.SubtleCrypto),
+  TextDecoder: nonEnumerable(textEncoding.TextDecoder),
+  TextDecoderStream: nonEnumerable(textEncoding.TextDecoderStream),
+  TextEncoder: nonEnumerable(textEncoding.TextEncoder),
+  TextEncoderStream: nonEnumerable(textEncoding.TextEncoderStream),
+  TransformStream: nonEnumerable(streams.TransformStream),
+  TransformStreamDefaultController: nonEnumerable(streams.TransformStreamDefaultController),
+  URL: nonEnumerable(url.URL),
+  URLPattern: nonEnumerable(urlPattern.URLPattern),
+  URLSearchParams: nonEnumerable(url.URLSearchParams),
+  WritableStream: nonEnumerable(streams.WritableStream),
+  WritableStreamDefaultController: nonEnumerable(streams.WritableStreamDefaultController),
+  WritableStreamDefaultWriter: nonEnumerable(streams.WritableStreamDefaultWriter),
+  atob: nonEnumerable(base64.atob),
+  btoa: nonEnumerable(base64.btoa),
+  clearInterval: nonEnumerable(timers.clearInterval),
+  clearTimeout: nonEnumerable(timers.clearTimeout),
+  console: nonEnumerable(printer),
+  crypto: readOnly(crypto.crypto),
+  fetch: nonEnumerable(fetch.fetch),
+  performance: getter(() => performance.performance),
+  reportError: nonEnumerable(event.reportError),
+  self: getter(() => globalThis),
+  setInterval: nonEnumerable(timers.setInterval),
+  setTimeout: nonEnumerable(timers.setTimeout),
+  structuredClone: nonEnumerable(structuredClone.structuredClone),
+});
+
+event.setEventTargetData(globalThis);
+event.saveGlobalThisReference(globalThis);
+performance.setTimeOrigin();

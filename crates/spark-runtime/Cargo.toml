@@ -1,0 +1,29 @@
+[package]
+name = "spark-runtime"
+description = "Embedded V8 runtime and isolate pool for Spark"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "spark_runtime"
+path = "src/spark_runtime.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+deno_core = "0.414.0"
+deno_webidl = "0.261.0"
+deno_web = "0.292.0"
+deno_crypto = "0.275.0"
+deno_fetch = "0.285.0"
+deno_net = "0.253.0"
+deno_permissions = "0.120.0"
+sys_traits = { version = "0.1.28", features = ["real", "libc", "winapi"] }
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
