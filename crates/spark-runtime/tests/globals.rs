@@ -29,7 +29,7 @@ async fn web_standard_globals_are_installed() {
             "globals.js",
             r#"
             const expected = [
-              'AbortController', 'Blob', 'CompressionStream', 'DOMException', 'Event',
+              'AbortController', 'AsyncLocalStorage', 'Blob', 'CompressionStream', 'DOMException', 'Event',
               'EventTarget', 'FormData', 'Headers', 'MessageChannel', 'ReadableStream',
               'Request', 'Response', 'TextDecoder', 'TextEncoder', 'TransformStream', 'URL',
               'URLPattern', 'URLSearchParams', 'WritableStream', 'atob', 'btoa', 'clearTimeout',

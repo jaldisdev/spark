@@ -22,6 +22,7 @@
 // `globalThis` lives here.
 
 import { core, internals } from 'ext:core/mod.js';
+import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
 
 // Deno's fetch reports OpenTelemetry spans through these slots and loads the
 // full telemetry implementation when they are empty. Spark traces requests in
@@ -82,6 +83,7 @@ const printer = new console.Console((message, level) => core.print(message, leve
 
 Object.defineProperties(globalThis, {
   AbortController: nonEnumerable(abortSignal.AbortController),
+  AsyncLocalStorage: nonEnumerable(AsyncLocalStorage),
   AbortSignal: nonEnumerable(abortSignal.AbortSignal),
   Blob: nonEnumerable(file.Blob),
   ByteLengthQueuingStrategy: nonEnumerable(streams.ByteLengthQueuingStrategy),

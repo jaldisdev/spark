@@ -26,7 +26,7 @@ deno_core::extension!(
     spark_bootstrap,
     deps = [deno_webidl, deno_web, deno_crypto, deno_net, deno_fetch],
     esm_entry_point = "ext:spark_bootstrap/bootstrap.js",
-    esm = [dir "js", "bootstrap.js"],
+    esm = [dir "js", "bootstrap.js", "async_local_storage.js"],
     state = |state| {
         // Fetch consults the permission container on every request. Server code
         // is trusted application code, so it may reach any host.
