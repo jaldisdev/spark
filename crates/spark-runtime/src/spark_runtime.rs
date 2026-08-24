@@ -23,6 +23,9 @@
 //! URL, encoding, timers — and no Node.js compatibility layer. Everything
 //! request-specific reaches JavaScript through Spark's own extensions.
 
+mod bridge;
+mod loader;
 mod runtime;
 
+pub use bridge::{BridgeRequest, HandlerError, PendingResponse, ResponseHead};
 pub use runtime::{RuntimeError, SparkRuntime};

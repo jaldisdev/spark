@@ -23,6 +23,7 @@
 
 import { core, internals } from 'ext:core/mod.js';
 import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
+import { serve } from 'ext:spark_bootstrap/serve.js';
 
 // Deno's fetch reports OpenTelemetry spans through these slots and loads the
 // full telemetry implementation when they are empty. Spark traces requests in
@@ -144,3 +145,6 @@ Object.defineProperties(globalThis, {
 event.setEventTargetData(globalThis);
 event.saveGlobalThisReference(globalThis);
 performance.setTimeOrigin();
+
+// Picked up and removed by the Rust side right after start-up.
+Object.defineProperty(globalThis, Symbol.for('spark.serve'), { value: serve, configurable: true });

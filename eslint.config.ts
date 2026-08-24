@@ -49,4 +49,22 @@ export default defineConfig(
       eqeqeq: 'error',
     },
   },
+  {
+    // The runtime's extension modules are plain JavaScript loaded by V8 under
+    // `ext:` specifiers, outside any TypeScript project.
+    files: ['crates/**/*.js'],
+    extends: [typescript.configs.disableTypeChecked],
+    languageOptions: {
+      globals: {
+        AsyncLocalStorage: 'readonly',
+        ReadableStream: 'readonly',
+        Request: 'readonly',
+        Response: 'readonly',
+        TextEncoder: 'readonly',
+        URL: 'readonly',
+        globalThis: 'readonly',
+        setTimeout: 'readonly',
+      },
+    },
+  },
 );

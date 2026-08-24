@@ -25,5 +25,8 @@ deno_net = "0.253.0"
 deno_permissions = "0.120.0"
 sys_traits = { version = "0.1.28", features = ["real", "libc", "winapi"] }
 tokio.workspace = true
+bytes.workspace = true
+serde.workspace = true
+deno_error = "0.7.1"
 thiserror.workspace = true
 tracing.workspace = true

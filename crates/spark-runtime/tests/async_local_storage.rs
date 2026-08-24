@@ -23,7 +23,7 @@ use spark_runtime::SparkRuntime;
 
 #[tokio::test]
 async fn stores_follow_their_own_task_across_awaits_and_timers() {
-    let mut runtime = SparkRuntime::new();
+    let mut runtime = SparkRuntime::new().expect("the runtime must start");
     runtime
         .run_script(
             "concurrent.js",
@@ -70,7 +70,7 @@ async fn stores_follow_their_own_task_across_awaits_and_timers() {
 
 #[tokio::test]
 async fn nested_runs_restore_the_outer_store() {
-    let mut runtime = SparkRuntime::new();
+    let mut runtime = SparkRuntime::new().expect("the runtime must start");
     runtime
         .run_script(
             "nested.js",

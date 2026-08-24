@@ -23,7 +23,7 @@ use spark_runtime::SparkRuntime;
 
 #[tokio::test]
 async fn web_standard_globals_are_installed() {
-    let mut runtime = SparkRuntime::new();
+    let mut runtime = SparkRuntime::new().expect("the runtime must start");
     runtime
         .run_script(
             "globals.js",
@@ -50,7 +50,7 @@ async fn web_standard_globals_are_installed() {
 
 #[tokio::test]
 async fn streams_timers_and_crypto_work_together() {
-    let mut runtime = SparkRuntime::new();
+    let mut runtime = SparkRuntime::new().expect("the runtime must start");
     runtime
         .run_script(
             "streams.js",

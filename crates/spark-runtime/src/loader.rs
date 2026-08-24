@@ -1,0 +1,116 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+use std::path::{Path, PathBuf};
+
+use deno_core::error::ModuleLoaderError;
+use deno_core::{
+    ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleResolveResponse,
+    ModuleSource, ModuleSourceCode, ModuleSpecifier, ModuleType, ResolutionKind, resolve_import,
+};
+use deno_error::JsErrorBox;
+
+/// The single Node.js module Spark answers for. React's server renderer and
+/// the RSC bundler both look for `AsyncLocalStorage` there; the runtime's own
+/// implementation is handed out instead.
+const ASYNC_HOOKS: &str = "node:async_hooks";
+const ASYNC_HOOKS_SOURCE: &str = "const { AsyncLocalStorage } = globalThis;\n\
+     export { AsyncLocalStorage };\n\
+     export default { AsyncLocalStorage };\n";
+
+/// Loads an application's prebuilt server bundles.
+///
+/// Only files under the bundle root are served, so a compromised or mistaken
+/// import cannot reach the rest of the filesystem.
+pub(crate) struct BundleModuleLoader {
+    root: PathBuf,
+}
+
+impl BundleModuleLoader {
+    pub(crate) fn new(root: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            root: root.canonicalize()?,
+        })
+    }
+
+    fn read(&self, specifier: &ModuleSpecifier) -> Result<ModuleSource, ModuleLoaderError> {
+        if specifier.as_str() == ASYNC_HOOKS {
+            return Ok(ModuleSource::new(
+                ModuleType::JavaScript,
+                ModuleSourceCode::String(ASYNC_HOOKS_SOURCE.to_owned().into()),
+                specifier,
+                None,
+            ));
+        }
+        if specifier.scheme() == "node" {
+            return Err(JsErrorBox::type_error(format!(
+                "'{specifier}' is not available: Spark's server runtime provides web-standard APIs only"
+            )));
+        }
+        if specifier.scheme() != "file" {
+            return Err(JsErrorBox::type_error(format!(
+                "'{specifier}' cannot be loaded: server bundles may only import their own files"
+            )));
+        }
+
+        let path = specifier
+            .to_file_path()
+            .map_err(|()| JsErrorBox::type_error(format!("'{specifier}' is not a file path")))?;
+        let path = path
+            .canonicalize()
+            .map_err(|error| JsErrorBox::generic(format!("loading '{specifier}': {error}")))?;
+        if !path.starts_with(&self.root) {
+            return Err(JsErrorBox::type_error(format!(
+                "'{specifier}' lies outside the server bundle"
+            )));
+        }
+        let module_type = match path.extension().and_then(|extension| extension.to_str()) {
+            Some("json") => ModuleType::Json,
+            _ => ModuleType::JavaScript,
+        };
+        let code = std::fs::read(&path)
+            .map_err(|error| JsErrorBox::generic(format!("loading '{specifier}': {error}")))?;
+        Ok(ModuleSource::new(
+            module_type,
+            ModuleSourceCode::Bytes(code.into_boxed_slice().into()),
+            specifier,
+            None,
+        ))
+    }
+}
+
+impl ModuleLoader for BundleModuleLoader {
+    fn resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+        _kind: ResolutionKind,
+    ) -> ModuleResolveResponse {
+        resolve_import(specifier, referrer).map_err(JsErrorBox::from_err)
+    }
+
+    fn load(
+        &self,
+        module_specifier: &ModuleSpecifier,
+        _maybe_referrer: Option<&ModuleLoadReferrer>,
+        _options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+        ModuleLoadResponse::Sync(self.read(module_specifier))
+    }
+}

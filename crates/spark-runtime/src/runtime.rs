@@ -17,24 +17,48 @@
 // limitations under the License.
 //
 
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use deno_core::{JsRuntime, ModuleCodeString, RuntimeOptions};
+use deno_core::{
+    JsRuntime, ModuleCodeString, ModuleSpecifier, PollEventLoopOptions, RuntimeOptions, v8,
+};
 use deno_permissions::{PermissionsContainer, RuntimePermissionDescriptorParser};
+
+use crate::bridge::{self, BridgeRequest, Exchanges, PendingResponse};
+use crate::loader::BundleModuleLoader;
 
 deno_core::extension!(
     spark_bootstrap,
     deps = [deno_webidl, deno_web, deno_crypto, deno_net, deno_fetch],
+    ops = [
+        bridge::op_spark_request_take,
+        bridge::op_spark_response_head,
+        bridge::op_spark_response_chunk,
+        bridge::op_spark_response_end,
+        bridge::op_spark_response_error,
+    ],
     esm_entry_point = "ext:spark_bootstrap/bootstrap.js",
-    esm = [dir "js", "bootstrap.js", "async_local_storage.js"],
+    esm = [dir "js", "bootstrap.js", "async_local_storage.js", "serve.js"],
     state = |state| {
         // Fetch consults the permission container on every request. Server code
         // is trusted application code, so it may reach any host.
         state.put(PermissionsContainer::allow_all(Arc::new(
             RuntimePermissionDescriptorParser::new(sys_traits::impls::RealSys),
         )));
+        state.put(Exchanges::default());
     },
 );
+
+/// Takes the bridge's entry point off the global object, where the bootstrap
+/// left it, so application code never sees it.
+const TAKE_SERVE: &str = "(() => {\n\
+     const key = Symbol.for('spark.serve');\n\
+     const serve = globalThis[key];\n\
+     delete globalThis[key];\n\
+     return serve;\n\
+     })()";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
@@ -42,16 +66,48 @@ pub enum RuntimeError {
     JavaScript(#[from] Box<deno_core::error::JsError>),
     #[error(transparent)]
     Core(#[from] deno_core::error::CoreError),
+    #[error("opening the server bundle at {path}: {source}")]
+    Bundle {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("'{0}' is not a path the runtime can load")]
+    EntryPath(String),
+    #[error("{0} is not a function")]
+    NotAFunction(&'static str),
+    #[error("no request handler has been loaded")]
+    NoHandler,
 }
 
 /// One V8 isolate with Spark's web-standard global scope installed.
+///
+/// A runtime is not `Send`: it lives on one thread for its whole life, and
+/// requests reach it through [`SparkRuntime::dispatch`].
 pub struct SparkRuntime {
     runtime: JsRuntime,
+    serve: v8::Global<v8::Function>,
+    handler: Option<v8::Global<v8::Value>>,
 }
 
 impl SparkRuntime {
-    pub fn new() -> Self {
-        let runtime = JsRuntime::new(RuntimeOptions {
+    /// A runtime that can run scripts but loads no application code.
+    pub fn new() -> Result<Self, RuntimeError> {
+        Self::create(None)
+    }
+
+    /// A runtime that loads modules from the server bundle at `root`.
+    pub fn with_bundle(root: &Path) -> Result<Self, RuntimeError> {
+        let loader = BundleModuleLoader::new(root).map_err(|source| RuntimeError::Bundle {
+            path: root.display().to_string(),
+            source,
+        })?;
+        Self::create(Some(Rc::new(loader)))
+    }
+
+    fn create(loader: Option<Rc<BundleModuleLoader>>) -> Result<Self, RuntimeError> {
+        let mut runtime = JsRuntime::new(RuntimeOptions {
+            module_loader: loader.map(|loader| loader as Rc<dyn deno_core::ModuleLoader>),
             extensions: vec![
                 deno_webidl::deno_webidl::init(),
                 deno_web::deno_web::init(
@@ -67,7 +123,13 @@ impl SparkRuntime {
             ],
             ..Default::default()
         });
-        Self { runtime }
+        let serve = runtime.execute_script("[spark:bridge]", TAKE_SERVE)?;
+        let serve = as_function(&mut runtime, &serve, "the request bridge")?;
+        Ok(Self {
+            runtime,
+            serve,
+            handler: None,
+        })
     }
 
     /// Evaluate a classic script and drive the event loop until everything it
@@ -79,13 +141,81 @@ impl SparkRuntime {
     ) -> Result<(), RuntimeError> {
         self.runtime
             .execute_script(name, ModuleCodeString::from(source.into()))?;
-        self.runtime.run_event_loop(Default::default()).await?;
+        self.run_event_loop().await
+    }
+
+    /// Load the server entry module and keep its default export as the
+    /// request handler.
+    pub async fn load_handler(&mut self, entry: &Path) -> Result<(), RuntimeError> {
+        let absolute = entry
+            .canonicalize()
+            .map_err(|source| RuntimeError::Bundle {
+                path: entry.display().to_string(),
+                source,
+            })?;
+        let specifier = ModuleSpecifier::from_file_path(&absolute)
+            .map_err(|()| RuntimeError::EntryPath(absolute.display().to_string()))?;
+        let module = self.runtime.load_main_es_module(&specifier).await?;
+        let evaluation = self.runtime.mod_evaluate(module);
+        self.run_event_loop().await?;
+        evaluation.await?;
+
+        let namespace = self.runtime.get_module_namespace(module)?;
+        let handler = {
+            deno_core::scope!(scope, &mut self.runtime);
+            let namespace = v8::Local::new(scope, namespace);
+            let key = v8::String::new(scope, "default").map(Into::into);
+            let value = key.and_then(|key| namespace.get(scope, key));
+            match value {
+                Some(value) if value.is_function() => v8::Global::new(scope, value),
+                _ => {
+                    return Err(RuntimeError::NotAFunction(
+                        "the entry module's default export",
+                    ));
+                }
+            }
+        };
+        self.handler = Some(handler);
+        Ok(())
+    }
+
+    /// Start handling a request. The response arrives on the returned
+    /// channels while the event loop is driven.
+    pub fn dispatch(&mut self, request: BridgeRequest) -> Result<PendingResponse, RuntimeError> {
+        let handler = self.handler.clone().ok_or(RuntimeError::NoHandler)?;
+        let (id, pending) = self
+            .runtime
+            .op_state()
+            .borrow_mut()
+            .borrow_mut::<Exchanges>()
+            .open(request);
+        let id = {
+            deno_core::scope!(scope, &mut self.runtime);
+            let id: v8::Local<v8::Value> = v8::Integer::new_from_unsigned(scope, id).into();
+            v8::Global::new(scope, id)
+        };
+        // The bridge catches everything the handler throws and reports it on
+        // the exchange, so the call's own promise carries nothing to wait for.
+        drop(self.runtime.call_with_args(&self.serve, &[handler, id]));
+        Ok(pending)
+    }
+
+    pub async fn run_event_loop(&mut self) -> Result<(), RuntimeError> {
+        self.runtime
+            .run_event_loop(PollEventLoopOptions::default())
+            .await?;
         Ok(())
     }
 }
 
-impl Default for SparkRuntime {
-    fn default() -> Self {
-        Self::new()
-    }
+fn as_function(
+    runtime: &mut JsRuntime,
+    value: &v8::Global<v8::Value>,
+    what: &'static str,
+) -> Result<v8::Global<v8::Function>, RuntimeError> {
+    deno_core::scope!(scope, runtime);
+    let local = v8::Local::new(scope, value);
+    let function =
+        v8::Local::<v8::Function>::try_from(local).map_err(|_| RuntimeError::NotAFunction(what))?;
+    Ok(v8::Global::new(scope, function))
 }
