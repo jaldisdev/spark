@@ -73,7 +73,9 @@ async fn collect(
 #[tokio::test]
 async fn a_streamed_response_arrives_chunk_by_chunk() {
     let mut runtime = runtime_for("streaming").await;
-    let pending = runtime.dispatch(get("/hello")).expect("dispatch must work");
+    let pending = runtime
+        .dispatch(get("/hello"), None)
+        .expect("dispatch must work");
     let (head, chunks) = collect(&mut runtime, pending).await;
 
     let head = head.expect("the handler must succeed");
@@ -92,9 +94,11 @@ async fn a_streamed_response_arrives_chunk_by_chunk() {
 #[tokio::test]
 async fn concurrent_requests_keep_their_own_context() {
     let mut runtime = runtime_for("streaming").await;
-    let first = runtime.dispatch(get("/first")).expect("dispatch must work");
+    let first = runtime
+        .dispatch(get("/first"), None)
+        .expect("dispatch must work");
     let second = runtime
-        .dispatch(get("/second"))
+        .dispatch(get("/second"), None)
         .expect("dispatch must work");
 
     let read = |pending: PendingResponse| async move {
@@ -116,7 +120,9 @@ async fn concurrent_requests_keep_their_own_context() {
 #[tokio::test]
 async fn a_throwing_handler_is_reported_instead_of_a_head() {
     let mut runtime = runtime_for("failing").await;
-    let pending = runtime.dispatch(get("/")).expect("dispatch must work");
+    let pending = runtime
+        .dispatch(get("/"), None)
+        .expect("dispatch must work");
     let (head, chunks) = collect(&mut runtime, pending).await;
 
     let error = head.expect_err("the handler threw");
@@ -128,7 +134,7 @@ async fn a_throwing_handler_is_reported_instead_of_a_head() {
 async fn a_handler_must_return_a_response() {
     let mut runtime = runtime_for("failing").await;
     let pending = runtime
-        .dispatch(get("/not-a-response"))
+        .dispatch(get("/not-a-response"), None)
         .expect("dispatch must work");
     let (head, _) = collect(&mut runtime, pending).await;
 
@@ -140,7 +146,7 @@ async fn a_handler_must_return_a_response() {
 async fn a_body_that_fails_midway_ends_with_an_error() {
     let mut runtime = runtime_for("failing").await;
     let pending = runtime
-        .dispatch(get("/mid-stream"))
+        .dispatch(get("/mid-stream"), None)
         .expect("dispatch must work");
     let (head, chunks) = collect(&mut runtime, pending).await;
 
@@ -178,4 +184,29 @@ async fn modules_outside_the_bundle_are_refused() {
         error.to_string().contains("outside the server bundle"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn a_request_body_is_streamed_into_the_handler() {
+    let mut runtime = runtime_for("echo").await;
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    let request = BridgeRequest {
+        method: "POST".to_owned(),
+        ..get("/echo")
+    };
+    let pending = runtime.dispatch(request, Some(receiver)).expect("dispatch must work");
+
+    let feeding = async move {
+        for part in ["one ", "", "two ", "three"] {
+            sender
+                .send(Ok(bytes::Bytes::from(part)))
+                .await
+                .expect("the handler must keep reading");
+        }
+    };
+    let (_, (head, chunks)) = tokio::join!(feeding, collect(&mut runtime, pending));
+
+    assert_eq!(head.expect("the handler must succeed").status, 200);
+    let body: String = chunks.into_iter().map(|chunk| chunk.expect("no body error")).collect();
+    assert_eq!(body, "POST ONE TWO THREE");
 }

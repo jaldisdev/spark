@@ -26,7 +26,7 @@ use deno_core::{
 };
 use deno_permissions::{PermissionsContainer, RuntimePermissionDescriptorParser};
 
-use crate::bridge::{self, BridgeRequest, Exchanges, PendingResponse};
+use crate::bridge::{self, BridgeRequest, Exchanges, PendingResponse, RequestBody};
 use crate::loader::BundleModuleLoader;
 
 deno_core::extension!(
@@ -34,6 +34,7 @@ deno_core::extension!(
     deps = [deno_webidl, deno_web, deno_crypto, deno_net, deno_fetch],
     ops = [
         bridge::op_spark_request_take,
+        bridge::op_spark_request_chunk,
         bridge::op_spark_response_head,
         bridge::op_spark_response_chunk,
         bridge::op_spark_response_end,
@@ -181,14 +182,18 @@ impl SparkRuntime {
 
     /// Start handling a request. The response arrives on the returned
     /// channels while the event loop is driven.
-    pub fn dispatch(&mut self, request: BridgeRequest) -> Result<PendingResponse, RuntimeError> {
+    pub fn dispatch(
+        &mut self,
+        request: BridgeRequest,
+        body: Option<RequestBody>,
+    ) -> Result<PendingResponse, RuntimeError> {
         let handler = self.handler.clone().ok_or(RuntimeError::NoHandler)?;
         let (id, pending) = self
             .runtime
             .op_state()
             .borrow_mut()
             .borrow_mut::<Exchanges>()
-            .open(request);
+            .open(request, body);
         let id = {
             deno_core::scope!(scope, &mut self.runtime);
             let id: v8::Local<v8::Value> = v8::Integer::new_from_unsigned(scope, id).into();

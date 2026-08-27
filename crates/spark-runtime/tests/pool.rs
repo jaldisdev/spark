@@ -58,11 +58,14 @@ async fn requests_are_spread_over_the_isolates_and_all_complete() {
         let pool = Arc::clone(&pool);
         tasks.push(tokio::spawn(async move {
             let pending = pool
-                .dispatch(BridgeRequest {
-                    method: "GET".to_owned(),
-                    url: format!("http://localhost/{index}"),
-                    headers: Vec::new(),
-                })
+                .dispatch(
+                    BridgeRequest {
+                        method: "GET".to_owned(),
+                        url: format!("http://localhost/{index}"),
+                        headers: Vec::new(),
+                    },
+                    None,
+                )
                 .await
                 .expect("dispatch must work");
             (index, body_of(pending).await)

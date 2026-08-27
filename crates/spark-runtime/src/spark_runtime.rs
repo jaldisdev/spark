@@ -28,6 +28,6 @@ mod loader;
 mod pool;
 mod runtime;
 
-pub use bridge::{BridgeRequest, HandlerError, PendingResponse, ResponseHead};
+pub use bridge::{BridgeRequest, HandlerError, PendingResponse, RequestBody, ResponseHead};
 pub use pool::{PoolConfig, PoolError, RuntimePool};
 pub use runtime::{RuntimeError, SparkRuntime};

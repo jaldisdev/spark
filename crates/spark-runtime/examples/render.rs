@@ -57,11 +57,14 @@ async fn render(
     eprintln!("loaded in {:?}", started.elapsed());
 
     let started = Instant::now();
-    let PendingResponse { head, mut body } = runtime.dispatch(BridgeRequest {
-        method: "GET".to_owned(),
-        url: format!("http://localhost{path}"),
-        headers: Vec::new(),
-    })?;
+    let PendingResponse { head, mut body } = runtime.dispatch(
+        BridgeRequest {
+            method: "GET".to_owned(),
+            url: format!("http://localhost{path}"),
+            headers: Vec::new(),
+        },
+        None,
+    )?;
     let reading = async move {
         let head = head.await??;
         println!("{} {:?}", head.status, head.headers);

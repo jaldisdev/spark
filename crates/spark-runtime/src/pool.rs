@@ -30,7 +30,7 @@ use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::bridge::{BridgeRequest, PendingResponse};
+use crate::bridge::{BridgeRequest, PendingResponse, RequestBody};
 use crate::runtime::SparkRuntime;
 
 #[derive(Debug, Clone)]
@@ -60,6 +60,7 @@ pub enum PoolError {
 
 struct Job {
     request: BridgeRequest,
+    body: Option<RequestBody>,
     reply: oneshot::Sender<Result<PendingResponse, String>>,
 }
 
@@ -95,13 +96,21 @@ impl RuntimePool {
         self.workers.len()
     }
 
-    pub async fn dispatch(&self, request: BridgeRequest) -> Result<PendingResponse, PoolError> {
+    pub async fn dispatch(
+        &self,
+        request: BridgeRequest,
+        body: Option<RequestBody>,
+    ) -> Result<PendingResponse, PoolError> {
         let index = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
         let worker = self.workers.get(index).ok_or(PoolError::Empty)?;
         let (reply, receive) = oneshot::channel();
         worker
             .jobs
-            .send(Job { request, reply })
+            .send(Job {
+                request,
+                body,
+                reply,
+            })
             .map_err(|_| PoolError::Stopped(index))?;
         receive
             .await
@@ -212,7 +221,7 @@ async fn serve_jobs(runtime: &mut SparkRuntime, mut receiver: mpsc::UnboundedRec
         match event {
             Event::Job(job) => {
                 let pending = runtime
-                    .dispatch(job.request)
+                    .dispatch(job.request, job.body)
                     .map_err(|error| error.to_string());
                 if job.reply.send(pending).is_err() {
                     tracing::debug!("a request was abandoned before it was dispatched");

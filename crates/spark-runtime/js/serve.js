@@ -20,6 +20,7 @@
 // The JavaScript half of the request bridge (see `bridge.rs`).
 
 import {
+  op_spark_request_chunk,
   op_spark_request_take,
   op_spark_response_chunk,
   op_spark_response_end,
@@ -38,8 +39,17 @@ function describe(error) {
 
 export async function serve(handler, id) {
   try {
-    const { method, url, headers } = op_spark_request_take(id);
-    const response = await handler(new Request(url, { method, headers }));
+    const { method, url, headers, hasBody } = op_spark_request_take(id);
+    const body = hasBody
+      ? new ReadableStream({
+          async pull(controller) {
+            const chunk = await op_spark_request_chunk(id);
+            if (chunk.byteLength === 0) controller.close();
+            else controller.enqueue(chunk);
+          },
+        })
+      : null;
+    const response = await handler(new Request(url, { method, headers, body, duplex: 'half' }));
     if (!(response instanceof Response)) {
       throw new TypeError('the request handler must return a Response');
     }

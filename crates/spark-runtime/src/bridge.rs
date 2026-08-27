@@ -47,6 +47,19 @@ pub struct BridgeRequest {
     pub headers: Vec<(String, String)>,
 }
 
+/// The request body as the connection delivers it. Chunks are pulled by the
+/// handler's `Request` stream, so an upload is never buffered whole.
+pub type RequestBody = mpsc::Receiver<Result<Bytes, String>>;
+
+#[derive(Serialize)]
+struct RequestDescription {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    #[serde(rename = "hasBody")]
+    has_body: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseHead {
     pub status: u16,
@@ -69,6 +82,8 @@ pub struct PendingResponse {
 
 struct Exchange {
     request: Option<BridgeRequest>,
+    request_body: Option<RequestBody>,
+    has_body: bool,
     head: Option<oneshot::Sender<Result<ResponseHead, HandlerError>>>,
     body: mpsc::Sender<Result<Bytes, HandlerError>>,
 }
@@ -80,7 +95,11 @@ pub(crate) struct Exchanges {
 }
 
 impl Exchanges {
-    pub(crate) fn open(&mut self, request: BridgeRequest) -> (u32, PendingResponse) {
+    pub(crate) fn open(
+        &mut self,
+        request: BridgeRequest,
+        request_body: Option<RequestBody>,
+    ) -> (u32, PendingResponse) {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let (head_sender, head) = oneshot::channel();
@@ -89,6 +108,8 @@ impl Exchanges {
             id,
             Exchange {
                 request: Some(request),
+                has_body: request_body.is_some(),
+                request_body,
                 head: Some(head_sender),
                 body: body_sender,
             },
@@ -108,13 +129,59 @@ impl Exchanges {
 pub(crate) fn op_spark_request_take(
     state: &mut OpState,
     #[smi] id: u32,
-) -> Result<BridgeRequest, JsErrorBox> {
-    state
-        .borrow_mut::<Exchanges>()
-        .get(id)?
+) -> Result<RequestDescription, JsErrorBox> {
+    let exchange = state.borrow_mut::<Exchanges>().get(id)?;
+    let request = exchange
         .request
         .take()
-        .ok_or_else(|| JsErrorBox::type_error(format!("request {id} was already taken")))
+        .ok_or_else(|| JsErrorBox::type_error(format!("request {id} was already taken")))?;
+    Ok(RequestDescription {
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        has_body: exchange.has_body,
+    })
+}
+
+/// The next chunk of the request body; empty once the body is complete.
+#[op2]
+#[buffer]
+pub(crate) async fn op_spark_request_chunk(
+    state: Rc<RefCell<OpState>>,
+    #[smi] id: u32,
+) -> Result<Vec<u8>, JsErrorBox> {
+    // The receiver is taken out for the wait so the state is not borrowed
+    // across it; a body is read by one stream, so nothing else needs it then.
+    let Some(mut body) = state
+        .borrow_mut()
+        .borrow_mut::<Exchanges>()
+        .get(id)?
+        .request_body
+        .take()
+    else {
+        return Ok(Vec::new());
+    };
+    let next = loop {
+        match body.recv().await {
+            Some(Ok(chunk)) if chunk.is_empty() => continue,
+            Some(Ok(chunk)) => break Some(chunk),
+            Some(Err(reason)) => {
+                return Err(JsErrorBox::generic(format!(
+                    "reading the request body failed: {reason}"
+                )));
+            }
+            None => break None,
+        }
+    };
+    match next {
+        Some(chunk) => {
+            if let Ok(exchange) = state.borrow_mut().borrow_mut::<Exchanges>().get(id) {
+                exchange.request_body = Some(body);
+            }
+            Ok(chunk.to_vec())
+        }
+        None => Ok(Vec::new()),
+    }
 }
 
 #[op2]
