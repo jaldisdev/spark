@@ -1,0 +1,31 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+//! Spark: a React Server Components framework with its server compiled in.
+//!
+//! The server is Rust — HTTP/1.1, HTTP/2 and HTTP/3, routing and caching — and
+//! application code runs in a pool of embedded V8 isolates.
+
+mod dispatch;
+mod server;
+
+pub use dispatch::AppDispatch;
+pub use server::{ServeError, Spark, SparkBuilder, SparkServer};
+pub use spark_runtime as runtime;
+pub use spark_transport as transport;

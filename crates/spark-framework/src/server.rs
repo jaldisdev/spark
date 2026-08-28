@@ -1,0 +1,171 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio::task::JoinHandle;
+
+use spark_runtime::{PoolConfig, PoolError, RuntimePool};
+use spark_transport::config::{ConfigError, ServerConfig};
+use spark_transport::lifecycle::drain::{DrainCoordinator, DrainOutcome};
+use spark_transport::lifecycle::signals::ShutdownController;
+use spark_transport::transport::accept::{self, BindError, ServeError as TransportServeError};
+use spark_transport::transport::tls::{TlsError, TlsMaterial};
+
+use crate::dispatch::AppDispatch;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("no server bundle was configured")]
+    NoBundle,
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Pool(#[from] PoolError),
+    #[error(transparent)]
+    Bind(#[from] BindError),
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+    #[error(transparent)]
+    Transport(#[from] TransportServeError),
+    #[error("watching for termination signals: {0}")]
+    Signals(std::io::Error),
+    #[error("the server task failed: {0}")]
+    Startup(String),
+}
+
+pub struct Spark;
+
+impl Spark {
+    pub fn builder() -> SparkBuilder {
+        SparkBuilder::default()
+    }
+}
+
+#[derive(Default)]
+pub struct SparkBuilder {
+    server: ServerConfig,
+    bundle: Option<(PathBuf, PathBuf)>,
+    isolates: Option<usize>,
+}
+
+impl SparkBuilder {
+    pub fn server(mut self, server: ServerConfig) -> Self {
+        self.server = server;
+        self
+    }
+
+    /// The built server bundle and its entry module, whose default export
+    /// answers requests.
+    pub fn bundle(mut self, root: impl Into<PathBuf>, entry: impl Into<PathBuf>) -> Self {
+        self.bundle = Some((root.into(), entry.into()));
+        self
+    }
+
+    /// How many V8 isolates render in parallel. Defaults to one per CPU.
+    pub fn isolates(mut self, isolates: usize) -> Self {
+        self.isolates = Some(isolates);
+        self
+    }
+
+    /// Start the isolates, bind the sockets and begin serving.
+    pub async fn start(self) -> Result<SparkServer, ServeError> {
+        let (bundle_root, entry) = self.bundle.ok_or(ServeError::NoBundle)?;
+        let mut server = self.server;
+        server.validate()?;
+
+        let size = self.isolates.unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        });
+        let pool = tokio::task::spawn_blocking(move || {
+            RuntimePool::start(&PoolConfig {
+                size,
+                bundle_root,
+                entry,
+            })
+        })
+        .await
+        .map_err(|error| ServeError::Startup(error.to_string()))??;
+        tracing::info!(isolates = pool.size(), "the runtime pool is ready");
+
+        let tls = server.tls.as_ref().map(TlsMaterial::load).transpose()?;
+        let sockets = accept::bind(&server)?;
+        let addresses = sockets.local_addresses();
+        for address in &addresses {
+            tracing::info!(%address, "listening");
+        }
+
+        let controller = ShutdownController::new();
+        let shutdown = controller.subscribe();
+        let drain = DrainCoordinator::new(server.drain_timeout);
+        let dispatch = AppDispatch::new(Arc::new(pool));
+        let serving = tokio::spawn(accept::serve(
+            sockets,
+            dispatch,
+            Arc::new(server),
+            tls,
+            shutdown,
+            drain,
+        ));
+        Ok(SparkServer {
+            addresses,
+            controller,
+            serving,
+        })
+    }
+
+    /// Serve until a termination signal arrives, then drain.
+    pub async fn serve(self) -> Result<DrainOutcome, ServeError> {
+        let server = self.start().await?;
+        server
+            .controller
+            .watch_termination_signals()
+            .map_err(ServeError::Signals)?;
+        server.wait().await
+    }
+}
+
+/// A server that is accepting connections.
+pub struct SparkServer {
+    addresses: Vec<SocketAddr>,
+    controller: ShutdownController,
+    serving: JoinHandle<Result<DrainOutcome, TransportServeError>>,
+}
+
+impl SparkServer {
+    /// The TCP addresses the server listens on.
+    pub fn addresses(&self) -> &[SocketAddr] {
+        &self.addresses
+    }
+
+    /// Stop accepting, let requests in flight finish and return how that went.
+    pub async fn shutdown(self) -> Result<DrainOutcome, ServeError> {
+        self.controller.trigger();
+        self.wait().await
+    }
+
+    async fn wait(self) -> Result<DrainOutcome, ServeError> {
+        self.serving
+            .await
+            .map_err(|error| ServeError::Startup(error.to_string()))?
+            .map_err(ServeError::from)
+    }
+}

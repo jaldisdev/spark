@@ -4161,6 +4161,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-framework"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "reqwest",
+ "rustls",
+ "spark-runtime",
+ "spark-transport",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "spark-runtime"
 version = "0.0.0"
 dependencies = [

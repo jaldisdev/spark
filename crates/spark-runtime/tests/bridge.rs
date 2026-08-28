@@ -194,7 +194,9 @@ async fn a_request_body_is_streamed_into_the_handler() {
         method: "POST".to_owned(),
         ..get("/echo")
     };
-    let pending = runtime.dispatch(request, Some(receiver)).expect("dispatch must work");
+    let pending = runtime
+        .dispatch(request, Some(receiver))
+        .expect("dispatch must work");
 
     let feeding = async move {
         for part in ["one ", "", "two ", "three"] {
@@ -207,6 +209,9 @@ async fn a_request_body_is_streamed_into_the_handler() {
     let (_, (head, chunks)) = tokio::join!(feeding, collect(&mut runtime, pending));
 
     assert_eq!(head.expect("the handler must succeed").status, 200);
-    let body: String = chunks.into_iter().map(|chunk| chunk.expect("no body error")).collect();
+    let body: String = chunks
+        .into_iter()
+        .map(|chunk| chunk.expect("no body error"))
+        .collect();
     assert_eq!(body, "POST ONE TWO THREE");
 }

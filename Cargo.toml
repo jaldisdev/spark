@@ -12,6 +12,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 spark-transport = { path = "crates/spark-transport", version = "0.0.0" }
+spark-runtime = { path = "crates/spark-runtime", version = "0.0.0" }
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["full"] }

@@ -1,0 +1,30 @@
+[package]
+name = "spark-framework"
+description = "A React Server Components framework with its server compiled in"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "spark"
+path = "src/spark.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+spark-transport.workspace = true
+spark-runtime.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+http.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+rustls.workspace = true
+tokio.workspace = true
