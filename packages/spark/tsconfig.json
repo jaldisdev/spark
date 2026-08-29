@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node", "vite/client", "@vitejs/plugin-rsc/types"]
+  },
+  "include": ["src"]
+}
