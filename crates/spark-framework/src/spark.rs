@@ -22,6 +22,7 @@
 //! The server is Rust — HTTP/1.1, HTTP/2 and HTTP/3, routing and caching — and
 //! application code runs in a pool of embedded V8 isolates.
 
+mod assets;
 mod dispatch;
 mod server;
 

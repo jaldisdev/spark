@@ -12,6 +12,12 @@ rust-version.workspace = true
 name = "spark"
 path = "src/spark.rs"
 
+[[bin]]
+name = "spark"
+path = "src/bin/spark.rs"
+# The library is `spark` too; documenting both would write to the same place.
+doc = false
+
 [lints]
 workspace = true
 

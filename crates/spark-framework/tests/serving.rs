@@ -48,6 +48,7 @@ async fn start() -> (spark::SparkServer, String) {
             ..ServerConfig::default()
         })
         .bundle(fixture(), fixture().join("index.js"))
+        .client_assets(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/client"))
         .isolates(2)
         .start()
         .await
@@ -135,4 +136,56 @@ async fn a_missing_bundle_fails_startup() {
         .err()
         .expect("startup must fail");
     assert!(error.to_string().contains("missing.js"), "{error}");
+}
+
+#[tokio::test]
+async fn hashed_assets_are_served_as_immutable_files() {
+    let (server, base) = start().await;
+    let response = client()
+        .get(format!("{base}/assets/app-3f9a.js"))
+        .send()
+        .await
+        .expect("the request must work");
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/javascript");
+    assert!(
+        response.headers()["cache-control"]
+            .to_str()
+            .expect("ascii")
+            .contains("immutable")
+    );
+    assert_eq!(
+        response.text().await.expect("a body"),
+        "console.log(\"hashed\");\n"
+    );
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn public_files_revalidate_and_unknown_paths_reach_the_application() {
+    let (server, base) = start().await;
+    let robots = client()
+        .get(format!("{base}/robots.txt"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(robots.status(), 200);
+    assert!(
+        robots.headers()["cache-control"]
+            .to_str()
+            .expect("ascii")
+            .contains("must-revalidate")
+    );
+
+    let missing = client()
+        .get(format!("{base}/assets/nope.js"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(
+        missing.status(),
+        500,
+        "the fixture application throws for unknown paths"
+    );
+    server.shutdown().await.expect("the server must stop");
 }

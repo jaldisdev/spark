@@ -44,7 +44,22 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     }),
     applicationModule(options.routesDirectory ?? 'src/routes'),
     serverEnvironment(),
+    singleReact(),
   ];
+}
+
+// Spark's own entries import React too. When the framework is linked or
+// installed beside a different copy, two Reacts would meet in one render and
+// every hook would fail, so all of them resolve to the application's copy.
+function singleReact(): Plugin {
+  return {
+    name: 'spark:single-react',
+    config() {
+      return {
+        resolve: { dedupe: ['react', 'react-dom', 'react-server-dom-webpack'] },
+      };
+    },
+  };
 }
 
 function applicationModule(routesDirectory: string): Plugin {

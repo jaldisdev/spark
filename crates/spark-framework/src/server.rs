@@ -30,12 +30,19 @@ use spark_transport::lifecycle::signals::ShutdownController;
 use spark_transport::transport::accept::{self, BindError, ServeError as TransportServeError};
 use spark_transport::transport::tls::{TlsError, TlsMaterial};
 
+use crate::assets::StaticAssets;
 use crate::dispatch::AppDispatch;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
     #[error("no server bundle was configured")]
     NoBundle,
+    #[error("opening the client assets at {path}: {source}")]
+    ClientAssets {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -64,6 +71,7 @@ impl Spark {
 pub struct SparkBuilder {
     server: ServerConfig,
     bundle: Option<(PathBuf, PathBuf)>,
+    client_assets: Option<PathBuf>,
     isolates: Option<usize>,
 }
 
@@ -80,6 +88,12 @@ impl SparkBuilder {
         self
     }
 
+    /// The directory of built browser files, served as they are.
+    pub fn client_assets(mut self, root: impl Into<PathBuf>) -> Self {
+        self.client_assets = Some(root.into());
+        self
+    }
+
     /// How many V8 isolates render in parallel. Defaults to one per CPU.
     pub fn isolates(mut self, isolates: usize) -> Self {
         self.isolates = Some(isolates);
@@ -89,6 +103,15 @@ impl SparkBuilder {
     /// Start the isolates, bind the sockets and begin serving.
     pub async fn start(self) -> Result<SparkServer, ServeError> {
         let (bundle_root, entry) = self.bundle.ok_or(ServeError::NoBundle)?;
+        let assets = self
+            .client_assets
+            .map(|root| {
+                StaticAssets::new(&root).map_err(|source| ServeError::ClientAssets {
+                    path: root.display().to_string(),
+                    source,
+                })
+            })
+            .transpose()?;
         let mut server = self.server;
         server.validate()?;
 
@@ -116,7 +139,7 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
-        let dispatch = AppDispatch::new(Arc::new(pool));
+        let dispatch = AppDispatch::new(Arc::new(pool), assets);
         let serving = tokio::spawn(accept::serve(
             sockets,
             dispatch,

@@ -28,26 +28,35 @@ use spark_transport::transport::{
 };
 use tokio::sync::mpsc;
 
+use crate::assets::StaticAssets;
+
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
 /// How many response chunks may wait for the connection to write them.
 const RESPONSE_CHANNEL_DEPTH: usize = 16;
 
-/// Answers every request with the application's server handler.
+/// Answers requests with a static file when one matches, and with the
+/// application's server handler otherwise.
 #[derive(Clone)]
 pub struct AppDispatch {
     pool: Arc<RuntimePool>,
+    assets: Option<StaticAssets>,
 }
 
 impl AppDispatch {
-    pub fn new(pool: Arc<RuntimePool>) -> Self {
-        Self { pool }
+    pub(crate) fn new(pool: Arc<RuntimePool>, assets: Option<StaticAssets>) -> Self {
+        Self { pool, assets }
     }
 }
 
 impl Dispatch for AppDispatch {
     async fn handle_http(&self, request: HttpRequest) -> HttpResponse {
         let HttpRequest { parts, body, .. } = request;
+        if let Some(assets) = &self.assets
+            && let Some(response) = assets.serve(&parts).await
+        {
+            return response;
+        }
         let bridged = describe(&parts);
         let body = carries_body(&parts).then(|| forward_request_body(body));
 
