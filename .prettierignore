@@ -4,3 +4,4 @@ dist/
 pnpm-lock.yaml
 CHANGELOG.md
 IMPLEMENTATION_PLAN.md
+crates/spark-framework/tests/fixtures/client/

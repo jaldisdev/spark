@@ -23,7 +23,14 @@ import typescript from 'typescript-eslint';
 
 export default defineConfig(
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/target/**', '**/.spark/**'],
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      '**/target/**',
+      '**/.spark/**',
+      // Served byte for byte by the static file tests.
+      'crates/spark-framework/tests/fixtures/client/**',
+    ],
   },
   javascript.configs.recommended,
   typescript.configs.strictTypeChecked,

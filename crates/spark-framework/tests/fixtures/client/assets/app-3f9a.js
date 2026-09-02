@@ -1,1 +1,1 @@
-console.log('hashed');
+console.log("hashed");
