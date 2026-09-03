@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url';
 import rsc from '@vitejs/plugin-rsc';
 import type { Plugin, PluginOption } from 'vite';
 
+import { devRunner } from './dev.js';
+
 export type SparkOptions = {
   /** Where the application's routes live, relative to the project root. */
   routesDirectory?: string;
@@ -34,10 +36,11 @@ const APP_MODULE = 'virtual:spark/app';
 const RESOLVED_APP_MODULE = `\0${APP_MODULE}`;
 
 export default function spark(options: SparkOptions = {}): PluginOption[] {
+  const rscEntry = path.join(runtimeDirectory, 'entry.rsc.js');
   return [
     rsc({
       entries: {
-        rsc: path.join(runtimeDirectory, 'entry.rsc.js'),
+        rsc: rscEntry,
         ssr: path.join(runtimeDirectory, 'entry.ssr.js'),
         client: path.join(runtimeDirectory, 'entry.browser.js'),
       },
@@ -45,6 +48,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     applicationModule(options.routesDirectory ?? 'src/routes'),
     serverEnvironment(),
     singleReact(),
+    devRunner({ runtimeDirectory, rscEntry }),
   ];
 }
 

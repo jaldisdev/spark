@@ -24,7 +24,8 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@vitejs/plugin-rsc": "^0.5.41"
+    "@vitejs/plugin-rsc": "^0.5.41",
+    "rolldown": "~1.4.0"
   },
   "peerDependencies": {
     "react": "^19.3.0",
