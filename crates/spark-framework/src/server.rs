@@ -119,11 +119,7 @@ impl SparkBuilder {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
         });
         let pool = tokio::task::spawn_blocking(move || {
-            RuntimePool::start(&PoolConfig {
-                size,
-                bundle_root,
-                entry,
-            })
+            RuntimePool::start(&PoolConfig::new(size, bundle_root, entry))
         })
         .await
         .map_err(|error| ServeError::Startup(error.to_string()))??;

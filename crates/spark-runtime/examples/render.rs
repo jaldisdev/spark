@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use spark_runtime::{BridgeRequest, PendingResponse, SparkRuntime};
+use spark_runtime::{BridgeRequest, PendingResponse, RuntimeSettings, SparkRuntime};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -52,7 +52,7 @@ async fn render(
     path: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
-    let mut runtime = SparkRuntime::with_bundle(&root)?;
+    let mut runtime = SparkRuntime::with_bundle(&root, &RuntimeSettings::default())?;
     runtime.load_handler(&entry).await?;
     eprintln!("loaded in {:?}", started.elapsed());
 

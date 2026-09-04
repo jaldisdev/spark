@@ -70,6 +70,7 @@ export default defineConfig(
         TextEncoder: 'readonly',
         URL: 'readonly',
         globalThis: 'readonly',
+        process: 'readonly',
         setTimeout: 'readonly',
       },
     },

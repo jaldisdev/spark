@@ -39,9 +39,12 @@ async fn web_standard_globals_are_installed() {
             const missing = expected.filter((name) => typeof globalThis[name] === 'undefined');
             if (missing.length > 0) throw new Error(`missing globals: ${missing.join(', ')}`);
 
-            const forbidden = ['process', 'Buffer', 'require', 'Deno'];
-            const leaked = forbidden.filter((name) => name in globalThis && name !== 'Deno');
+            const forbidden = ['Buffer', 'require', 'module', 'global', 'setImmediate'];
+            const leaked = forbidden.filter((name) => name in globalThis);
             if (leaked.length > 0) throw new Error(`Node.js globals leaked: ${leaked.join(', ')}`);
+
+            const processKeys = Object.keys(process).join();
+            if (processKeys !== 'env') throw new Error(`process carries more than env: ${processKeys}`);
             "#,
         )
         .await

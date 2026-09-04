@@ -21,7 +21,9 @@
 
 use std::path::PathBuf;
 
-use spark_runtime::{BridgeRequest, HandlerError, PendingResponse, RuntimeError, SparkRuntime};
+use spark_runtime::{
+    BridgeRequest, HandlerError, PendingResponse, RuntimeError, RuntimeSettings, SparkRuntime,
+};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -31,7 +33,8 @@ fn fixture(name: &str) -> PathBuf {
 
 async fn runtime_for(name: &str) -> SparkRuntime {
     let root = fixture(name);
-    let mut runtime = SparkRuntime::with_bundle(&root).expect("the runtime must start");
+    let mut runtime = SparkRuntime::with_bundle(&root, &RuntimeSettings::default())
+        .expect("the runtime must start");
     runtime
         .load_handler(&root.join("index.js"))
         .await
@@ -162,7 +165,8 @@ async fn a_body_that_fails_midway_ends_with_an_error() {
 #[tokio::test]
 async fn node_modules_other_than_async_hooks_are_refused() {
     let root = fixture("node-import");
-    let mut runtime = SparkRuntime::with_bundle(&root).expect("the runtime must start");
+    let mut runtime = SparkRuntime::with_bundle(&root, &RuntimeSettings::default())
+        .expect("the runtime must start");
     let error = runtime
         .load_handler(&root.join("index.js"))
         .await
@@ -174,7 +178,8 @@ async fn node_modules_other_than_async_hooks_are_refused() {
 #[tokio::test]
 async fn modules_outside_the_bundle_are_refused() {
     let root = fixture("streaming");
-    let mut runtime = SparkRuntime::with_bundle(&root).expect("the runtime must start");
+    let mut runtime = SparkRuntime::with_bundle(&root, &RuntimeSettings::default())
+        .expect("the runtime must start");
     let error = runtime
         .load_handler(&fixture("failing").join("index.js"))
         .await

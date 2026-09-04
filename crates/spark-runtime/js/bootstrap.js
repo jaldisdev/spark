@@ -22,6 +22,7 @@
 // `globalThis` lives here.
 
 import { core, internals } from 'ext:core/mod.js';
+import { op_spark_environment } from 'ext:core/ops';
 import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
 import { serve } from 'ext:spark_bootstrap/serve.js';
 
@@ -148,3 +149,20 @@ performance.setTimeOrigin();
 
 // Picked up and removed by the Rust side right after start-up.
 Object.defineProperty(globalThis, Symbol.for('spark.serve'), { value: serve, configurable: true });
+
+// Only `env` is provided: libraries read it for configuration, while
+// everything else on Node's `process` stays absent so code cannot mistake
+// this runtime for Node.js.
+Object.defineProperty(globalThis, 'process', {
+  value: Object.freeze({ env: Object.freeze(Object.fromEntries(op_spark_environment())) }),
+  writable: false,
+  enumerable: false,
+  configurable: true,
+});
+
+// A rejection nobody handled is a bug in one request's code; it is reported,
+// but it must not take down an isolate that other requests are using.
+core.setUnhandledPromiseRejectionHandler((_promise, reason) => {
+  printer.error('Unhandled promise rejection:', reason);
+  return true;
+});

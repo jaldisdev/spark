@@ -31,11 +31,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn config(name: &str, size: usize) -> PoolConfig {
-    PoolConfig {
-        size,
-        bundle_root: fixture(name),
-        entry: fixture(name).join("index.js"),
-    }
+    PoolConfig::new(size, fixture(name), fixture(name).join("index.js"))
 }
 
 async fn body_of(pending: PendingResponse) -> String {
@@ -101,4 +97,105 @@ fn an_empty_pool_is_refused() {
         RuntimePool::start(&config("streaming", 0)),
         Err(PoolError::Empty)
     ));
+}
+
+fn get(path: &str) -> BridgeRequest {
+    BridgeRequest {
+        method: "GET".to_owned(),
+        url: format!("http://localhost{path}"),
+        headers: Vec::new(),
+    }
+}
+
+async fn status_and_body(pool: &RuntimePool, path: &str) -> Result<(u16, String), String> {
+    let PendingResponse { head, mut body } = pool
+        .dispatch(get(path), None)
+        .await
+        .map_err(|error| error.to_string())?;
+    let head = head
+        .await
+        .map_err(|_| "the isolate went away".to_owned())?
+        .map_err(|error| error.message)?;
+    let mut text = String::new();
+    while let Some(chunk) = body.recv().await {
+        text.push_str(&String::from_utf8_lossy(
+            &chunk.map_err(|error| error.message)?,
+        ));
+    }
+    Ok((head.status, text))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_isolate_is_terminated_and_replaced() {
+    let mut config = config("hostile", 1);
+    config.max_blocking = std::time::Duration::from_millis(300);
+    let pool = RuntimePool::start(&config).expect("the pool must start");
+
+    let stuck = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        status_and_body(&pool, "/spin"),
+    )
+    .await
+    .expect("the watchdog must end the request");
+    assert!(
+        stuck.is_err(),
+        "a terminated request cannot succeed: {stuck:?}"
+    );
+
+    let after = status_and_body(&pool, "/")
+        .await
+        .expect("the replacement isolate must answer");
+    assert_eq!(after, (200, "ok".to_owned()));
+    assert_eq!(pool.replacements(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolate_that_runs_out_of_heap_is_replaced() {
+    let mut config = config("hostile", 1);
+    config.settings.max_heap_bytes = Some(64 * 1024 * 1024);
+    let pool = RuntimePool::start(&config).expect("the pool must start");
+
+    let grown = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        status_and_body(&pool, "/grow"),
+    )
+    .await
+    .expect("running out of heap must end the request");
+    assert!(
+        grown.is_err(),
+        "an exhausted request cannot succeed: {grown:?}"
+    );
+
+    let after = status_and_body(&pool, "/")
+        .await
+        .expect("the replacement isolate must answer");
+    assert_eq!(after, (200, "ok".to_owned()));
+    assert_eq!(pool.replacements(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unhandled_rejection_does_not_break_the_isolate() {
+    let pool = RuntimePool::start(&config("hostile", 1)).expect("the pool must start");
+    let answer = status_and_body(&pool, "/reject")
+        .await
+        .expect("the request must succeed");
+    assert_eq!(answer, (200, "still answering".to_owned()));
+    assert_eq!(
+        status_and_body(&pool, "/").await,
+        Ok((200, "ok".to_owned()))
+    );
+    assert_eq!(pool.replacements(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_allowed_variables_reach_process_env() {
+    let mut config = config("hostile", 1);
+    config.settings.environment =
+        vec![("PUBLIC_URL".to_owned(), "https://example.test".to_owned())];
+    let pool = RuntimePool::start(&config).expect("the pool must start");
+    let (status, body) = status_and_body(&pool, "/environment")
+        .await
+        .expect("the request must succeed");
+    assert_eq!(status, 200);
+    assert_eq!(body, r#"{"PUBLIC_URL":"https://example.test"}"#);
 }

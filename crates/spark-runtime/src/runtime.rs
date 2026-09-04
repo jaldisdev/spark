@@ -20,9 +20,10 @@
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use deno_core::{
-    JsRuntime, ModuleCodeString, ModuleSpecifier, PollEventLoopOptions, RuntimeOptions, v8,
+    JsRuntime, ModuleCodeString, ModuleSpecifier, OpState, PollEventLoopOptions, RuntimeOptions, v8,
 };
 use deno_permissions::{PermissionsContainer, RuntimePermissionDescriptorParser};
 
@@ -39,10 +40,15 @@ deno_core::extension!(
         bridge::op_spark_response_chunk,
         bridge::op_spark_response_end,
         bridge::op_spark_response_error,
+        op_spark_environment,
     ],
     esm_entry_point = "ext:spark_bootstrap/bootstrap.js",
     esm = [dir "js", "bootstrap.js", "async_local_storage.js", "serve.js"],
-    state = |state| {
+    options = {
+        environment: Environment,
+    },
+    state = |state, options| {
+        state.put(options.environment);
         // Fetch consults the permission container on every request. Server code
         // is trusted application code, so it may reach any host.
         state.put(PermissionsContainer::allow_all(Arc::new(
@@ -51,6 +57,39 @@ deno_core::extension!(
         state.put(Exchanges::default());
     },
 );
+
+/// The environment variables application code may read through
+/// `process.env`. Only names the deployment allowed are present.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Environment(Vec<(String, String)>);
+
+#[deno_core::op2]
+#[serde]
+fn op_spark_environment(state: &mut OpState) -> Vec<(String, String)> {
+    state.borrow::<Environment>().0.clone()
+}
+
+/// How an isolate is set up.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeSettings {
+    /// The most heap one isolate may use. When it runs out, the work in it is
+    /// terminated and [`SparkRuntime::heap_exhausted`] reports it, instead of
+    /// V8 aborting the whole process.
+    pub max_heap_bytes: Option<usize>,
+    /// The variables exposed as `process.env`.
+    pub environment: Vec<(String, String)>,
+}
+
+/// Stops whatever JavaScript an isolate is running. Usable from any thread.
+#[derive(Clone)]
+pub struct TerminationHandle(v8::IsolateHandle);
+
+impl TerminationHandle {
+    /// Returns `false` when the isolate no longer exists.
+    pub fn terminate(&self) -> bool {
+        self.0.terminate_execution()
+    }
+}
 
 /// Takes the bridge's entry point off the global object, where the bootstrap
 /// left it, so application code never sees it.
@@ -89,26 +128,34 @@ pub struct SparkRuntime {
     runtime: JsRuntime,
     serve: v8::Global<v8::Function>,
     handler: Option<v8::Global<v8::Value>>,
+    heap_exhausted: Arc<AtomicBool>,
 }
 
 impl SparkRuntime {
     /// A runtime that can run scripts but loads no application code.
     pub fn new() -> Result<Self, RuntimeError> {
-        Self::create(None)
+        Self::create(None, &RuntimeSettings::default())
     }
 
     /// A runtime that loads modules from the server bundle at `root`.
-    pub fn with_bundle(root: &Path) -> Result<Self, RuntimeError> {
+    pub fn with_bundle(root: &Path, settings: &RuntimeSettings) -> Result<Self, RuntimeError> {
         let loader = BundleModuleLoader::new(root).map_err(|source| RuntimeError::Bundle {
             path: root.display().to_string(),
             source,
         })?;
-        Self::create(Some(Rc::new(loader)))
+        Self::create(Some(Rc::new(loader)), settings)
     }
 
-    fn create(loader: Option<Rc<BundleModuleLoader>>) -> Result<Self, RuntimeError> {
+    fn create(
+        loader: Option<Rc<BundleModuleLoader>>,
+        settings: &RuntimeSettings,
+    ) -> Result<Self, RuntimeError> {
+        let create_params = settings
+            .max_heap_bytes
+            .map(|max| v8::CreateParams::default().heap_limits(0, max));
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: loader.map(|loader| loader as Rc<dyn deno_core::ModuleLoader>),
+            create_params,
             extensions: vec![
                 deno_webidl::deno_webidl::init(),
                 deno_web::deno_web::init(
@@ -120,17 +167,42 @@ impl SparkRuntime {
                 deno_crypto::deno_crypto::init(None),
                 deno_net::deno_net::init(None, None),
                 deno_fetch::deno_fetch::init(deno_fetch::Options::default()),
-                spark_bootstrap::init(),
+                spark_bootstrap::init(Environment(settings.environment.clone())),
             ],
             ..Default::default()
         });
+
+        let heap_exhausted = Arc::new(AtomicBool::new(false));
+        if settings.max_heap_bytes.is_some() {
+            let exhausted = Arc::clone(&heap_exhausted);
+            let handle = runtime.v8_isolate().thread_safe_handle();
+            runtime.add_near_heap_limit_callback(move |current, _initial| {
+                exhausted.store(true, Ordering::Release);
+                handle.terminate_execution();
+                // A little more room lets the terminated work unwind and be
+                // collected; the isolate is replaced right after.
+                current.saturating_add(current / 4)
+            });
+        }
+
         let serve = runtime.execute_script("[spark:bridge]", TAKE_SERVE)?;
         let serve = as_function(&mut runtime, &serve, "the request bridge")?;
         Ok(Self {
             runtime,
             serve,
             handler: None,
+            heap_exhausted,
         })
+    }
+
+    pub fn termination_handle(&mut self) -> TerminationHandle {
+        TerminationHandle(self.runtime.v8_isolate().thread_safe_handle())
+    }
+
+    /// Whether the isolate ran into its heap limit. Such an isolate has been
+    /// terminated and must be replaced.
+    pub fn heap_exhausted(&self) -> bool {
+        self.heap_exhausted.load(Ordering::Acquire)
     }
 
     /// Evaluate a classic script and drive the event loop until everything it
