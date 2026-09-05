@@ -103,6 +103,8 @@ struct Health {
     terminated: AtomicBool,
     handle: Mutex<Option<TerminationHandle>>,
     replacements: AtomicU64,
+    /// Requests handed to this isolate that have not finished responding.
+    in_flight: Arc<AtomicUsize>,
 }
 
 struct Worker {
@@ -174,17 +176,22 @@ impl RuntimePool {
         request: BridgeRequest,
         body: Option<RequestBody>,
     ) -> Result<PendingResponse, PoolError> {
-        let index = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
+        let index = self.least_loaded();
         let worker = self.workers.get(index).ok_or(PoolError::Empty)?;
+        worker.health.in_flight.fetch_add(1, Ordering::Relaxed);
         let (reply, receive) = oneshot::channel();
-        worker
+        if worker
             .jobs
             .send(Job {
                 request,
                 body,
                 reply,
             })
-            .map_err(|_| PoolError::Stopped(index))?;
+            .is_err()
+        {
+            worker.health.in_flight.fetch_sub(1, Ordering::Relaxed);
+            return Err(PoolError::Stopped(index));
+        }
         receive
             .await
             .map_err(|_| PoolError::Stopped(index))?
@@ -192,9 +199,39 @@ impl RuntimePool {
     }
 }
 
+impl RuntimePool {
+    /// The isolate with the fewest requests in flight. The scan starts at a
+    /// rotating position so ties are shared out rather than always going to
+    /// the first isolate.
+    fn least_loaded(&self) -> usize {
+        let count = self.workers.len();
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % count;
+        (0..count)
+            .map(|offset| (start + offset) % count)
+            .min_by_key(|&index| {
+                self.workers.get(index).map_or(usize::MAX, |worker| {
+                    worker.health.in_flight.load(Ordering::Relaxed)
+                })
+            })
+            .unwrap_or(start)
+    }
+}
+
 impl Drop for RuntimePool {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
+        // A thread stuck in JavaScript would never see its channel close, and
+        // the watchdog is stopping, so every isolate is interrupted first.
+        for worker in &self.workers {
+            let handle = match worker.health.handle.lock() {
+                Ok(handle) => handle.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            };
+            if let Some(handle) = handle {
+                worker.health.terminated.store(true, Ordering::Release);
+                handle.terminate();
+            }
+        }
         for worker in &mut self.workers {
             // Closing the channel is what tells the thread to finish.
             let (closed, _) = mpsc::unbounded_channel();
@@ -326,6 +363,7 @@ async fn load(config: &PoolConfig, health: &Health) -> Result<SparkRuntime, Stri
         Err(poisoned) => *poisoned.into_inner() = Some(handle),
     }
     health.terminated.store(false, Ordering::Release);
+    runtime.count_load_in(Arc::clone(&health.in_flight));
     runtime
         .load_handler(&config.entry)
         .await
@@ -423,6 +461,10 @@ async fn serve_jobs(
                     let _turn = Turn::begin(health, epoch);
                     runtime.dispatch(job.request, job.body)
                 };
+                if pending.is_err() {
+                    // Nothing was opened, so nothing will close and count it.
+                    health.in_flight.fetch_sub(1, Ordering::Relaxed);
+                }
                 if job
                     .reply
                     .send(pending.map_err(|error| error.to_string()))

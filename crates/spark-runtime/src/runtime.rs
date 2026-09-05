@@ -195,6 +195,16 @@ impl SparkRuntime {
         })
     }
 
+    /// Decrement `load` whenever a dispatched request finishes responding, or
+    /// is abandoned because this runtime goes away.
+    pub fn count_load_in(&mut self, load: Arc<std::sync::atomic::AtomicUsize>) {
+        self.runtime
+            .op_state()
+            .borrow_mut()
+            .borrow_mut::<Exchanges>()
+            .count_load_in(load);
+    }
+
     pub fn termination_handle(&mut self) -> TerminationHandle {
         TerminationHandle(self.runtime.v8_isolate().thread_safe_handle())
     }

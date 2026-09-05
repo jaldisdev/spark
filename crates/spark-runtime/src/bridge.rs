@@ -30,6 +30,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use deno_core::{JsBuffer, OpState, op2};
@@ -92,6 +94,17 @@ struct Exchange {
 pub(crate) struct Exchanges {
     next_id: u32,
     open: HashMap<u32, Exchange>,
+    /// Counts requests until their response has ended. Whoever hands a request
+    /// over increments it; the exchange decrements it when it closes.
+    load: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for Exchanges {
+    fn drop(&mut self) {
+        if let Some(load) = &self.load {
+            load.fetch_sub(self.open.len(), Ordering::Relaxed);
+        }
+    }
 }
 
 impl Exchanges {
@@ -115,6 +128,20 @@ impl Exchanges {
             },
         );
         (id, PendingResponse { head, body })
+    }
+
+    pub(crate) fn count_load_in(&mut self, load: Arc<AtomicUsize>) {
+        self.load = Some(load);
+    }
+
+    fn close(&mut self, id: u32) -> Option<Exchange> {
+        let exchange = self.open.remove(&id);
+        if exchange.is_some()
+            && let Some(load) = &self.load
+        {
+            load.fetch_sub(1, Ordering::Relaxed);
+        }
+        exchange
     }
 
     fn get(&mut self, id: u32) -> Result<&mut Exchange, JsErrorBox> {
@@ -224,7 +251,7 @@ pub(crate) async fn op_spark_response_chunk(
 
 #[op2(fast)]
 pub(crate) fn op_spark_response_end(state: &mut OpState, #[smi] id: u32) {
-    state.borrow_mut::<Exchanges>().open.remove(&id);
+    state.borrow_mut::<Exchanges>().close(id);
 }
 
 #[op2(fast)]
@@ -233,7 +260,7 @@ pub(crate) fn op_spark_response_error(
     #[smi] id: u32,
     #[string] message: &str,
 ) {
-    let Some(mut exchange) = state.borrow_mut::<Exchanges>().open.remove(&id) else {
+    let Some(mut exchange) = state.borrow_mut::<Exchanges>().close(id) else {
         return;
     };
     let error = HandlerError {

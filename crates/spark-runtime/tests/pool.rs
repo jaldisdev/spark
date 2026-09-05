@@ -199,3 +199,31 @@ async fn only_allowed_variables_reach_process_env() {
     assert_eq!(status, 200);
     assert_eq!(body, r#"{"PUBLIC_URL":"https://example.test"}"#);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_avoid_an_isolate_that_is_busy() {
+    let mut config = config("hostile", 2);
+    config.max_blocking = std::time::Duration::from_secs(5);
+    let pool = std::sync::Arc::new(RuntimePool::start(&config).expect("the pool must start"));
+
+    let spinning = tokio::spawn({
+        let pool = std::sync::Arc::clone(&pool);
+        async move { status_and_body(&pool, "/spin").await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    for _ in 0..6 {
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            status_and_body(&pool, "/"),
+        )
+        .await
+        .expect("no quick request may queue behind the spinning isolate");
+        assert_eq!(answer, Ok((200, "ok".to_owned())));
+    }
+    let spun = spinning.await.expect("the task must not panic");
+    assert!(
+        spun.is_err(),
+        "the spinning request ends when the watchdog steps in"
+    );
+}
