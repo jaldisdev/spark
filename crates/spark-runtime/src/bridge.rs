@@ -39,6 +39,8 @@ use deno_error::JsErrorBox;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::command::RequestInfo;
+
 /// How many body chunks may wait between the renderer and the connection.
 const BODY_CHANNEL_DEPTH: usize = 16;
 
@@ -84,6 +86,7 @@ pub struct PendingResponse {
 
 struct Exchange {
     request: Option<BridgeRequest>,
+    info: Arc<RequestInfo>,
     request_body: Option<RequestBody>,
     has_body: bool,
     head: Option<oneshot::Sender<Result<ResponseHead, HandlerError>>>,
@@ -120,6 +123,11 @@ impl Exchanges {
         self.open.insert(
             id,
             Exchange {
+                info: Arc::new(RequestInfo {
+                    method: request.method.clone(),
+                    url: request.url.clone(),
+                    headers: request.headers.clone(),
+                }),
                 request: Some(request),
                 has_body: request_body.is_some(),
                 request_body,
@@ -128,6 +136,12 @@ impl Exchanges {
             },
         );
         (id, PendingResponse { head, body })
+    }
+
+    pub(crate) fn request_info(&self, id: u32) -> Option<Arc<RequestInfo>> {
+        self.open
+            .get(&id)
+            .map(|exchange| Arc::clone(&exchange.info))
     }
 
     pub(crate) fn count_load_in(&mut self, load: Arc<AtomicUsize>) {

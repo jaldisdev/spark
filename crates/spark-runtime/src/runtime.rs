@@ -28,6 +28,7 @@ use deno_core::{
 use deno_permissions::{PermissionsContainer, RuntimePermissionDescriptorParser};
 
 use crate::bridge::{self, BridgeRequest, Exchanges, PendingResponse, RequestBody};
+use crate::command::{self, Plugins};
 use crate::loader::BundleModuleLoader;
 
 deno_core::extension!(
@@ -41,14 +42,18 @@ deno_core::extension!(
         bridge::op_spark_response_end,
         bridge::op_spark_response_error,
         op_spark_environment,
+        command::ops::op_spark_invoke,
+        command::ops::op_spark_invoke_sync,
     ],
     esm_entry_point = "ext:spark_bootstrap/bootstrap.js",
     esm = [dir "js", "bootstrap.js", "async_local_storage.js", "serve.js"],
     options = {
         environment: Environment,
+        plugins: Plugins,
     },
     state = |state, options| {
         state.put(options.environment);
+        state.put(options.plugins);
         // Fetch consults the permission container on every request. Server code
         // is trusted application code, so it may reach any host.
         state.put(PermissionsContainer::allow_all(Arc::new(
@@ -78,6 +83,8 @@ pub struct RuntimeSettings {
     pub max_heap_bytes: Option<usize>,
     /// The variables exposed as `process.env`.
     pub environment: Vec<(String, String)>,
+    /// The Rust commands JavaScript may call.
+    pub plugins: Plugins,
 }
 
 /// Stops whatever JavaScript an isolate is running. Usable from any thread.
@@ -139,9 +146,11 @@ impl SparkRuntime {
 
     /// A runtime that loads modules from the server bundle at `root`.
     pub fn with_bundle(root: &Path, settings: &RuntimeSettings) -> Result<Self, RuntimeError> {
-        let loader = BundleModuleLoader::new(root).map_err(|source| RuntimeError::Bundle {
-            path: root.display().to_string(),
-            source,
+        let loader = BundleModuleLoader::new(root, settings.plugins.clone()).map_err(|source| {
+            RuntimeError::Bundle {
+                path: root.display().to_string(),
+                source,
+            }
         })?;
         Self::create(Some(Rc::new(loader)), settings)
     }
@@ -167,7 +176,10 @@ impl SparkRuntime {
                 deno_crypto::deno_crypto::init(None),
                 deno_net::deno_net::init(None, None),
                 deno_fetch::deno_fetch::init(deno_fetch::Options::default()),
-                spark_bootstrap::init(Environment(settings.environment.clone())),
+                spark_bootstrap::init(
+                    Environment(settings.environment.clone()),
+                    settings.plugins.clone(),
+                ),
             ],
             ..Default::default()
         });

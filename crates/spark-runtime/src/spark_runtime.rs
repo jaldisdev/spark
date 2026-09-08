@@ -24,6 +24,7 @@
 //! request-specific reaches JavaScript through Spark's own extensions.
 
 mod bridge;
+pub mod command;
 mod loader;
 mod pool;
 mod runtime;

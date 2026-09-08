@@ -37,7 +37,21 @@ function describe(error) {
   return String(error);
 }
 
-export async function serve(handler, id) {
+import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
+
+// Which request the running code belongs to, so commands called from deep
+// inside a render still see their own request.
+const requestStorage = new AsyncLocalStorage();
+
+export function currentRequestId() {
+  return requestStorage.getStore() ?? -1;
+}
+
+export function serve(handler, id) {
+  return requestStorage.run(id, () => respond(handler, id));
+}
+
+async function respond(handler, id) {
   try {
     const { method, url, headers, hasBody } = op_spark_request_take(id);
     const body = hasBody

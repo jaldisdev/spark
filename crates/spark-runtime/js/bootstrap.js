@@ -22,9 +22,9 @@
 // `globalThis` lives here.
 
 import { core, internals } from 'ext:core/mod.js';
-import { op_spark_environment } from 'ext:core/ops';
+import { op_spark_environment, op_spark_invoke, op_spark_invoke_sync } from 'ext:core/ops';
 import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
-import { serve } from 'ext:spark_bootstrap/serve.js';
+import { currentRequestId, serve } from 'ext:spark_bootstrap/serve.js';
 
 // Deno's fetch reports OpenTelemetry spans through these slots and loads the
 // full telemetry implementation when they are empty. Spark traces requests in
@@ -165,4 +165,14 @@ Object.defineProperty(globalThis, 'process', {
 core.setUnhandledPromiseRejectionHandler((_promise, reason) => {
   printer.error('Unhandled promise rejection:', reason);
   return true;
+});
+
+// The generated `spark:plugin/*` modules call Rust through these.
+Object.defineProperty(globalThis, Symbol.for('spark.commands'), {
+  value: Object.freeze({
+    invoke: (plugin, command, parameters) =>
+      op_spark_invoke(plugin, command, parameters, currentRequestId()),
+    invokeSync: (plugin, command, parameters) =>
+      op_spark_invoke_sync(plugin, command, parameters, currentRequestId()),
+  }),
 });

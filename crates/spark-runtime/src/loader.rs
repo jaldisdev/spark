@@ -26,6 +26,8 @@ use deno_core::{
 };
 use deno_error::JsErrorBox;
 
+use crate::command::Plugins;
+
 /// The single Node.js module Spark answers for. React's server renderer and
 /// the RSC bundler both look for `AsyncLocalStorage` there; the runtime's own
 /// implementation is handed out instead.
@@ -40,12 +42,14 @@ const ASYNC_HOOKS_SOURCE: &str = "const { AsyncLocalStorage } = globalThis;\n\
 /// import cannot reach the rest of the filesystem.
 pub(crate) struct BundleModuleLoader {
     root: PathBuf,
+    plugins: Plugins,
 }
 
 impl BundleModuleLoader {
-    pub(crate) fn new(root: &Path) -> std::io::Result<Self> {
+    pub(crate) fn new(root: &Path, plugins: Plugins) -> std::io::Result<Self> {
         Ok(Self {
             root: root.canonicalize()?,
+            plugins,
         })
     }
 
@@ -57,6 +61,9 @@ impl BundleModuleLoader {
                 specifier,
                 None,
             ));
+        }
+        if specifier.scheme() == "spark" {
+            return self.plugin_module(specifier);
         }
         if specifier.scheme() == "node" {
             return Err(JsErrorBox::type_error(format!(
@@ -89,6 +96,27 @@ impl BundleModuleLoader {
         Ok(ModuleSource::new(
             module_type,
             ModuleSourceCode::Bytes(code.into_boxed_slice().into()),
+            specifier,
+            None,
+        ))
+    }
+}
+
+impl BundleModuleLoader {
+    fn plugin_module(
+        &self,
+        specifier: &ModuleSpecifier,
+    ) -> Result<ModuleSource, ModuleLoaderError> {
+        let source = specifier
+            .path()
+            .strip_prefix("plugin/")
+            .and_then(|name| self.plugins.module_source(name))
+            .ok_or_else(|| {
+                JsErrorBox::type_error(format!("'{specifier}' names no registered plugin"))
+            })?;
+        Ok(ModuleSource::new(
+            ModuleType::JavaScript,
+            ModuleSourceCode::String(source.into()),
             specifier,
             None,
         ))
