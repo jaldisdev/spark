@@ -24,6 +24,7 @@ workspace = true
 [dependencies]
 spark-transport.workspace = true
 spark-runtime.workspace = true
+spark-macros.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 http.workspace = true
@@ -31,6 +32,9 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 tokio.workspace = true

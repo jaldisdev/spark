@@ -48,6 +48,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     applicationModule(options.routesDirectory ?? 'src/routes'),
     serverEnvironment(),
     singleReact(),
+    serverOnlyModules(),
     devRunner({ runtimeDirectory, rscEntry }),
   ];
 }
@@ -95,6 +96,25 @@ function serverEnvironment(): Plugin {
       if (name === 'client') return undefined;
       const mode = environment.mode === 'production' ? 'production' : 'development';
       return { define: { 'process.env.NODE_ENV': JSON.stringify(mode) } };
+    },
+  };
+}
+
+// `spark:` modules are provided by the server's runtime from its Rust
+// plugins, so bundling leaves them alone. The browser has no such modules:
+// importing one from client code is a mistake to stop at build time.
+function serverOnlyModules(): Plugin {
+  return {
+    name: 'spark:server-only-modules',
+    resolveId(id, importer) {
+      if (!id.startsWith('spark:')) return undefined;
+      if (this.environment.name === 'client') {
+        this.error(
+          `'${id}' runs Rust on the server and cannot be imported from client code` +
+            (importer === undefined ? '' : ` (imported by ${importer})`),
+        );
+      }
+      return { id, external: true };
     },
   };
 }

@@ -4168,11 +4168,23 @@ dependencies = [
  "http",
  "reqwest",
  "rustls",
+ "serde",
+ "serde_json",
+ "spark-macros",
  "spark-runtime",
  "spark-transport",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "spark-macros"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
 ]
 
 [[package]]

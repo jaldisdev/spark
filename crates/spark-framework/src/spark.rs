@@ -27,6 +27,11 @@ mod dispatch;
 mod server;
 
 pub use dispatch::AppDispatch;
+/// Rust functions that server JavaScript calls; see [`macro@command`].
+pub mod command {
+    pub use spark_runtime::command::*;
+}
 pub use server::{ServeError, Spark, SparkBuilder, SparkServer};
+pub use spark_macros::{command, commands};
 pub use spark_runtime as runtime;
 pub use spark_transport as transport;

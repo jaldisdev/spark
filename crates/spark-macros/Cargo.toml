@@ -1,0 +1,21 @@
+[package]
+name = "spark-macros"
+description = "Procedural macros for Spark: commands callable from server JavaScript"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+path = "src/spark_macros.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.3", features = ["full"] }

@@ -328,6 +328,40 @@ impl Plugins {
     }
 }
 
+/// Used by the code `#[spark::command]` generates; not a public API.
+#[doc(hidden)]
+pub mod __private {
+    use std::fmt::Display;
+
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::Value;
+
+    use super::CommandError;
+
+    /// The next positional argument. A missing one reads as `null`, so an
+    /// `Option` parameter may be left out.
+    pub fn parameter<T: DeserializeOwned>(
+        parameters: &mut impl Iterator<Item = Value>,
+        name: &str,
+    ) -> Result<T, CommandError> {
+        serde_json::from_value(parameters.next().unwrap_or(Value::Null))
+            .map_err(|error| CommandError::new(format!("argument '{name}': {error}")))
+    }
+
+    pub fn finish_value<T: Serialize>(value: T) -> Result<Value, CommandError> {
+        serde_json::to_value(value).map_err(|error| {
+            CommandError::new(format!("the result could not be serialized: {error}"))
+        })
+    }
+
+    pub fn finish_result<T: Serialize, E: Display>(
+        result: Result<T, E>,
+    ) -> Result<Value, CommandError> {
+        finish_value(result.map_err(|error| CommandError::new(error.to_string()))?)
+    }
+}
+
 pub(crate) mod ops {
     use std::cell::RefCell;
     use std::panic::AssertUnwindSafe;

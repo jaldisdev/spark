@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
+use spark_runtime::command::{Plugin, PluginError, Plugins};
 use spark_runtime::{PoolConfig, PoolError, RuntimePool};
 use spark_transport::config::{ConfigError, ServerConfig};
 use spark_transport::lifecycle::drain::{DrainCoordinator, DrainOutcome};
@@ -57,6 +58,14 @@ pub enum ServeError {
     Signals(std::io::Error),
     #[error("the server task failed: {0}")]
     Startup(String),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
+    #[error("writing the plugin declarations to {path}: {source}")]
+    Declarations {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 pub struct Spark;
@@ -73,6 +82,8 @@ pub struct SparkBuilder {
     bundle: Option<(PathBuf, PathBuf)>,
     client_assets: Option<PathBuf>,
     isolates: Option<usize>,
+    plugins: Vec<Plugin>,
+    declarations: Option<PathBuf>,
 }
 
 impl SparkBuilder {
@@ -91,6 +102,19 @@ impl SparkBuilder {
     /// The directory of built browser files, served as they are.
     pub fn client_assets(mut self, root: impl Into<PathBuf>) -> Self {
         self.client_assets = Some(root.into());
+        self
+    }
+
+    /// Rust commands that server JavaScript imports from `spark:plugin/<name>`.
+    pub fn plugin(mut self, plugin: Plugin) -> Self {
+        self.plugins.push(plugin);
+        self
+    }
+
+    /// Write TypeScript declarations for the plugins' modules to `path` at
+    /// startup, so editors and `tsc` know the commands' signatures.
+    pub fn write_declarations(mut self, path: impl Into<PathBuf>) -> Self {
+        self.declarations = Some(path.into());
         self
     }
 
@@ -118,11 +142,15 @@ impl SparkBuilder {
         let size = self.isolates.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
         });
-        let pool = tokio::task::spawn_blocking(move || {
-            RuntimePool::start(&PoolConfig::new(size, bundle_root, entry))
-        })
-        .await
-        .map_err(|error| ServeError::Startup(error.to_string()))??;
+        let plugins = Plugins::new(self.plugins)?;
+        if let Some(path) = &self.declarations {
+            write_declarations(path, &plugins).await?;
+        }
+        let mut pool_config = PoolConfig::new(size, bundle_root, entry);
+        pool_config.settings.plugins = plugins;
+        let pool = tokio::task::spawn_blocking(move || RuntimePool::start(&pool_config))
+            .await
+            .map_err(|error| ServeError::Startup(error.to_string()))??;
         tracing::info!(isolates = pool.size(), "the runtime pool is ready");
 
         let tls = server.tls.as_ref().map(TlsMaterial::load).transpose()?;
@@ -187,4 +215,17 @@ impl SparkServer {
             .map_err(|error| ServeError::Startup(error.to_string()))?
             .map_err(ServeError::from)
     }
+}
+
+async fn write_declarations(path: &std::path::Path, plugins: &Plugins) -> Result<(), ServeError> {
+    let failed = |source| ServeError::Declarations {
+        path: path.display().to_string(),
+        source,
+    };
+    if let Some(directory) = path.parent() {
+        tokio::fs::create_dir_all(directory).await.map_err(failed)?;
+    }
+    tokio::fs::write(path, plugins.typescript_declarations())
+        .await
+        .map_err(failed)
 }
