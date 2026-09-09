@@ -24,7 +24,9 @@
 //! with backtracking.
 
 pub mod matcher;
+pub mod pattern;
 pub mod route;
 
 pub use matcher::{RouteMatch, RouteTable, RouterError};
+pub use pattern::{Converter, Converters, ParsedPattern, PatternError, SegmentRank, parse};
 pub use route::{ParameterSpec, RouteDefinition, RouteError};
