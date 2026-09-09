@@ -14,6 +14,7 @@ rust-version = "1.100"
 spark-transport = { path = "crates/spark-transport", version = "0.0.0" }
 spark-runtime = { path = "crates/spark-runtime", version = "0.0.0" }
 spark-macros = { path = "crates/spark-macros", version = "0.0.0" }
+spark-router = { path = "crates/spark-router", version = "0.0.0" }
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["full"] }
@@ -48,6 +49,9 @@ base64 = "0.23.1"
 
 # Metrics
 prometheus = { version = "0.14.0", default-features = false }
+
+# Routing
+regex = "1.12.3"
 
 # Serialization
 serde = { version = "1.0.229", features = ["derive"] }

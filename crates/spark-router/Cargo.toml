@@ -1,0 +1,20 @@
+[package]
+name = "spark-router"
+description = "Route matching for Spark: typed parameters, priorities and resolution plans"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "spark_router"
+path = "src/spark_router.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+regex.workspace = true
+thiserror.workspace = true

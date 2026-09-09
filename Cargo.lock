@@ -4188,6 +4188,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-router"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "spark-runtime"
 version = "0.0.0"
 dependencies = [
