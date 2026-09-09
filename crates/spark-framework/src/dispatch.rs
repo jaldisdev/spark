@@ -17,105 +17,144 @@
 // limitations under the License.
 //
 
+//! The request pipeline: Rust middleware, then static files, then the
+//! application's server handler.
+
 use std::sync::Arc;
 
 use bytes::Bytes;
 use http::StatusCode;
 use spark_runtime::{BridgeRequest, HandlerError, PendingResponse, RuntimePool};
 use spark_transport::streaming;
-use spark_transport::transport::{
-    Dispatch, HttpRequest, HttpResponse, RequestBody, RequestParts, ResponseBody,
-};
+use spark_transport::transport::{Dispatch, HttpRequest, HttpResponse};
 use tokio::sync::mpsc;
 
 use crate::assets::StaticAssets;
+use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
+use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
 /// How many response chunks may wait for the connection to write them.
 const RESPONSE_CHANNEL_DEPTH: usize = 16;
 
-/// Answers requests with a static file when one matches, and with the
-/// application's server handler otherwise.
+/// Everything a request passes through, shared by all connections.
 #[derive(Clone)]
-pub struct AppDispatch {
-    pool: Arc<RuntimePool>,
-    assets: Option<StaticAssets>,
+pub(crate) struct Pipeline {
+    middleware: Arc<[Arc<dyn Middleware>]>,
+    terminal: Arc<dyn Terminal>,
 }
 
-impl AppDispatch {
-    pub(crate) fn new(pool: Arc<RuntimePool>, assets: Option<StaticAssets>) -> Self {
-        Self { pool, assets }
+impl Pipeline {
+    pub(crate) fn new(
+        middleware: Vec<Arc<dyn Middleware>>,
+        assets: Option<StaticAssets>,
+        pool: Arc<RuntimePool>,
+    ) -> Self {
+        Self {
+            middleware: middleware.into(),
+            terminal: Arc::new(Application { assets, pool }),
+        }
     }
 }
 
-impl Dispatch for AppDispatch {
+impl Dispatch for Pipeline {
     async fn handle_http(&self, request: HttpRequest) -> HttpResponse {
-        let HttpRequest { parts, body, .. } = request;
-        if let Some(assets) = &self.assets
-            && let Some(response) = assets.serve(&parts).await
-        {
-            return response;
-        }
-        let bridged = describe(&parts);
-        let body = carries_body(&parts).then(|| forward_request_body(body));
+        let request = spark_http::from_transport(request);
+        let next = Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal));
+        spark_http::into_transport(next.run(request).await)
+    }
+}
+
+struct Application {
+    assets: Option<StaticAssets>,
+    pool: Arc<RuntimePool>,
+}
+
+impl Terminal for Application {
+    fn respond(&self, request: Request) -> BoxFuture<'_, Response> {
+        Box::pin(async move {
+            if let Some(assets) = &self.assets
+                && let Some(response) = assets.serve(&request).await
+            {
+                return response;
+            }
+            self.render(request).await
+        })
+    }
+}
+
+impl Application {
+    async fn render(&self, request: Request) -> Response {
+        let path = request.uri().path().to_owned();
+        let bridged = describe(&request);
+        let carries_body = carries_body(&request);
+        let body = carries_body.then(|| forward_request_body(request.into_body()));
 
         let pending = match self.pool.dispatch(bridged, body).await {
             Ok(pending) => pending,
             Err(error) => {
-                tracing::error!(%error, path = parts.path(), "no isolate could take the request");
-                return HttpResponse::text(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Service Unavailable\n",
-                );
+                tracing::error!(%error, path, "no isolate could take the request");
+                return spark_http::text(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable\n");
             }
         };
-        respond(pending, parts.path()).await
+        respond(pending, &path).await
     }
 }
 
-fn describe(parts: &RequestParts) -> BridgeRequest {
-    let authority = parts
-        .authority()
-        .map(str::to_owned)
-        .or_else(|| parts.server.map(|address| address.to_string()))
-        .unwrap_or_else(|| "localhost".to_owned());
-    let query = parts.query();
-    let url = if query.is_empty() {
-        format!("{}://{authority}{}", parts.scheme.as_str(), parts.path())
+fn describe(request: &Request) -> BridgeRequest {
+    let connection = request.extensions().get::<Connection>();
+    let scheme = if connection.is_some_and(|connection| connection.secure) {
+        "https"
     } else {
-        format!(
-            "{}://{authority}{}?{query}",
-            parts.scheme.as_str(),
-            parts.path()
-        )
+        "http"
     };
+    let authority = spark_http::authority(request)
+        .map(str::to_owned)
+        .or_else(|| {
+            connection
+                .and_then(|connection| connection.server)
+                .map(|address| address.to_string())
+        })
+        .unwrap_or_else(|| "localhost".to_owned());
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str);
     BridgeRequest {
-        method: parts.method.as_str().to_owned(),
-        url,
-        headers: parts
-            .headers
-            .items()
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        method: request.method().as_str().to_owned(),
+        url: format!("{scheme}://{authority}{path_and_query}"),
+        headers: request
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
+            })
             .collect(),
     }
 }
 
 /// GET and HEAD requests have no body by definition; for everything else the
 /// framing headers say whether one follows.
-fn carries_body(parts: &RequestParts) -> bool {
-    if parts.method == http::Method::GET || parts.method == http::Method::HEAD {
+fn carries_body(request: &Request) -> bool {
+    if request.method() == http::Method::GET || request.method() == http::Method::HEAD {
         return false;
     }
-    let declared_length = parts
-        .headers
-        .get("content-length")
+    let declared_length = request
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok())
         .and_then(|length| length.trim().parse::<u64>().ok());
     match declared_length {
         Some(length) => length > 0,
         None => {
-            parts.headers.contains("transfer-encoding") || parts.version >= http::Version::HTTP_2
+            request
+                .headers()
+                .contains_key(http::header::TRANSFER_ENCODING)
+                || request.version() >= http::Version::HTTP_2
         }
     }
 }
@@ -133,23 +172,17 @@ fn forward_request_body(mut body: RequestBody) -> mpsc::Receiver<Result<Bytes, S
     receiver
 }
 
-async fn respond(pending: PendingResponse, path: &str) -> HttpResponse {
+async fn respond(pending: PendingResponse, path: &str) -> Response {
     let PendingResponse { head, body } = pending;
     let head = match head.await {
         Ok(Ok(head)) => head,
         Ok(Err(HandlerError { message })) => {
             tracing::error!(path, "the request handler failed:\n{message}");
-            return HttpResponse::text(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal Server Error\n",
-            );
+            return spark_http::text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error\n");
         }
         Err(_) => {
             tracing::error!(path, "the isolate stopped before answering");
-            return HttpResponse::text(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal Server Error\n",
-            );
+            return spark_http::text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error\n");
         }
     };
 
@@ -162,10 +195,17 @@ async fn respond(pending: PendingResponse, path: &str) -> HttpResponse {
         StatusCode::INTERNAL_SERVER_ERROR
     });
     let (sender, stream) = streaming::channel(RESPONSE_CHANNEL_DEPTH);
-    let mut response = HttpResponse::new(status, ResponseBody::Stream(stream));
+    let mut response = http::Response::new(Body::Stream(stream));
+    *response.status_mut() = status;
     for (name, value) in &head.headers {
-        if let Err(error) = response.headers.append(name, value) {
-            tracing::warn!(%error, path, name, "dropping a response header the handler set");
+        match (
+            http::HeaderName::from_bytes(name.as_bytes()),
+            http::HeaderValue::from_str(value),
+        ) {
+            (Ok(name), Ok(value)) => {
+                response.headers_mut().append(name, value);
+            }
+            _ => tracing::warn!(path, name, "dropping a response header the handler set"),
         }
     }
     tokio::spawn(forward_response_body(body, sender, path.to_owned()));

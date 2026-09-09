@@ -22,9 +22,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use http::{Method, StatusCode};
+use http::{HeaderValue, Method, StatusCode};
 use spark_transport::files::{OpenFile, ResolvedRange};
-use spark_transport::transport::{HttpResponse, RequestParts, ResponseBody};
+
+use crate::http::{self as spark_http, Body, Request, Response};
 
 /// Files whose names carry a content hash never change under the same URL.
 const HASHED_PREFIX: &str = "/assets/";
@@ -45,11 +46,13 @@ impl StaticAssets {
 
     /// The response for a file under the root, or `None` when the request is
     /// not for one and should go on to the application.
-    pub(crate) async fn serve(&self, parts: &RequestParts) -> Option<HttpResponse> {
-        if parts.method != Method::GET && parts.method != Method::HEAD {
+    pub(crate) async fn serve(&self, request: &Request) -> Option<Response> {
+        let method = request.method();
+        if method != Method::GET && method != Method::HEAD {
             return None;
         }
-        let path = self.locate(parts.path())?;
+        let url_path = request.uri().path();
+        let path = self.locate(url_path)?;
         let file = match OpenFile::open(&path).await {
             Ok(file) => file,
             Err(error) if error.is_not_found() => return None,
@@ -59,7 +62,7 @@ impl StaticAssets {
             }
         };
 
-        let cache_control = if parts.path().starts_with(HASHED_PREFIX) {
+        let cache_control = if url_path.starts_with(HASHED_PREFIX) {
             IMMUTABLE
         } else {
             REVALIDATE
@@ -67,29 +70,37 @@ impl StaticAssets {
         let content_type = file.content_type.clone();
         let last_modified = file.last_modified();
         let size = file.size;
-        let body = if parts.method == Method::HEAD {
-            ResponseBody::Empty
+        let body = if method == Method::HEAD {
+            Body::Empty
         } else {
             match file.into_body(ResolvedRange::Full { size }).await {
-                Ok(body) => ResponseBody::File(body),
+                Ok(body) => Body::File(body),
                 Err(error) => {
                     tracing::error!(%error, "reading a static file failed");
-                    return Some(HttpResponse::text(
+                    return Some(spark_http::text(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "Internal Server Error\n",
                     ));
                 }
             }
         };
-        let mut response = HttpResponse::new(StatusCode::OK, body)
-            .with_header("content-type", &content_type)
-            .with_header("cache-control", cache_control);
-        if parts.method == Method::HEAD {
-            // The empty body would otherwise announce a length of zero.
-            response = response.with_header("content-length", &size.to_string());
+        let mut response = http::Response::new(body);
+        let headers = response.headers_mut();
+        if let Ok(value) = HeaderValue::from_str(&content_type) {
+            headers.insert(http::header::CONTENT_TYPE, value);
         }
-        if let Some(last_modified) = last_modified {
-            response = response.with_header("last-modified", &last_modified);
+        headers.insert(
+            http::header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+        if method == Method::HEAD {
+            // The empty body would otherwise announce a length of zero.
+            headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from(size));
+        }
+        if let Some(last_modified) =
+            last_modified.and_then(|value| HeaderValue::from_str(&value).ok())
+        {
+            headers.insert(http::header::LAST_MODIFIED, last_modified);
         }
         Some(response)
     }

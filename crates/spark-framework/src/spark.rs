@@ -24,9 +24,10 @@
 
 mod assets;
 mod dispatch;
+pub mod http;
+pub mod middleware;
 mod server;
 
-pub use dispatch::AppDispatch;
 /// Rust functions that server JavaScript calls; see [`macro@command`].
 pub mod command {
     pub use spark_runtime::command::*;

@@ -32,7 +32,8 @@ use spark_transport::transport::accept::{self, BindError, ServeError as Transpor
 use spark_transport::transport::tls::{TlsError, TlsMaterial};
 
 use crate::assets::StaticAssets;
-use crate::dispatch::AppDispatch;
+use crate::dispatch::Pipeline;
+use crate::middleware::Middleware;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -84,6 +85,7 @@ pub struct SparkBuilder {
     isolates: Option<usize>,
     plugins: Vec<Plugin>,
     declarations: Option<PathBuf>,
+    middleware: Vec<Arc<dyn Middleware>>,
 }
 
 impl SparkBuilder {
@@ -102,6 +104,13 @@ impl SparkBuilder {
     /// The directory of built browser files, served as they are.
     pub fn client_assets(mut self, root: impl Into<PathBuf>) -> Self {
         self.client_assets = Some(root.into());
+        self
+    }
+
+    /// Add Rust middleware. Each call adds one layer inside the previous ones:
+    /// the first registered sees a request first and its response last.
+    pub fn middleware(mut self, middleware: impl Middleware) -> Self {
+        self.middleware.push(Arc::new(middleware));
         self
     }
 
@@ -163,7 +172,7 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
-        let dispatch = AppDispatch::new(Arc::new(pool), assets);
+        let dispatch = Pipeline::new(self.middleware, assets, Arc::new(pool));
         let serving = tokio::spawn(accept::serve(
             sockets,
             dispatch,
