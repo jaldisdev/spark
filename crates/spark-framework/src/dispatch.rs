@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 use crate::assets::StaticAssets;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
+use crate::routes::{NativeRoutes, Routed};
 
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
@@ -49,11 +50,16 @@ impl Pipeline {
     pub(crate) fn new(
         middleware: Vec<Arc<dyn Middleware>>,
         assets: Option<StaticAssets>,
+        routes: NativeRoutes,
         pool: Arc<RuntimePool>,
     ) -> Self {
         Self {
             middleware: middleware.into(),
-            terminal: Arc::new(Application { assets, pool }),
+            terminal: Arc::new(Application {
+                assets,
+                routes,
+                pool,
+            }),
         }
     }
 }
@@ -68,6 +74,7 @@ impl Dispatch for Pipeline {
 
 struct Application {
     assets: Option<StaticAssets>,
+    routes: NativeRoutes,
     pool: Arc<RuntimePool>,
 }
 
@@ -79,6 +86,14 @@ impl Terminal for Application {
             {
                 return response;
             }
+            let request = if self.routes.is_empty() {
+                request
+            } else {
+                match self.routes.route(request).await {
+                    Routed::Answered(response) => return response,
+                    Routed::Unmatched(request) => request,
+                }
+            };
             self.render(request).await
         })
     }

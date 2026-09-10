@@ -25,6 +25,7 @@ workspace = true
 spark-transport.workspace = true
 spark-runtime.workspace = true
 spark-macros.workspace = true
+spark-router.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 http.workspace = true

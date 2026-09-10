@@ -34,6 +34,9 @@ use spark_transport::transport::tls::{TlsError, TlsMaterial};
 use crate::assets::StaticAssets;
 use crate::dispatch::Pipeline;
 use crate::middleware::Middleware;
+use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
+use http::Method;
+use spark_router::{Converter, Converters};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -61,6 +64,8 @@ pub enum ServeError {
     Startup(String),
     #[error(transparent)]
     Plugin(#[from] PluginError),
+    #[error(transparent)]
+    Route(#[from] RouteRegistrationError),
     #[error("writing the plugin declarations to {path}: {source}")]
     Declarations {
         path: String,
@@ -86,6 +91,8 @@ pub struct SparkBuilder {
     plugins: Vec<Plugin>,
     declarations: Option<PathBuf>,
     middleware: Vec<Arc<dyn Middleware>>,
+    routes: Vec<RegisteredRoute>,
+    converters: Converters,
 }
 
 impl SparkBuilder {
@@ -111,6 +118,30 @@ impl SparkBuilder {
     /// the first registered sees a request first and its response last.
     pub fn middleware(mut self, middleware: impl Middleware) -> Self {
         self.middleware.push(Arc::new(middleware));
+        self
+    }
+
+    /// Answer `methods` on `pattern` with Rust. Patterns use Spark's route
+    /// syntax (`/api/users/[id:int]`); captured values are in the request's
+    /// [`Params`](crate::routes::Params) extension. Native routes are tried
+    /// after static files and before the application.
+    pub fn route(
+        mut self,
+        methods: impl IntoIterator<Item = Method>,
+        pattern: impl Into<String>,
+        handler: impl RouteHandler,
+    ) -> Self {
+        self.routes.push(RegisteredRoute {
+            methods: methods.into_iter().collect(),
+            pattern: pattern.into(),
+            handler: Arc::new(handler),
+        });
+        self
+    }
+
+    /// Make a converter available to route patterns as `[name:<converter>]`.
+    pub fn converter(mut self, name: impl Into<String>, converter: Converter) -> Self {
+        self.converters.insert(name, converter);
         self
     }
 
@@ -151,6 +182,7 @@ impl SparkBuilder {
         let size = self.isolates.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
         });
+        let routes = NativeRoutes::new(self.routes, &self.converters)?;
         let plugins = Plugins::new(self.plugins)?;
         if let Some(path) = &self.declarations {
             write_declarations(path, &plugins).await?;
@@ -172,7 +204,7 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
-        let dispatch = Pipeline::new(self.middleware, assets, Arc::new(pool));
+        let dispatch = Pipeline::new(self.middleware, assets, routes, Arc::new(pool));
         let serving = tokio::spawn(accept::serve(
             sockets,
             dispatch,
