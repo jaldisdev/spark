@@ -94,8 +94,10 @@ async fn native_routes_answer_before_the_application() {
             ..ServerConfig::default()
         })
         .bundle(fixtures().join("app"), fixtures().join("app/index.js"))
-        .route([Method::GET], "/api/things/[id:int]", thing_by_id)
+        // Registered least specific first: the computed order still tries the
+        // integer route before the slug route.
         .route([Method::GET], "/api/things/[name:slug]", thing_by_name)
+        .route([Method::GET], "/api/things/[id:int]", thing_by_id)
         .route([Method::GET], "/api/files/[...path]", file)
         .route([Method::POST], "/api/things", create)
         .isolates(1)
@@ -155,4 +157,30 @@ async fn an_invalid_pattern_fails_startup() {
         .err()
         .expect("startup must fail");
     assert!(error.to_string().contains("unknown converter"), "{error}");
+}
+
+#[tokio::test]
+async fn routes_that_cannot_be_told_apart_fail_startup() {
+    let error = Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixtures().join("app"), fixtures().join("app/index.js"))
+        .route([Method::GET], "/api/things/[id:int]", thing_by_id)
+        .route(
+            [Method::GET, Method::POST],
+            "/api/things/[number=int]",
+            thing_by_id,
+        )
+        .isolates(1)
+        .start()
+        .await
+        .err()
+        .expect("startup must fail");
+    assert!(
+        error.to_string().contains("cannot be told apart"),
+        "{error}"
+    );
 }

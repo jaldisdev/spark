@@ -25,7 +25,8 @@ use std::sync::Arc;
 
 use http::{HeaderValue, Method, StatusCode};
 use spark_router::{
-    Converters, PatternError, RouteDefinition, RouteMatch, RouteTable, RouterError, parse,
+    Conflict, Converters, OrderedRoute, ParsedPattern, PatternError, RouteDefinition, RouteMatch,
+    RouteTable, RouterError, order, parse,
 };
 
 use crate::http::{self as spark_http, Request, Response};
@@ -91,6 +92,8 @@ pub enum RouteRegistrationError {
     Pattern(#[from] PatternError),
     #[error(transparent)]
     Router(#[from] RouterError),
+    #[error(transparent)]
+    Conflict(#[from] Conflict),
 }
 
 pub(crate) struct RegisteredRoute {
@@ -114,25 +117,49 @@ impl NativeRoutes {
         routes: Vec<RegisteredRoute>,
         converters: &Converters,
     ) -> Result<Self, RouteRegistrationError> {
+        let parsed: Vec<ParsedPattern> = routes
+            .iter()
+            .map(|route| parse(&route.pattern, converters))
+            .collect::<Result<_, _>>()?;
+        let methods: Vec<Vec<String>> = routes
+            .iter()
+            .map(|route| {
+                route
+                    .methods
+                    .iter()
+                    .map(|method| method.as_str().to_owned())
+                    .collect()
+            })
+            .collect();
+        let described: Vec<OrderedRoute<'_>> = routes
+            .iter()
+            .zip(&parsed)
+            .zip(&methods)
+            .map(|((route, pattern), methods)| OrderedRoute {
+                written: &route.pattern,
+                pattern,
+                methods,
+            })
+            .collect();
+        // The most specific route is inserted first, so it is tried first
+        // whatever order the routes were registered in.
+        let sequence = order(&described)?;
+
         let mut table = RouteTable::new();
-        let mut handlers = Vec::with_capacity(routes.len());
-        for (index, route) in routes.into_iter().enumerate() {
+        for index in sequence {
+            let (Some(pattern), Some(methods)) = (parsed.get(index), methods.get(index)) else {
+                continue;
+            };
             let id = u64::try_from(index).unwrap_or(u64::MAX);
-            let parsed = parse(&route.pattern, converters)?;
-            let methods: Vec<String> = route
-                .methods
-                .iter()
-                .map(|method| method.as_str().to_owned())
-                .collect();
             table.insert(
-                RouteDefinition::new(id, &parsed.matcher_path, methods.clone())
-                    .with_parameters(parsed.parameters),
+                RouteDefinition::new(id, &pattern.matcher_path, methods.clone())
+                    .with_parameters(pattern.parameters.clone()),
             )?;
-            if let Some(shorter) = parsed.without_optional_tail {
-                table.insert(RouteDefinition::new(id, shorter, methods))?;
+            if let Some(shorter) = &pattern.without_optional_tail {
+                table.insert(RouteDefinition::new(id, shorter, methods.clone()))?;
             }
-            handlers.push(route.handler);
         }
+        let handlers = routes.into_iter().map(|route| route.handler).collect();
         Ok(Self { table, handlers })
     }
 

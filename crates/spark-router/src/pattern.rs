@@ -142,6 +142,9 @@ pub struct ParsedPattern {
     pub without_optional_tail: Option<String>,
     /// One rank per segment, for ordering siblings.
     pub ranks: Vec<SegmentRank>,
+    /// The path with every parameter replaced by its expression: two routes
+    /// with the same shape match exactly the same paths.
+    pub shape: String,
 }
 
 pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, PatternError> {
@@ -157,6 +160,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
     let mut parameters = Vec::new();
     let mut ranks = Vec::new();
     let mut without_optional_tail = None;
+    let mut shape = String::new();
     let mut offset = 1;
 
     for (index, segment) in segments.iter().enumerate() {
@@ -182,6 +186,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
                 matcher_path.clone()
             });
             matcher_path.push_str(&format!("/<{}>", parameter.name));
+            shape.push_str(&format!("/[[{}]]", parameter.pattern));
             ranks.push(SegmentRank(
                 converters
                     .get("path")
@@ -195,6 +200,8 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
         let parsed = parse_segment(path, segment, offset, converters, index == last)?;
         matcher_path.push('/');
         matcher_path.push_str(&parsed.text);
+        shape.push('/');
+        shape.push_str(&parsed.shape);
         ranks.push(parsed.rank);
         parameters.extend(parsed.parameters);
         offset += segment.len() + 1;
@@ -208,11 +215,13 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
         parameters,
         without_optional_tail,
         ranks,
+        shape,
     })
 }
 
 struct ParsedSegment {
     text: String,
+    shape: String,
     parameters: Vec<ParameterSpec>,
     rank: SegmentRank,
 }
@@ -225,6 +234,7 @@ fn parse_segment(
     is_last: bool,
 ) -> Result<ParsedSegment, PatternError> {
     let mut text = String::new();
+    let mut shape = String::new();
     let mut parameters = Vec::new();
     let mut has_text = false;
     let mut rank = STATIC_RANK;
@@ -255,6 +265,7 @@ fn parse_segment(
                 let literal = rest.get(..open).unwrap_or("");
                 has_text |= !literal.is_empty();
                 text.push_str(literal);
+                shape.push_str(literal);
                 let inner = rest.get(open + 1..close).unwrap_or("");
 
                 let parameter = if let Some(catch_all_inner) = inner.strip_prefix("...") {
@@ -283,6 +294,11 @@ fn parse_segment(
                     );
                 }
                 text.push_str(&format!("<{}>", parameter.name));
+                shape.push_str(&format!(
+                    "[{}{}]",
+                    if parameter.greedy { "..." } else { "" },
+                    parameter.pattern
+                ));
                 parameters.push(parameter);
                 position += close + 1;
                 rest = rest.get(close + 1..).unwrap_or("");
@@ -290,6 +306,7 @@ fn parse_segment(
             (None, None) => {
                 has_text = true;
                 text.push_str(rest);
+                shape.push_str(rest);
                 rest = "";
             }
         }
@@ -300,9 +317,70 @@ fn parse_segment(
     }
     Ok(ParsedSegment {
         text,
+        shape,
         parameters,
         rank: SegmentRank(rank),
     })
+}
+
+/// Two routes that match exactly the same paths.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("routes {first:?} and {second:?} match the same paths and cannot be told apart")]
+pub struct Conflict {
+    pub first: String,
+    pub second: String,
+}
+
+/// The order to try routes in: the most specific first, comparing segment by
+/// segment. Routes sharing a shape are a conflict, since no request could
+/// ever pick between them.
+///
+/// Each entry is the text a route was written as (for messages), its parsed
+/// pattern, and the methods it answers; no methods means every method. Two
+/// routes of the same shape coexist only when their methods do not overlap.
+pub fn order(routes: &[OrderedRoute<'_>]) -> Result<Vec<usize>, Conflict> {
+    let mut seen: HashMap<&str, Vec<&OrderedRoute<'_>>> = HashMap::new();
+    for route in routes {
+        let same_shape = seen.entry(&route.pattern.shape).or_default();
+        if let Some(clash) = same_shape
+            .iter()
+            .find(|earlier| methods_overlap(earlier.methods, route.methods))
+        {
+            return Err(Conflict {
+                first: clash.written.to_owned(),
+                second: route.written.to_owned(),
+            });
+        }
+        same_shape.push(route);
+    }
+    let mut indices: Vec<usize> = (0..routes.len()).collect();
+    indices.sort_by(|left, right| {
+        let ranks = |index: &usize| {
+            routes
+                .get(*index)
+                .map(|route| route.pattern.ranks.as_slice())
+        };
+        ranks(left).cmp(&ranks(right))
+    });
+    Ok(indices)
+}
+
+/// One route as [`order`] sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct OrderedRoute<'a> {
+    pub written: &'a str,
+    pub pattern: &'a ParsedPattern,
+    pub methods: &'a [String],
+}
+
+fn methods_overlap(first: &[String], second: &[String]) -> bool {
+    first.is_empty()
+        || second.is_empty()
+        || first.iter().any(|method| {
+            second
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(method))
+        })
 }
 
 fn split_parameter(inner: &str) -> (&str, Option<&str>) {
@@ -500,6 +578,82 @@ mod tests {
             parse("/@modal/x", &converters),
             Err(PatternError::FileRoutingSegment { .. })
         ));
+    }
+
+    #[test]
+    fn routes_are_ordered_from_the_most_specific() {
+        let written = [
+            "/[name]",
+            "/[...rest]",
+            "/about",
+            "/[id:int]",
+            "/[slug:slug]",
+            "/[file].json",
+        ];
+        let patterns: Vec<ParsedPattern> = written.iter().map(|path| parsed(path)).collect();
+        let routes: Vec<OrderedRoute<'_>> = written
+            .iter()
+            .zip(&patterns)
+            .map(|(written, pattern)| OrderedRoute {
+                written,
+                pattern,
+                methods: &[],
+            })
+            .collect();
+        let ordered: Vec<&str> = order(&routes)
+            .expect("no conflicts")
+            .into_iter()
+            .map(|index| written[index])
+            .collect();
+        assert_eq!(
+            ordered,
+            [
+                "/about",
+                "/[id:int]",
+                "/[slug:slug]",
+                "/[file].json",
+                "/[name]",
+                "/[...rest]"
+            ]
+        );
+    }
+
+    #[test]
+    fn routes_that_cannot_be_told_apart_conflict() {
+        let first = parsed("/users/[id:int]");
+        let second = parsed("/users/[number=int]");
+        let get = ["GET".to_owned()];
+        let post = ["POST".to_owned()];
+        let route = |written, pattern, methods| OrderedRoute {
+            written,
+            pattern,
+            methods,
+        };
+        assert_eq!(
+            order(&[
+                route("/users/[id:int]", &first, &get[..]),
+                route("/users/[number=int]", &second, &get[..])
+            ]),
+            Err(Conflict {
+                first: "/users/[id:int]".to_owned(),
+                second: "/users/[number=int]".to_owned(),
+            })
+        );
+        let text = parsed("/[file].json");
+        let other = parsed("/[file].txt");
+        assert!(
+            order(&[route("a", &text, &[]), route("b", &other, &[])]).is_ok(),
+            "different text tells them apart"
+        );
+        assert!(
+            order(&[
+                route("get", &first, &get[..]),
+                route("post", &second, &post[..])
+            ])
+            .is_ok(),
+            "different methods tell them apart"
+        );
+        assert!(order(&[route("any", &first, &[]), route("post", &second, &post[..])]).is_err());
     }
 
     #[test]
