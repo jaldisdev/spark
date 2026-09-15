@@ -52,6 +52,7 @@ prometheus = { version = "0.14.0", default-features = false }
 
 # Routing
 regex = "1.12.3"
+percent-encoding = "2.3.2"
 
 # Serialization
 serde = { version = "1.0.229", features = ["derive"] }

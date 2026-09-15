@@ -1,0 +1,292 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use spark_router::Converters;
+use spark_router::manifest::{FileKind, ManifestError, discover};
+use spark_router::resolve::{Leaf, Plan, PlanNode, PlanSlot, Resolver};
+
+/// A tree shaped like an application with a console beside its main view.
+const APPLICATION: &[&str] = &[
+    "layout.tsx",
+    "page.tsx",
+    "not-found.tsx",
+    "about/page.tsx",
+    "(marketing)/layout.tsx",
+    "(marketing)/[slug]/page.tsx",
+    "(app)/layout.tsx",
+    "(app)/@modal/default.tsx",
+    "(app)/@modal/account/[pane]/page.tsx",
+    "(app)/@modal/settings/page.tsx",
+    "(app)/@perspective/default.tsx",
+    "(app)/@perspective/s/[session]/page.tsx",
+    "(app)/(workspace)/layout.tsx",
+    "(app)/(workspace)/default.tsx",
+    "(app)/(workspace)/middleware.ts",
+    "(app)/(workspace)/brands/page.tsx",
+    "(app)/(workspace)/brands/[brand:slug]/page.tsx",
+    "(app)/(workspace)/brands/brand-card.tsx",
+    "(app)/(workspace)/@console/default.tsx",
+    "(app)/(workspace)/@console/cockpit/[pane]/page.tsx",
+    "(app)/(workspace)/@console/cockpit/automation/[workflow]/page.tsx",
+    "api/things/[id:int]/route.ts",
+    "api/things/[name:slug]/route.rs",
+    "docs/[[...path]]/page.tsx",
+    "_components/button.tsx",
+    ".cache/page.tsx",
+];
+
+fn resolver(files: &[&str]) -> Resolver {
+    let manifest = discover(files.iter().copied(), &Converters::default()).expect("a valid tree");
+    Resolver::new(&manifest).expect("compiles")
+}
+
+/// One line per level: `directory` for a match, `directory!` for a page or
+/// handler, `slot=default:<file>` / `slot=none` for unmatched slots.
+fn outline(plan: &Plan) -> String {
+    fn walk(node: &PlanNode, lines: &mut Vec<String>, label: &str) {
+        let marker = if node.leaf.is_some() { "!" } else { "" };
+        lines.push(format!(
+            "{label}{}{marker}",
+            if node.directory.is_empty() {
+                "/"
+            } else {
+                &node.directory
+            }
+        ));
+        if let Some(children) = &node.children {
+            slot(children, lines, "children");
+        }
+        for (name, plan) in &node.slots {
+            slot(plan, lines, name);
+        }
+    }
+    fn slot(plan: &PlanSlot, lines: &mut Vec<String>, name: &str) {
+        match plan {
+            PlanSlot::Matched { node } => walk(node, lines, &format!("{name}=")),
+            PlanSlot::Unmatched {
+                default: Some(file),
+            } => lines.push(format!("{name}=default:{file}")),
+            PlanSlot::Unmatched { default: None } => lines.push(format!("{name}=none")),
+        }
+    }
+    let mut lines = Vec::new();
+    walk(&plan.root, &mut lines, "");
+    lines.join("\n")
+}
+
+fn plan(resolver: &Resolver, path: &str) -> Plan {
+    resolver
+        .resolve(path)
+        .unwrap_or_else(|| panic!("{path} must resolve"))
+}
+
+#[test]
+fn fixed_text_beats_a_parameter_in_a_group() {
+    let resolver = resolver(APPLICATION);
+    assert_eq!(outline(&plan(&resolver, "/about")), "/\nchildren=about!");
+    assert_eq!(
+        outline(&plan(&resolver, "/pricing")),
+        "/\nchildren=(marketing)\nchildren=(marketing)/[slug]!"
+    );
+    assert_eq!(
+        plan(&resolver, "/pricing").params,
+        vec![("slug".to_owned(), "pricing".to_owned())]
+    );
+    assert_eq!(outline(&plan(&resolver, "/")), "/!");
+}
+
+#[test]
+fn the_workspace_and_its_slots_resolve_together() {
+    let resolver = resolver(APPLICATION);
+    let brand = plan(&resolver, "/brands/acme");
+    assert_eq!(brand.leaf, Leaf::Page);
+    assert_eq!(brand.params, vec![("brand".to_owned(), "acme".to_owned())]);
+    assert_eq!(
+        outline(&brand),
+        "/\n\
+         children=(app)\n\
+         children=(app)/(workspace)\n\
+         children=(app)/(workspace)/brands\n\
+         children=(app)/(workspace)/brands/[brand:slug]!\n\
+         console=default:(app)/(workspace)/@console/default.tsx\n\
+         modal=default:(app)/@modal/default.tsx\n\
+         perspective=default:(app)/@perspective/default.tsx"
+    );
+    assert!(brand.renders_on_full_load());
+}
+
+#[test]
+fn a_console_url_keeps_the_workspace_in_children() {
+    let resolver = resolver(APPLICATION);
+    let cockpit = plan(&resolver, "/cockpit/automation/nightly");
+    assert_eq!(
+        cockpit.params,
+        vec![("workflow".to_owned(), "nightly".to_owned())]
+    );
+    assert_eq!(
+        outline(&cockpit),
+        "/\n\
+         children=(app)\n\
+         children=(app)/(workspace)\n\
+         children=default:(app)/(workspace)/default.tsx\n\
+         console=(app)/(workspace)/@console\n\
+         children=(app)/(workspace)/@console/cockpit\n\
+         children=(app)/(workspace)/@console/cockpit/automation\n\
+         children=(app)/(workspace)/@console/cockpit/automation/[workflow]!\n\
+         modal=default:(app)/@modal/default.tsx\n\
+         perspective=default:(app)/@perspective/default.tsx"
+    );
+    assert!(cockpit.renders_on_full_load());
+}
+
+#[test]
+fn a_modal_url_matches_only_in_its_slot() {
+    let resolver = resolver(APPLICATION);
+    let modal = plan(&resolver, "/account/security");
+    assert_eq!(
+        modal.params,
+        vec![("pane".to_owned(), "security".to_owned())]
+    );
+    assert_eq!(
+        outline(&modal),
+        "/\n\
+         children=(app)\n\
+         children=none\n\
+         modal=(app)/@modal\n\
+         children=(app)/@modal/account\n\
+         children=(app)/@modal/account/[pane]!\n\
+         perspective=default:(app)/@perspective/default.tsx"
+    );
+    // Without `(app)/default.tsx`, the modal can open over whatever children
+    // shows during a client navigation, but a full load has nothing to show.
+    assert!(!modal.renders_on_full_load());
+
+    let mut with_default = APPLICATION.to_vec();
+    with_default.push("(app)/default.tsx");
+    let modal = plan(&self::resolver(&with_default), "/account/security");
+    assert!(outline(&modal).contains("children=(app)\nchildren=default:(app)/default.tsx"));
+    assert!(modal.renders_on_full_load());
+}
+
+#[test]
+fn route_handlers_and_catch_alls_resolve() {
+    let resolver = resolver(APPLICATION);
+    let by_id = plan(&resolver, "/api/things/42");
+    assert_eq!(by_id.leaf, Leaf::Route);
+    assert_eq!(by_id.params, vec![("id".to_owned(), "42".to_owned())]);
+    let by_name = plan(&resolver, "/api/things/blue-box");
+    assert_eq!(by_name.leaf, Leaf::Route);
+    assert_eq!(
+        by_name.params,
+        vec![("name".to_owned(), "blue-box".to_owned())]
+    );
+
+    assert_eq!(plan(&resolver, "/docs").params, Vec::new());
+    assert_eq!(
+        plan(&resolver, "/docs/guide/caf%C3%A9").params,
+        vec![("path".to_owned(), "guide/café".to_owned())]
+    );
+    assert!(resolver.resolve("/nowhere/at/all").is_none());
+    assert!(resolver.resolve("/_components/button").is_none());
+}
+
+#[test]
+fn private_and_unrelated_files_stay_out_of_the_tree() {
+    let manifest = discover(APPLICATION.iter().copied(), &Converters::default()).expect("valid");
+    let json = serde_json::to_string(&manifest).expect("serializes");
+    assert!(!json.contains("_components"));
+    assert!(!json.contains(".cache"));
+    assert!(!json.contains("brand-card"));
+    let workspace = manifest
+        .root
+        .children
+        .iter()
+        .find(|node| node.directory == "(app)")
+        .and_then(|app| {
+            app.children
+                .iter()
+                .find(|node| node.directory == "(app)/(workspace)")
+        })
+        .expect("the workspace group");
+    assert_eq!(
+        workspace.file(FileKind::Middleware),
+        Some("(app)/(workspace)/middleware.ts")
+    );
+}
+
+fn rejected(files: &[&str]) -> ManifestError {
+    discover(files.iter().copied(), &Converters::default()).expect_err("the tree must be rejected")
+}
+
+#[test]
+fn trees_that_cannot_work_are_rejected() {
+    assert!(matches!(
+        rejected(&["(a)/about/page.tsx", "(b)/about/page.tsx"]),
+        ManifestError::Ambiguous { .. }
+    ));
+    assert!(matches!(
+        rejected(&["users/[id:int]/page.tsx", "users/[number=int]/page.tsx"]),
+        ManifestError::Ambiguous { .. }
+    ));
+    assert!(matches!(
+        rejected(&["x/page.tsx", "x/route.ts"]),
+        ManifestError::PageAndRoute { .. }
+    ));
+    assert!(matches!(
+        rejected(&["layout.tsx", "@modal/x/route.ts"]),
+        ManifestError::RouteInSlot { .. }
+    ));
+    assert!(matches!(
+        rejected(&["@modal/page.tsx"]),
+        ManifestError::SlotsWithoutLayout { .. }
+    ));
+    assert!(matches!(
+        rejected(&["page.tsx", "page.jsx"]),
+        ManifestError::DuplicateFile { .. }
+    ));
+    assert!(matches!(
+        rejected(&["layout.rs"]),
+        ManifestError::UnsupportedExtension { .. }
+    ));
+    assert!(matches!(
+        rejected(&["(.)photo/page.tsx"]),
+        ManifestError::Intercepting { .. }
+    ));
+    assert!(matches!(
+        rejected(&["[id:hex]/page.tsx"]),
+        ManifestError::Segment { .. }
+    ));
+}
+
+#[test]
+fn parallel_pages_for_one_url_are_allowed_across_slots() {
+    let resolver = resolver(&[
+        "layout.tsx",
+        "settings/page.tsx",
+        "@modal/settings/page.tsx",
+        "@modal/default.tsx",
+    ]);
+    let settings = plan(&resolver, "/settings");
+    assert_eq!(
+        outline(&settings),
+        "/\nchildren=settings!\nmodal=@modal\nchildren=@modal/settings!"
+    );
+}

@@ -23,8 +23,10 @@
 //! `<slug:name>`, `<path:rest>`), compiled into a segment tree that is walked
 //! with backtracking.
 
+pub mod manifest;
 pub mod matcher;
 pub mod pattern;
+pub mod resolve;
 pub mod route;
 
 pub use matcher::{RouteMatch, RouteTable, RouterError};

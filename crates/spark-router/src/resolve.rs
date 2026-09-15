@@ -1,0 +1,377 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+//! Which parts of the route tree answer a URL.
+//!
+//! At every node the remaining path is matched against `children` and each
+//! `@slot` independently. The result is a plan: for each level, the page or
+//! route handler that matched, and for each slot either what matched in it or
+//! the `default` to fall back on. Groups consume nothing and compete with
+//! their siblings on equal terms, so the most specific match wins wherever in
+//! the tree it sits.
+
+use std::collections::BTreeMap;
+
+use percent_encoding::percent_decode_str;
+use regex::Regex;
+use serde::Serialize;
+
+use crate::manifest::{FileKind, Manifest, RouteNode, Segment};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{directory:?}: the segment expression does not compile: {reason}")]
+pub struct ResolverError {
+    pub directory: String,
+    pub reason: String,
+}
+
+/// What finally answers the URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Leaf {
+    Page,
+    Route,
+}
+
+/// One level of a resolved URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanNode {
+    pub directory: String,
+    /// What this level contributes to the router state: fixed text, the
+    /// captured value, `(group)`, or empty for the root and slots.
+    pub segment: String,
+    /// Set when this level's own page or route handler answers.
+    pub leaf: Option<Leaf>,
+    /// What answers below this level in `children`; `None` when the level
+    /// answers itself.
+    pub children: Option<PlanSlot>,
+    pub slots: BTreeMap<String, PlanSlot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PlanSlot {
+    Matched {
+        node: Box<PlanNode>,
+    },
+    /// Nothing in this slot answers the URL. On a full page load the
+    /// `default` renders (or, without one, the URL is not found); on a client
+    /// navigation the slot keeps what it showed.
+    Unmatched {
+        default: Option<String>,
+    },
+}
+
+/// A URL resolved against the route tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub leaf: Leaf,
+    pub params: Vec<(String, String)>,
+    pub root: PlanNode,
+}
+
+impl Plan {
+    /// Whether every unmatched slot has a `default`, which a full page load
+    /// needs; otherwise the URL is not found on a hard navigation.
+    pub fn renders_on_full_load(&self) -> bool {
+        fn complete(node: &PlanNode) -> bool {
+            node.children
+                .iter()
+                .chain(node.slots.values())
+                .all(|slot| match slot {
+                    PlanSlot::Matched { node } => complete(node),
+                    PlanSlot::Unmatched { default } => default.is_some(),
+                })
+        }
+        complete(&self.root)
+    }
+}
+
+enum Matcher {
+    Transparent,
+    Static(String),
+    Dynamic(Regex, Vec<String>),
+    CatchAll(Regex, String, bool),
+}
+
+struct Compiled {
+    directory: String,
+    matcher: Matcher,
+    group: Option<String>,
+    rank: u8,
+    page: bool,
+    route: bool,
+    default: Option<String>,
+    children: Vec<Compiled>,
+    slots: Vec<(String, Compiled)>,
+}
+
+/// The route tree, compiled for matching.
+pub struct Resolver {
+    root: Compiled,
+}
+
+/// A match and how specific it was: one rank per URL segment it consumed.
+struct Found {
+    node: PlanNode,
+    params: Vec<(String, String)>,
+    score: Vec<u8>,
+    route: bool,
+}
+
+impl Resolver {
+    pub fn new(manifest: &Manifest) -> Result<Self, ResolverError> {
+        Ok(Self {
+            root: compile(&manifest.root)?,
+        })
+    }
+
+    pub fn resolve(&self, path: &str) -> Option<Plan> {
+        let segments: Vec<&str> = path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let found = enter(&self.root, "", &segments)?;
+        let leaf = if found.route { Leaf::Route } else { Leaf::Page };
+        Some(Plan {
+            leaf,
+            params: found.params,
+            root: found.node,
+        })
+    }
+}
+
+fn compile(node: &RouteNode) -> Result<Compiled, ResolverError> {
+    let failed = |error: regex::Error| ResolverError {
+        directory: node.directory.clone(),
+        reason: error.to_string(),
+    };
+    let (matcher, group, rank) = match &node.segment {
+        Segment::Root | Segment::Slot { .. } => (Matcher::Transparent, None, 0),
+        Segment::Group { name } => (Matcher::Transparent, Some(name.clone()), 0),
+        Segment::Static { text } => (Matcher::Static(text.clone()), None, 0),
+        Segment::Dynamic {
+            expression,
+            parameters,
+            rank,
+        } => (
+            Matcher::Dynamic(Regex::new(expression).map_err(failed)?, parameters.clone()),
+            None,
+            *rank,
+        ),
+        Segment::CatchAll {
+            expression,
+            parameter,
+            optional,
+            rank,
+        } => (
+            Matcher::CatchAll(
+                Regex::new(expression).map_err(failed)?,
+                parameter.clone(),
+                *optional,
+            ),
+            None,
+            *rank,
+        ),
+    };
+    Ok(Compiled {
+        directory: node.directory.clone(),
+        matcher,
+        group,
+        rank,
+        page: node.files.contains_key(&FileKind::Page),
+        route: node.files.contains_key(&FileKind::Route),
+        default: node.file(FileKind::Default).map(str::to_owned),
+        children: node
+            .children
+            .iter()
+            .map(compile)
+            .collect::<Result<_, _>>()?,
+        slots: node
+            .slots
+            .iter()
+            .map(|(name, slot)| Ok((name.clone(), compile(slot)?)))
+            .collect::<Result<_, ResolverError>>()?,
+    })
+}
+
+fn decode(value: &str) -> String {
+    percent_decode_str(value).decode_utf8_lossy().into_owned()
+}
+
+/// Match `rest` below `node`, whose own segment (`segment`) is already
+/// consumed.
+fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
+    let mut params = Vec::new();
+    let mut score = Vec::new();
+    let mut route = false;
+
+    let (leaf, children) = if rest.is_empty() && (node.page || node.route) {
+        route = node.route;
+        (
+            Some(if node.route { Leaf::Route } else { Leaf::Page }),
+            None,
+        )
+    } else {
+        match best_child(node, rest) {
+            Some(found) => {
+                params.extend(found.params);
+                score = found.score;
+                route = found.route;
+                (
+                    None,
+                    Some(PlanSlot::Matched {
+                        node: Box::new(found.node),
+                    }),
+                )
+            }
+            None => (
+                None,
+                Some(PlanSlot::Unmatched {
+                    default: node.default.clone(),
+                }),
+            ),
+        }
+    };
+    let children_matched = leaf.is_some() || matches!(children, Some(PlanSlot::Matched { .. }));
+
+    let mut slots = BTreeMap::new();
+    let mut slot_matched = false;
+    for (name, slot) in &node.slots {
+        let plan = match enter(slot, "", rest) {
+            Some(found) => {
+                slot_matched = true;
+                if !children_matched && score.is_empty() {
+                    score = found.score;
+                }
+                for (key, value) in found.params {
+                    if !params.iter().any(|(existing, _)| *existing == key) {
+                        params.push((key, value));
+                    }
+                }
+                PlanSlot::Matched {
+                    node: Box::new(found.node),
+                }
+            }
+            None => PlanSlot::Unmatched {
+                default: slot.default.clone(),
+            },
+        };
+        slots.insert(name.clone(), plan);
+    }
+
+    if !children_matched && !slot_matched {
+        return None;
+    }
+    if !children_matched {
+        route = false;
+    }
+    Some(Found {
+        node: PlanNode {
+            directory: node.directory.clone(),
+            segment: segment.to_owned(),
+            leaf,
+            children,
+            slots,
+        },
+        params,
+        score,
+        route,
+    })
+}
+
+fn best_child(node: &Compiled, rest: &[&str]) -> Option<Found> {
+    let mut best: Option<Found> = None;
+    for child in &node.children {
+        let Some(found) = try_child(child, rest) else {
+            continue;
+        };
+        let better = best
+            .as_ref()
+            .is_none_or(|current| found.score < current.score);
+        if better {
+            best = Some(found);
+        }
+    }
+    best
+}
+
+fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
+    match &child.matcher {
+        Matcher::Transparent => {
+            let label = child
+                .group
+                .as_ref()
+                .map(|name| format!("({name})"))
+                .unwrap_or_default();
+            enter(child, &label, rest)
+        }
+        Matcher::Static(text) => {
+            let (first, after) = rest.split_first()?;
+            if first != text {
+                return None;
+            }
+            let mut found = enter(child, first, after)?;
+            found.score.insert(0, child.rank);
+            Some(found)
+        }
+        Matcher::Dynamic(expression, names) => {
+            let (first, after) = rest.split_first()?;
+            let captures = expression.captures(first)?;
+            let mut found = enter(child, &decode(first), after)?;
+            let mut params: Vec<(String, String)> = names
+                .iter()
+                .filter_map(|name| {
+                    captures
+                        .name(name)
+                        .map(|value| (name.clone(), decode(value.as_str())))
+                })
+                .collect();
+            params.append(&mut found.params);
+            found.params = params;
+            found.score.insert(0, child.rank);
+            Some(found)
+        }
+        Matcher::CatchAll(expression, name, optional) => {
+            if rest.is_empty() {
+                if !optional {
+                    return None;
+                }
+                let mut found = enter(child, "", rest)?;
+                found.score.insert(0, child.rank);
+                return Some(found);
+            }
+            let joined = rest.join("/");
+            if !expression.is_match(&joined) {
+                return None;
+            }
+            let value = rest
+                .iter()
+                .map(|part| decode(part))
+                .collect::<Vec<_>>()
+                .join("/");
+            let mut found = enter(child, &value, &[])?;
+            found.params.insert(0, (name.clone(), value));
+            let mut score = vec![child.rank; rest.len()];
+            score.append(&mut found.score);
+            found.score = score;
+            Some(found)
+        }
+    }
+}
