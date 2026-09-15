@@ -62,6 +62,7 @@ async fn render(
             method: "GET".to_owned(),
             url: format!("http://localhost{path}"),
             headers: Vec::new(),
+            context: None,
         },
         None,
     )?;

@@ -36,6 +36,8 @@ use crate::dispatch::Pipeline;
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
 use http::Method;
+use spark_router::manifest::{ManifestError, discover};
+use spark_router::resolve::{Resolver, ResolverError};
 use spark_router::{Converter, Converters};
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +68,10 @@ pub enum ServeError {
     Plugin(#[from] PluginError),
     #[error(transparent)]
     Route(#[from] RouteRegistrationError),
+    #[error("the route tree is invalid: {0}")]
+    Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    Resolver(#[from] ResolverError),
     #[error("writing the plugin declarations to {path}: {source}")]
     Declarations {
         path: String,
@@ -194,6 +200,14 @@ impl SparkBuilder {
             .map_err(|error| ServeError::Startup(error.to_string()))??;
         tracing::info!(isolates = pool.size(), "the runtime pool is ready");
 
+        let resolver = match pool.route_files() {
+            Some(files) => {
+                let manifest = discover(files.iter().map(String::as_str), &self.converters)?;
+                Some(Resolver::new(&manifest)?)
+            }
+            None => None,
+        };
+
         let tls = server.tls.as_ref().map(TlsMaterial::load).transpose()?;
         let sockets = accept::bind(&server)?;
         let addresses = sockets.local_addresses();
@@ -204,7 +218,7 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
-        let dispatch = Pipeline::new(self.middleware, assets, routes, Arc::new(pool));
+        let dispatch = Pipeline::new(self.middleware, assets, routes, resolver, Arc::new(pool));
         let serving = tokio::spawn(accept::serve(
             sockets,
             dispatch,

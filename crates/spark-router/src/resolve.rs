@@ -53,6 +53,9 @@ pub enum Leaf {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanNode {
     pub directory: String,
+    /// The directory's convention files, so the renderer needs nothing else
+    /// to compose this level.
+    pub files: BTreeMap<FileKind, String>,
     /// What this level contributes to the router state: fixed text, the
     /// captured value, `(group)`, or empty for the root and slots.
     pub segment: String,
@@ -112,6 +115,7 @@ enum Matcher {
 
 struct Compiled {
     directory: String,
+    files: BTreeMap<FileKind, String>,
     matcher: Matcher,
     group: Option<String>,
     rank: u8,
@@ -192,6 +196,7 @@ fn compile(node: &RouteNode) -> Result<Compiled, ResolverError> {
     };
     Ok(Compiled {
         directory: node.directory.clone(),
+        files: node.files.clone(),
         matcher,
         group,
         rank,
@@ -285,6 +290,7 @@ fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
     Some(Found {
         node: PlanNode {
             directory: node.directory.clone(),
+            files: node.files.clone(),
             segment: segment.to_owned(),
             leaf,
             children,

@@ -17,9 +17,9 @@
 // limitations under the License.
 //
 
-declare module 'virtual:spark/app' {
-  import type { ComponentType, ReactNode } from 'react';
-
-  export const Layout: ComponentType<{ children: ReactNode }>;
-  export const Page: ComponentType;
+declare module 'virtual:spark/routes' {
+  /** Convention files under the routes directory, relative to it. */
+  export const files: string[];
+  /** A loader for each of those files. */
+  export const modules: Record<string, () => Promise<Record<string, unknown>>>;
 }

@@ -59,6 +59,7 @@ async fn requests_are_spread_over_the_isolates_and_all_complete() {
                         method: "GET".to_owned(),
                         url: format!("http://localhost/{index}"),
                         headers: Vec::new(),
+                        context: None,
                     },
                     None,
                 )
@@ -104,6 +105,7 @@ fn get(path: &str) -> BridgeRequest {
         method: "GET".to_owned(),
         url: format!("http://localhost{path}"),
         headers: Vec::new(),
+        context: None,
     }
 }
 

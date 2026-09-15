@@ -115,6 +115,7 @@ struct Worker {
 
 pub struct RuntimePool {
     workers: Vec<Worker>,
+    route_files: Option<Vec<String>>,
     next: AtomicUsize,
     watchdog: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
@@ -130,8 +131,11 @@ impl RuntimePool {
         }
         let epoch = Instant::now();
         let mut workers = Vec::with_capacity(config.size);
+        let mut route_files = None;
         for index in 0..config.size {
-            workers.push(spawn_worker(index, config, epoch)?);
+            let (worker, files) = spawn_worker(index, config, epoch)?;
+            workers.push(worker);
+            route_files = route_files.or(files);
         }
 
         let stopping = Arc::new(AtomicBool::new(false));
@@ -153,10 +157,16 @@ impl RuntimePool {
 
         Ok(Self {
             workers,
+            route_files,
             next: AtomicUsize::new(0),
             watchdog: Some(watchdog),
             stopping,
         })
+    }
+
+    /// The route files the application's entry module listed.
+    pub fn route_files(&self) -> Option<&[String]> {
+        self.route_files.as_deref()
     }
 
     pub fn size(&self) -> usize {
@@ -282,7 +292,13 @@ fn elapsed_millis(epoch: Instant) -> u64 {
     u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn spawn_worker(index: usize, config: &PoolConfig, epoch: Instant) -> Result<Worker, PoolError> {
+type RouteFiles = Option<Vec<String>>;
+
+fn spawn_worker(
+    index: usize,
+    config: &PoolConfig,
+    epoch: Instant,
+) -> Result<(Worker, RouteFiles), PoolError> {
     let (jobs, receiver) = mpsc::unbounded_channel();
     let (ready, started) = std::sync::mpsc::channel();
     let health = Arc::new(Health::default());
@@ -295,11 +311,14 @@ fn spawn_worker(index: usize, config: &PoolConfig, epoch: Instant) -> Result<Wor
         })
         .map_err(|source| PoolError::Spawn { index, source })?;
     match started.recv() {
-        Ok(Ok(())) => Ok(Worker {
-            jobs,
-            health,
-            thread: Some(thread),
-        }),
+        Ok(Ok(files)) => Ok((
+            Worker {
+                jobs,
+                health,
+                thread: Some(thread),
+            },
+            files,
+        )),
         Ok(Err(message)) => Err(PoolError::Startup { index, message }),
         Err(_) => Err(PoolError::Startup {
             index,
@@ -314,7 +333,7 @@ fn run_worker(
     health: &Health,
     epoch: Instant,
     mut receiver: mpsc::UnboundedReceiver<Job>,
-    ready: &std::sync::mpsc::Sender<Result<(), String>>,
+    ready: &std::sync::mpsc::Sender<Result<RouteFiles, String>>,
 ) {
     let executor = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -337,7 +356,7 @@ fn run_worker(
                 return;
             }
         };
-        report_startup(ready, Ok(()));
+        report_startup(ready, Ok(runtime.route_files().map(<[String]>::to_vec)));
         loop {
             match serve_jobs(&mut runtime, &mut receiver, health, epoch).await {
                 Outcome::Closed => break,
@@ -390,8 +409,8 @@ async fn replace(index: usize, config: &PoolConfig, health: &Health) -> SparkRun
 }
 
 fn report_startup(
-    ready: &std::sync::mpsc::Sender<Result<(), String>>,
-    outcome: Result<(), String>,
+    ready: &std::sync::mpsc::Sender<Result<RouteFiles, String>>,
+    outcome: Result<RouteFiles, String>,
 ) {
     if ready.send(outcome).is_err() {
         tracing::error!("the pool stopped waiting for an isolate to start");

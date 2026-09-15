@@ -33,6 +33,7 @@ use crate::assets::StaticAssets;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::routes::{NativeRoutes, Routed};
+use spark_router::resolve::Resolver;
 
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
@@ -51,6 +52,7 @@ impl Pipeline {
         middleware: Vec<Arc<dyn Middleware>>,
         assets: Option<StaticAssets>,
         routes: NativeRoutes,
+        resolver: Option<Resolver>,
         pool: Arc<RuntimePool>,
     ) -> Self {
         Self {
@@ -58,6 +60,7 @@ impl Pipeline {
             terminal: Arc::new(Application {
                 assets,
                 routes,
+                resolver,
                 pool,
             }),
         }
@@ -75,6 +78,8 @@ impl Dispatch for Pipeline {
 struct Application {
     assets: Option<StaticAssets>,
     routes: NativeRoutes,
+    /// The application's route tree, when its bundle lists route files.
+    resolver: Option<Resolver>,
     pool: Arc<RuntimePool>,
 }
 
@@ -102,7 +107,20 @@ impl Terminal for Application {
 impl Application {
     async fn render(&self, request: Request) -> Response {
         let path = request.uri().path().to_owned();
-        let bridged = describe(&request);
+        let mut bridged = describe(&request);
+        if let Some(resolver) = &self.resolver {
+            let route = resolver.resolve(&path);
+            match serde_json::to_string(&serde_json::json!({ "route": route })) {
+                Ok(context) => bridged.context = Some(context),
+                Err(error) => {
+                    tracing::error!(%error, path, "the resolved route could not be serialized");
+                    return spark_http::text(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Internal Server Error\n",
+                    );
+                }
+            }
+        }
         let carries_body = carries_body(&request);
         let body = carries_body.then(|| forward_request_body(request.into_body()));
 
@@ -149,6 +167,7 @@ fn describe(request: &Request) -> BridgeRequest {
                     .map(|value| (name.as_str().to_owned(), value.to_owned()))
             })
             .collect(),
+        context: None,
     }
 }
 

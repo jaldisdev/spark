@@ -1,0 +1,78 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// The resolved route the server hands to the entry: the same shapes the
+// Rust resolver serializes.
+
+export type FileKind =
+  | 'page'
+  | 'layout'
+  | 'template'
+  | 'default'
+  | 'loading'
+  | 'error'
+  | 'not-found'
+  | 'forbidden'
+  | 'unauthorized'
+  | 'route'
+  | 'middleware';
+
+export type PlanSlot =
+  { kind: 'matched'; node: PlanNode } | { kind: 'unmatched'; default: string | null };
+
+export type PlanNode = {
+  directory: string;
+  files: Partial<Record<FileKind, string>>;
+  segment: string;
+  leaf: 'page' | 'route' | null;
+  children: PlanSlot | null;
+  slots: Record<string, PlanSlot>;
+};
+
+export type Plan = {
+  leaf: 'page' | 'route';
+  params: Array<[string, string]>;
+  root: PlanNode;
+};
+
+export type ServerContext = {
+  route?: Plan | null;
+};
+
+/** Whether every unmatched slot has a default, which a full page load needs. */
+export function rendersOnFullLoad(node: PlanNode): boolean {
+  const slots = [node.children, ...Object.values(node.slots)];
+  return slots.every((slot) => {
+    if (slot === null) return true;
+    return slot.kind === 'matched' ? rendersOnFullLoad(slot.node) : slot.default !== null;
+  });
+}
+
+/** The file of the leaf (page or route handler) the plan ends in. */
+export function leafFile(node: PlanNode): string | undefined {
+  if (node.leaf !== null) return node.files[node.leaf];
+  if (node.children?.kind === 'matched') return leafFile(node.children.node);
+  for (const slot of Object.values(node.slots)) {
+    if (slot.kind === 'matched') {
+      const file = leafFile(slot.node);
+      if (file !== undefined) return file;
+    }
+  }
+  return undefined;
+}

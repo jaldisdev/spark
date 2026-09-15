@@ -125,6 +125,8 @@ pub enum RuntimeError {
     NotAFunction(&'static str),
     #[error("no request handler has been loaded")]
     NoHandler,
+    #[error("the entry module's routeFiles export is not a list of paths: {0}")]
+    RouteFiles(String),
 }
 
 /// One V8 isolate with Spark's web-standard global scope installed.
@@ -135,6 +137,7 @@ pub struct SparkRuntime {
     runtime: JsRuntime,
     serve: v8::Global<v8::Function>,
     handler: Option<v8::Global<v8::Value>>,
+    route_files: Option<Vec<String>>,
     heap_exhausted: Arc<AtomicBool>,
 }
 
@@ -203,8 +206,15 @@ impl SparkRuntime {
             runtime,
             serve,
             handler: None,
+            route_files: None,
             heap_exhausted,
         })
+    }
+
+    /// The route files the entry module listed in its `routeFiles` export,
+    /// relative to the routes directory.
+    pub fn route_files(&self) -> Option<&[String]> {
+        self.route_files.as_deref()
     }
 
     /// Decrement `load` whenever a dispatched request finishes responding, or
@@ -256,21 +266,31 @@ impl SparkRuntime {
         evaluation.await?;
 
         let namespace = self.runtime.get_module_namespace(module)?;
-        let handler = {
+        let (handler, route_files) = {
             deno_core::scope!(scope, &mut self.runtime);
             let namespace = v8::Local::new(scope, namespace);
             let key = v8::String::new(scope, "default").map(Into::into);
             let value = key.and_then(|key| namespace.get(scope, key));
-            match value {
+            let handler = match value {
                 Some(value) if value.is_function() => v8::Global::new(scope, value),
                 _ => {
                     return Err(RuntimeError::NotAFunction(
                         "the entry module's default export",
                     ));
                 }
-            }
+            };
+            let key = v8::String::new(scope, "routeFiles").map(Into::into);
+            let route_files = match key.and_then(|key| namespace.get(scope, key)) {
+                Some(value) if !value.is_undefined() => Some(
+                    deno_core::serde_v8::from_v8::<Vec<String>>(scope, value)
+                        .map_err(|error| RuntimeError::RouteFiles(error.to_string()))?,
+                ),
+                _ => None,
+            };
+            (handler, route_files)
         };
         self.handler = Some(handler);
+        self.route_files = route_files;
         Ok(())
     }
 

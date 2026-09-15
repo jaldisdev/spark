@@ -131,6 +131,7 @@ async fn javascript_calls_rust_commands() {
                     ("user-agent".to_owned(), "spark-test".to_owned()),
                     ("cookie".to_owned(), "theme=dark; session=abc123".to_owned()),
                 ],
+                context: None,
             },
             None,
         )

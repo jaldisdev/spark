@@ -17,6 +17,7 @@
 // limitations under the License.
 //
 
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,9 +33,6 @@ export type SparkOptions = {
 
 const runtimeDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
 
-const APP_MODULE = 'virtual:spark/app';
-const RESOLVED_APP_MODULE = `\0${APP_MODULE}`;
-
 export default function spark(options: SparkOptions = {}): PluginOption[] {
   const rscEntry = path.join(runtimeDirectory, 'entry.rsc.js');
   return [
@@ -45,7 +43,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
         client: path.join(runtimeDirectory, 'entry.browser.js'),
       },
     }),
-    applicationModule(options.routesDirectory ?? 'src/routes'),
+    routesModule(options.routesDirectory ?? 'src/routes'),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
@@ -67,22 +65,87 @@ function singleReact(): Plugin {
   };
 }
 
-function applicationModule(routesDirectory: string): Plugin {
-  let root = process.cwd();
+const ROUTES_MODULE = 'virtual:spark/routes';
+const RESOLVED_ROUTES_MODULE = `\0${ROUTES_MODULE}`;
+
+// File conventions of the route tree. Which of these files exist is all the
+// bundle has to report; the server builds and checks the tree from the list.
+const CONVENTIONS = new Set([
+  'page',
+  'layout',
+  'template',
+  'default',
+  'loading',
+  'error',
+  'not-found',
+  'forbidden',
+  'unauthorized',
+  'route',
+  'middleware',
+]);
+const EXTENSIONS = new Set(['tsx', 'ts', 'jsx', 'js']);
+
+function isHidden(name: string): boolean {
+  return name.startsWith('_') || name.startsWith('.') || name === 'node_modules';
+}
+
+async function listRouteFiles(directory: string, prefix = ''): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (isHidden(entry.name)) continue;
+    const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...(await listRouteFiles(path.join(directory, entry.name), relative)));
+      continue;
+    }
+    const dot = entry.name.lastIndexOf('.');
+    const base = entry.name.slice(0, dot);
+    const extension = entry.name.slice(dot + 1);
+    if (dot > 0 && CONVENTIONS.has(base) && EXTENSIONS.has(extension)) files.push(relative);
+  }
+  return files.sort();
+}
+
+function routesModule(routesDirectory: string): Plugin {
+  let directory = path.resolve(routesDirectory);
   return {
-    name: 'spark:application',
+    name: 'spark:routes',
     configResolved(config) {
-      root = config.root;
+      directory = path.resolve(config.root, routesDirectory);
+    },
+    configureServer(server) {
+      const changed = (file: string): void => {
+        if (!file.startsWith(directory + path.sep)) return;
+        for (const environment of Object.values(server.environments)) {
+          const module = environment.moduleGraph.getModuleById(RESOLVED_ROUTES_MODULE);
+          if (module !== undefined) environment.moduleGraph.invalidateModule(module);
+        }
+      };
+      server.watcher.on('add', changed);
+      server.watcher.on('unlink', changed);
     },
     resolveId(id) {
-      return id === APP_MODULE ? RESOLVED_APP_MODULE : undefined;
+      return id === ROUTES_MODULE ? RESOLVED_ROUTES_MODULE : undefined;
     },
-    load(id) {
-      if (id !== RESOLVED_APP_MODULE) return undefined;
-      const directory = path.resolve(root, routesDirectory);
-      const layout = JSON.stringify(path.join(directory, 'layout.tsx'));
-      const page = JSON.stringify(path.join(directory, 'page.tsx'));
-      return `export { default as Layout } from ${layout};\nexport { default as Page } from ${page};\n`;
+    async load(id) {
+      if (id !== RESOLVED_ROUTES_MODULE) return undefined;
+      const files = await listRouteFiles(directory);
+      const entries = files.map(
+        (file) =>
+          `  ${JSON.stringify(file)}: () => import(${JSON.stringify(path.join(directory, file))}),`,
+      );
+      return [
+        `export const files = ${JSON.stringify(files)};`,
+        `export const modules = {\n${entries.join('\n')}\n};`,
+        '',
+      ].join('\n');
     },
   };
 }

@@ -53,7 +53,7 @@ export function serve(handler, id) {
 
 async function respond(handler, id) {
   try {
-    const { method, url, headers, hasBody } = op_spark_request_take(id);
+    const { method, url, headers, hasBody, context } = op_spark_request_take(id);
     const body = hasBody
       ? new ReadableStream({
           async pull(controller) {
@@ -63,7 +63,10 @@ async function respond(handler, id) {
           },
         })
       : null;
-    const response = await handler(new Request(url, { method, headers, body, duplex: 'half' }));
+    const response = await handler(
+      new Request(url, { method, headers, body, duplex: 'half' }),
+      context === null ? undefined : JSON.parse(context),
+    );
     if (!(response instanceof Response)) {
       throw new TypeError('the request handler must return a Response');
     }

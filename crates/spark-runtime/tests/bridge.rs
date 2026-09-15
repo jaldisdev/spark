@@ -47,6 +47,7 @@ fn get(path: &str) -> BridgeRequest {
         method: "GET".to_owned(),
         url: format!("http://localhost{path}"),
         headers: vec![("user-agent".to_owned(), "spark-test".to_owned())],
+        context: None,
     }
 }
 

@@ -28,7 +28,10 @@ declare const __SPARK_DEV_SERVER__: string;
 declare const __SPARK_DEV_TOKEN__: string;
 declare const __SPARK_RSC_ENTRY__: string;
 
-type EntryModule = { default: (request: Request) => Promise<Response> };
+type EntryModule = {
+  default: (request: Request, context?: unknown) => Promise<Response>;
+  routeFiles: string[];
+};
 
 function createRunner(environment: string): ModuleRunner {
   return new ModuleRunner(
@@ -92,8 +95,12 @@ async function dropStaleModules(): Promise<void> {
   knownVersion = version;
 }
 
-export default async function handler(request: Request): Promise<Response> {
+export default async function handler(request: Request, context?: unknown): Promise<Response> {
   await dropStaleModules();
   const entry = await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__);
-  return entry.default(request);
+  return entry.default(request, context);
 }
+
+/** Read once by the server when it builds the route tree. */
+export const routeFiles = (await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__))
+  .routeFiles;

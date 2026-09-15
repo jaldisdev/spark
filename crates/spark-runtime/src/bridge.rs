@@ -49,6 +49,10 @@ pub struct BridgeRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// JSON handed to the handler as its second argument: what the server
+    /// already decided about the request, such as the resolved route. Kept
+    /// apart from the headers so a client can never supply it.
+    pub context: Option<String>,
 }
 
 /// The request body as the connection delivers it. Chunks are pulled by the
@@ -62,6 +66,7 @@ struct RequestDescription {
     headers: Vec<(String, String)>,
     #[serde(rename = "hasBody")]
     has_body: bool,
+    context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +186,7 @@ pub(crate) fn op_spark_request_take(
         url: request.url,
         headers: request.headers,
         has_body: exchange.has_body,
+        context: request.context,
     })
 }
 
