@@ -1,0 +1,61 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+import { describe, expect, it } from 'vitest';
+
+import { defineRoutes, flattenRoutes, group, route, slot } from './routes.js';
+
+describe('flattenRoutes', () => {
+  it('lays declared routes out as the files a routes directory would hold', () => {
+    const routes = defineRoutes([
+      route('/legal/[document:slug]', {
+        page: './views/legal.tsx',
+        layout: './views/legal-layout.tsx',
+      }),
+      group('shop', { layout: './shop/layout.tsx' }, [
+        route('/products', { page: './shop/products.tsx' }, [
+          route('[id:int]', { page: './shop/product.tsx' }),
+        ]),
+        slot('cart', { default: './shop/cart-closed.tsx' }, [
+          route('/cart', { page: './shop/cart.tsx' }),
+        ]),
+      ]),
+      route('/api/ping', { route: './api/ping.ts' }),
+    ]);
+
+    const files = flattenRoutes(routes, (written) => `/project/src/${written.replace('./', '')}`);
+
+    expect(files).toEqual([
+      { path: 'legal/[document:slug]/page.tsx', module: '/project/src/views/legal.tsx' },
+      { path: 'legal/[document:slug]/layout.tsx', module: '/project/src/views/legal-layout.tsx' },
+      { path: '(shop)/layout.tsx', module: '/project/src/shop/layout.tsx' },
+      { path: '(shop)/products/page.tsx', module: '/project/src/shop/products.tsx' },
+      { path: '(shop)/products/[id:int]/page.tsx', module: '/project/src/shop/product.tsx' },
+      { path: '(shop)/@cart/default.tsx', module: '/project/src/shop/cart-closed.tsx' },
+      { path: '(shop)/@cart/cart/page.tsx', module: '/project/src/shop/cart.tsx' },
+      { path: 'api/ping/route.ts', module: '/project/src/api/ping.ts' },
+    ]);
+  });
+
+  it('puts a root route at the top of the tree', () => {
+    expect(flattenRoutes([route('/', { page: './home.tsx' })], (written) => written)).toEqual([
+      { path: 'page.tsx', module: './home.tsx' },
+    ]);
+  });
+});

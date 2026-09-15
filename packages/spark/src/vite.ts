@@ -17,18 +17,21 @@
 // limitations under the License.
 //
 
-import { readdir } from 'node:fs/promises';
+import { access, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import rsc from '@vitejs/plugin-rsc';
-import type { Plugin, PluginOption } from 'vite';
+import { runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { devRunner } from './dev.js';
+import { flattenRoutes, type RouteEntry, type VirtualRouteFile } from './routes.js';
 
 export type SparkOptions = {
   /** Where the application's routes live, relative to the project root. */
   routesDirectory?: string;
+  /** Routes declared in code with `defineRoutes()`, relative to the project root. */
+  routesFile?: string;
 };
 
 const runtimeDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
@@ -43,7 +46,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
         client: path.join(runtimeDirectory, 'entry.browser.js'),
       },
     }),
-    routesModule(options.routesDirectory ?? 'src/routes'),
+    routesModule(options.routesDirectory ?? 'src/routes', options.routesFile ?? 'src/routes.ts'),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
@@ -113,16 +116,38 @@ async function listRouteFiles(directory: string, prefix = ''): Promise<string[]>
   return files.sort();
 }
 
-function routesModule(routesDirectory: string): Plugin {
+/** Routes declared in `routes.ts`, laid out as the files a directory would hold. */
+async function declaredRouteFiles(file: string): Promise<VirtualRouteFile[]> {
+  try {
+    await access(file);
+  } catch {
+    return [];
+  }
+  const { module } = await runnerImport<{ default?: unknown }>(file, {
+    configFile: false,
+    logLevel: 'silent',
+  });
+  if (!Array.isArray(module.default)) {
+    throw new Error(
+      `${file} must export its routes as the default export, made with defineRoutes()`,
+    );
+  }
+  const base = path.dirname(file);
+  return flattenRoutes(module.default as RouteEntry[], (written) => path.resolve(base, written));
+}
+
+function routesModule(routesDirectory: string, routesFile: string): Plugin {
   let directory = path.resolve(routesDirectory);
+  let declarations = path.resolve(routesFile);
   return {
     name: 'spark:routes',
     configResolved(config) {
       directory = path.resolve(config.root, routesDirectory);
+      declarations = path.resolve(config.root, routesFile);
     },
     configureServer(server) {
       const changed = (file: string): void => {
-        if (!file.startsWith(directory + path.sep)) return;
+        if (!file.startsWith(directory + path.sep) && file !== declarations) return;
         for (const environment of Object.values(server.environments)) {
           const module = environment.moduleGraph.getModuleById(RESOLVED_ROUTES_MODULE);
           if (module !== undefined) environment.moduleGraph.invalidateModule(module);
@@ -130,16 +155,34 @@ function routesModule(routesDirectory: string): Plugin {
       };
       server.watcher.on('add', changed);
       server.watcher.on('unlink', changed);
+      server.watcher.on('change', (file) => {
+        if (file === declarations) changed(file);
+      });
     },
     resolveId(id) {
       return id === ROUTES_MODULE ? RESOLVED_ROUTES_MODULE : undefined;
     },
     async load(id) {
       if (id !== RESOLVED_ROUTES_MODULE) return undefined;
-      const files = await listRouteFiles(directory);
+      const found = (await listRouteFiles(directory)).map((file) => ({
+        path: file,
+        module: path.join(directory, file),
+      }));
+      const declared = await declaredRouteFiles(declarations);
+      this.addWatchFile(declarations);
+      const known = new Map(found.map((file) => [file.path, file.module]));
+      for (const file of declared) {
+        const existing = known.get(file.path);
+        if (existing !== undefined) {
+          throw new Error(
+            `${file.path} is defined twice: by ${existing} and by ${file.module} in ${declarations}`,
+          );
+        }
+        known.set(file.path, file.module);
+      }
+      const files = [...known.keys()].sort();
       const entries = files.map(
-        (file) =>
-          `  ${JSON.stringify(file)}: () => import(${JSON.stringify(path.join(directory, file))}),`,
+        (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(known.get(file))}),`,
       );
       return [
         `export const files = ${JSON.stringify(files)};`,
