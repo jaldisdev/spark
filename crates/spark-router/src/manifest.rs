@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::pattern::{Converters, PatternError, SegmentRank, parse};
+use crate::pattern::{Converters, ParamKind, PatternError, SegmentRank, parse};
 
 /// A file convention, and the base name it is written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ pub enum Segment {
         /// An expression the whole segment must match; named groups are the
         /// parameters.
         expression: String,
-        parameters: Vec<String>,
+        parameters: Vec<Parameter>,
         rank: u8,
     },
     /// The rest of the path; `optional` when it may be empty.
@@ -145,6 +145,13 @@ impl Segment {
             Self::Dynamic { rank, .. } | Self::CatchAll { rank, .. } => SegmentRank(*rank),
         }
     }
+}
+
+/// A parameter of a dynamic segment and the type its value is handed over as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parameter {
+    pub name: String,
+    pub kind: ParamKind,
 }
 
 /// One directory of the route tree.
@@ -416,9 +423,20 @@ fn classify(
             rank,
         });
     }
+    let parameters = names
+        .into_iter()
+        .zip(
+            parsed
+                .kinds
+                .iter()
+                .copied()
+                .chain(std::iter::repeat(ParamKind::Text)),
+        )
+        .map(|(name, kind)| Parameter { name, kind })
+        .collect();
     Ok(Segment::Dynamic {
         expression,
-        parameters: names,
+        parameters,
         rank,
     })
 }

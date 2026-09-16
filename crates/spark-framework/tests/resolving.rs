@@ -78,7 +78,7 @@ async fn the_handler_receives_the_resolved_route() {
 
     let numbered = context("/blog/7").await;
     assert_eq!(numbered["route"]["leaf"], "page");
-    assert_eq!(numbered["route"]["params"], json!([["id", "7"]]));
+    assert_eq!(numbered["route"]["params"], json!([["id", 7]]));
     assert_eq!(
         numbered["route"]["root"]["children"]["node"]["children"]["node"]["files"]["page"],
         "blog/[id:int]/page.tsx"

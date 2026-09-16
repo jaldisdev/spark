@@ -32,7 +32,8 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::manifest::{FileKind, Manifest, RouteNode, Segment};
+use crate::manifest::{FileKind, Manifest, Parameter, RouteNode, Segment};
+use crate::pattern::ParamKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{directory:?}: the segment expression does not compile: {reason}")]
@@ -81,11 +82,27 @@ pub enum PlanSlot {
     },
 }
 
+/// A parameter's value as the application receives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ParamValue {
+    Text(String),
+    Integer(i64),
+    /// The segments a catch-all took, decoded.
+    List(Vec<String>),
+}
+
+impl From<&str> for ParamValue {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
 /// A URL resolved against the route tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Plan {
     pub leaf: Leaf,
-    pub params: Vec<(String, String)>,
+    pub params: Vec<(String, ParamValue)>,
     pub root: PlanNode,
 }
 
@@ -109,7 +126,7 @@ impl Plan {
 enum Matcher {
     Transparent,
     Static(String),
-    Dynamic(Regex, Vec<String>),
+    Dynamic(Regex, Vec<Parameter>),
     CatchAll(Regex, String, bool),
 }
 
@@ -134,7 +151,7 @@ pub struct Resolver {
 /// A match and how specific it was: one rank per URL segment it consumed.
 struct Found {
     node: PlanNode,
-    params: Vec<(String, String)>,
+    params: Vec<(String, ParamValue)>,
     score: Vec<u8>,
     route: bool,
 }
@@ -341,12 +358,17 @@ fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
             let (first, after) = rest.split_first()?;
             let captures = expression.captures(first)?;
             let mut found = enter(child, &decode(first), after)?;
-            let mut params: Vec<(String, String)> = names
+            let mut params: Vec<(String, ParamValue)> = names
                 .iter()
-                .filter_map(|name| {
-                    captures
-                        .name(name)
-                        .map(|value| (name.clone(), decode(value.as_str())))
+                .filter_map(|parameter| {
+                    let text = decode(captures.name(&parameter.name)?.as_str());
+                    let value = match parameter.kind {
+                        ParamKind::Integer => text
+                            .parse()
+                            .map_or(ParamValue::Text(text), ParamValue::Integer),
+                        ParamKind::Text => ParamValue::Text(text),
+                    };
+                    Some((parameter.name.clone(), value))
                 })
                 .collect();
             params.append(&mut found.params);
@@ -367,13 +389,11 @@ fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
             if !expression.is_match(&joined) {
                 return None;
             }
-            let value = rest
-                .iter()
-                .map(|part| decode(part))
-                .collect::<Vec<_>>()
-                .join("/");
-            let mut found = enter(child, &value, &[])?;
-            found.params.insert(0, (name.clone(), value));
+            let parts: Vec<String> = rest.iter().map(|part| decode(part)).collect();
+            let mut found = enter(child, &parts.join("/"), &[])?;
+            found
+                .params
+                .insert(0, (name.clone(), ParamValue::List(parts)));
             let mut score = vec![child.rank; rest.len()];
             score.append(&mut found.score);
             found.score = score;

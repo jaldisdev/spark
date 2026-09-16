@@ -21,7 +21,7 @@
 
 use spark_router::Converters;
 use spark_router::manifest::{FileKind, ManifestError, discover};
-use spark_router::resolve::{Leaf, Plan, PlanNode, PlanSlot, Resolver};
+use spark_router::resolve::{Leaf, ParamValue, Plan, PlanNode, PlanSlot, Resolver};
 
 /// A tree shaped like an application with a console beside its main view.
 const APPLICATION: &[&str] = &[
@@ -108,7 +108,7 @@ fn fixed_text_beats_a_parameter_in_a_group() {
     );
     assert_eq!(
         plan(&resolver, "/pricing").params,
-        vec![("slug".to_owned(), "pricing".to_owned())]
+        vec![("slug".to_owned(), ParamValue::from("pricing"))]
     );
     assert_eq!(outline(&plan(&resolver, "/")), "/!");
 }
@@ -118,7 +118,10 @@ fn the_workspace_and_its_slots_resolve_together() {
     let resolver = resolver(APPLICATION);
     let brand = plan(&resolver, "/brands/acme");
     assert_eq!(brand.leaf, Leaf::Page);
-    assert_eq!(brand.params, vec![("brand".to_owned(), "acme".to_owned())]);
+    assert_eq!(
+        brand.params,
+        vec![("brand".to_owned(), ParamValue::from("acme"))]
+    );
     assert_eq!(
         outline(&brand),
         "/\n\
@@ -139,7 +142,7 @@ fn a_console_url_keeps_the_workspace_in_children() {
     let cockpit = plan(&resolver, "/cockpit/automation/nightly");
     assert_eq!(
         cockpit.params,
-        vec![("workflow".to_owned(), "nightly".to_owned())]
+        vec![("workflow".to_owned(), ParamValue::from("nightly"))]
     );
     assert_eq!(
         outline(&cockpit),
@@ -163,7 +166,7 @@ fn a_modal_url_matches_only_in_its_slot() {
     let modal = plan(&resolver, "/account/security");
     assert_eq!(
         modal.params,
-        vec![("pane".to_owned(), "security".to_owned())]
+        vec![("pane".to_owned(), ParamValue::from("security"))]
     );
     assert_eq!(
         outline(&modal),
@@ -191,18 +194,24 @@ fn route_handlers_and_catch_alls_resolve() {
     let resolver = resolver(APPLICATION);
     let by_id = plan(&resolver, "/api/things/42");
     assert_eq!(by_id.leaf, Leaf::Route);
-    assert_eq!(by_id.params, vec![("id".to_owned(), "42".to_owned())]);
+    assert_eq!(
+        by_id.params,
+        vec![("id".to_owned(), ParamValue::Integer(42))]
+    );
     let by_name = plan(&resolver, "/api/things/blue-box");
     assert_eq!(by_name.leaf, Leaf::Route);
     assert_eq!(
         by_name.params,
-        vec![("name".to_owned(), "blue-box".to_owned())]
+        vec![("name".to_owned(), ParamValue::from("blue-box"))]
     );
 
     assert_eq!(plan(&resolver, "/docs").params, Vec::new());
     assert_eq!(
         plan(&resolver, "/docs/guide/caf%C3%A9").params,
-        vec![("path".to_owned(), "guide/café".to_owned())]
+        vec![(
+            "path".to_owned(),
+            ParamValue::List(vec!["guide".to_owned(), "café".to_owned()])
+        )]
     );
     assert!(resolver.resolve("/nowhere/at/all").is_none());
     assert!(resolver.resolve("/_components/button").is_none());
@@ -289,4 +298,49 @@ fn parallel_pages_for_one_url_are_allowed_across_slots() {
         outline(&settings),
         "/\nchildren=settings!\nmodal=@modal\nchildren=@modal/settings!"
     );
+}
+
+#[test]
+fn integers_beyond_fifteen_digits_are_not_integers() {
+    let resolver = resolver(&["items/[id:int]/page.tsx", "items/[slug:slug]/page.tsx"]);
+    assert_eq!(
+        plan(&resolver, "/items/123456789012345").params,
+        vec![("id".to_owned(), ParamValue::Integer(123_456_789_012_345))]
+    );
+    // Sixteen digits could lose precision as a JavaScript number, so the
+    // integer route declines and the slug route takes it as text.
+    assert_eq!(
+        plan(&resolver, "/items/1234567890123456").params,
+        vec![("slug".to_owned(), ParamValue::from("1234567890123456"))]
+    );
+}
+
+#[test]
+fn edge_cases_of_paths() {
+    let resolver = resolver(APPLICATION);
+    assert_eq!(
+        outline(&plan(&resolver, "/about/")),
+        "/\nchildren=about!",
+        "a trailing slash is ignored"
+    );
+    assert_eq!(
+        outline(&plan(&resolver, "//about")),
+        "/\nchildren=about!",
+        "empty segments are ignored"
+    );
+    assert!(
+        resolver.resolve("/About").is_some(),
+        "static text is case-sensitive, so /About is a slug"
+    );
+    assert_eq!(
+        plan(&resolver, "/About").params,
+        vec![("slug".to_owned(), ParamValue::from("About"))]
+    );
+    // An encoded slash stays inside its segment and is decoded in the value.
+    assert_eq!(
+        plan(&resolver, "/a%2Fb").params,
+        vec![("slug".to_owned(), ParamValue::from("a/b"))]
+    );
+    // Converters see the raw segment, so `slug` refuses escapes.
+    assert!(resolver.resolve("/brands/a%2Fb").is_none());
 }

@@ -40,6 +40,8 @@ use crate::route::ParameterSpec;
 pub struct Converter {
     /// An expression the parameter's text must match in full.
     pub pattern: String,
+    /// What the matched text is handed to the application as.
+    pub kind: ParamKind,
     /// Whether the parameter may span `/`.
     pub greedy: bool,
     /// Lower is more specific. Fixed text is 0; siblings with equal ranks at
@@ -51,10 +53,29 @@ impl Converter {
     pub fn new(pattern: impl Into<String>, rank: u8) -> Self {
         Self {
             pattern: pattern.into(),
+            kind: ParamKind::Text,
             greedy: false,
             rank,
         }
     }
+
+    /// A converter whose values are handed over as numbers.
+    pub fn integer(pattern: impl Into<String>, rank: u8) -> Self {
+        Self {
+            kind: ParamKind::Integer,
+            ..Self::new(pattern, rank)
+        }
+    }
+}
+
+/// The type a parameter's value has in the application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParamKind {
+    Text,
+    /// A whole number. Converters of this kind must not match more than 15
+    /// digits, so every value is exact as a JavaScript number.
+    Integer,
 }
 
 /// Rank of a segment made only of fixed text.
@@ -70,7 +91,8 @@ pub struct Converters(HashMap<String, Converter>);
 impl Default for Converters {
     fn default() -> Self {
         let mut converters = HashMap::new();
-        converters.insert("int".to_owned(), Converter::new("[0-9]+", 10));
+        // Fifteen digits stay below 2^53, the largest exact JavaScript integer.
+        converters.insert("int".to_owned(), Converter::integer("[0-9]{1,15}", 10));
         converters.insert(
             "uuid".to_owned(),
             Converter::new(
@@ -84,6 +106,7 @@ impl Default for Converters {
             "path".to_owned(),
             Converter {
                 pattern: ".+".to_owned(),
+                kind: ParamKind::Text,
                 greedy: true,
                 rank: 90,
             },
@@ -142,6 +165,8 @@ pub struct ParsedPattern {
     pub without_optional_tail: Option<String>,
     /// One rank per segment, for ordering siblings.
     pub ranks: Vec<SegmentRank>,
+    /// The kind of each parameter, in the order of `parameters`.
+    pub kinds: Vec<ParamKind>,
     /// The path with every parameter replaced by its expression: two routes
     /// with the same shape match exactly the same paths.
     pub shape: String,
@@ -160,6 +185,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
     let mut parameters = Vec::new();
     let mut ranks = Vec::new();
     let mut without_optional_tail = None;
+    let mut kinds = Vec::new();
     let mut shape = String::new();
     let mut offset = 1;
 
@@ -187,6 +213,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
             });
             matcher_path.push_str(&format!("/<{}>", parameter.name));
             shape.push_str(&format!("/[[{}]]", parameter.pattern));
+            kinds.push(ParamKind::Text);
             ranks.push(SegmentRank(
                 converters
                     .get("path")
@@ -204,6 +231,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
         shape.push_str(&parsed.shape);
         ranks.push(parsed.rank);
         parameters.extend(parsed.parameters);
+        kinds.extend(parsed.kinds);
         offset += segment.len() + 1;
     }
 
@@ -215,6 +243,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
         parameters,
         without_optional_tail,
         ranks,
+        kinds,
         shape,
     })
 }
@@ -222,6 +251,7 @@ pub fn parse(path: &str, converters: &Converters) -> Result<ParsedPattern, Patte
 struct ParsedSegment {
     text: String,
     shape: String,
+    kinds: Vec<ParamKind>,
     parameters: Vec<ParameterSpec>,
     rank: SegmentRank,
 }
@@ -236,6 +266,7 @@ fn parse_segment(
     let mut text = String::new();
     let mut shape = String::new();
     let mut parameters = Vec::new();
+    let mut kinds = Vec::new();
     let mut has_text = false;
     let mut rank = STATIC_RANK;
     let mut rest = segment;
@@ -274,6 +305,7 @@ fn parse_segment(
                             path: path.to_owned(),
                         });
                     }
+                    kinds.push(ParamKind::Text);
                     catch_all(path, catch_all_inner, converters)?
                 } else {
                     let (name, converter_name) = split_parameter(inner);
@@ -284,6 +316,7 @@ fn parse_segment(
                         spec = spec.greedy();
                     }
                     rank = rank.max(converter.rank);
+                    kinds.push(converter.kind);
                     spec
                 };
                 if parameter.greedy {
@@ -318,6 +351,7 @@ fn parse_segment(
     Ok(ParsedSegment {
         text,
         shape,
+        kinds,
         parameters,
         rank: SegmentRank(rank),
     })
@@ -483,7 +517,7 @@ mod tests {
         assert_eq!(
             pattern.parameters,
             vec![
-                ParameterSpec::new("id", "[0-9]+"),
+                ParameterSpec::new("id", "[0-9]{1,15}"),
                 ParameterSpec::new("slug", "[^/]+"),
             ]
         );
