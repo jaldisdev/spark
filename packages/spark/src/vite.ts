@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { access, readdir } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,7 +25,12 @@ import rsc from '@vitejs/plugin-rsc';
 import { runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { devRunner } from './dev.js';
-import { flattenRoutes, type RouteEntry, type VirtualRouteFile } from './routes.js';
+import {
+  flattenRoutes,
+  routeRegistrySource,
+  type RouteEntry,
+  type VirtualRouteFile,
+} from './routes.js';
 
 export type SparkOptions = {
   /** Where the application's routes live, relative to the project root. */
@@ -136,12 +141,24 @@ async function declaredRouteFiles(file: string): Promise<VirtualRouteFile[]> {
   return flattenRoutes(module.default as RouteEntry[], (written) => path.resolve(base, written));
 }
 
+async function writeIfChanged(file: string, content: string): Promise<void> {
+  try {
+    if ((await readFile(file, 'utf8')) === content) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, content);
+}
+
 function routesModule(routesDirectory: string, routesFile: string): Plugin {
   let directory = path.resolve(routesDirectory);
   let declarations = path.resolve(routesFile);
+  let root = process.cwd();
   return {
     name: 'spark:routes',
     configResolved(config) {
+      root = config.root;
       directory = path.resolve(config.root, routesDirectory);
       declarations = path.resolve(config.root, routesFile);
     },
@@ -181,6 +198,7 @@ function routesModule(routesDirectory: string, routesFile: string): Plugin {
         known.set(file.path, file.module);
       }
       const files = [...known.keys()].sort();
+      await writeIfChanged(path.join(root, '.spark/types/routes.d.ts'), routeRegistrySource(files));
       const entries = files.map(
         (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(known.get(file))}),`,
       );

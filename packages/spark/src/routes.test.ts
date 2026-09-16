@@ -19,7 +19,15 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { defineRoutes, flattenRoutes, group, route, slot } from './routes.js';
+import {
+  defineRoutes,
+  flattenRoutes,
+  group,
+  href,
+  route,
+  routeRegistrySource,
+  slot,
+} from './routes.js';
 
 describe('flattenRoutes', () => {
   it('lays declared routes out as the files a routes directory would hold', () => {
@@ -57,5 +65,44 @@ describe('flattenRoutes', () => {
     expect(flattenRoutes([route('/', { page: './home.tsx' })], (written) => written)).toEqual([
       { path: 'page.tsx', module: './home.tsx' },
     ]);
+  });
+});
+
+describe('href', () => {
+  it('fills parameters into a pattern', () => {
+    expect(href('/blog/[id:int]', { id: 42 })).toBe('/blog/42');
+    expect(href('/assets/localization/[language:slug].json', { language: 'de' })).toBe(
+      '/assets/localization/de.json',
+    );
+    expect(href('/search/[term]', { term: 'a b/c' })).toBe('/search/a%20b%2Fc');
+    expect(href('/docs/[...path]', { path: ['guide', 'café'] })).toBe('/docs/guide/caf%C3%A9');
+    expect(href('/files/[[...path]]', {})).toBe('/files');
+    expect(href('/')).toBe('/');
+  });
+
+  it('refuses missing parameters', () => {
+    expect(() => href('/blog/[id:int]', {})).toThrow("'id' is missing");
+    expect(() => href('/docs/[...path]', { path: [] })).toThrow('at least one segment');
+  });
+});
+
+describe('routeRegistrySource', () => {
+  it('declares a typed entry per page and route handler', () => {
+    const source = routeRegistrySource([
+      'layout.tsx',
+      'page.tsx',
+      'blog/[id:int]/page.tsx',
+      '(shop)/products/[slug=slug]/page.tsx',
+      '(shop)/@cart/cart/page.tsx',
+      'docs/[[...path]]/page.tsx',
+      'api/things/[id]/route.ts',
+    ]);
+    expect(source).toContain('    "/": Record<string, never>;');
+    expect(source).toContain('    "/blog/[id:int]": { id: number };');
+    expect(source).toContain('    "/products/[slug=slug]": { slug: string };');
+    expect(source).toContain('    "/cart": Record<string, never>;');
+    expect(source).toContain('    "/docs/[[...path]]": { path?: string[] };');
+    expect(source).toContain('    "/api/things/[id]": { id: string };');
+    expect(source).not.toContain('layout');
   });
 });
