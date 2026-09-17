@@ -60,6 +60,10 @@ pub struct PlanNode {
     /// What this level contributes to the router state: fixed text, the
     /// captured value, `(group)`, or empty for the root and slots.
     pub segment: String,
+    /// The parameters captured at or above this level, which is all its
+    /// layout may see: a layout kept across navigations must not depend on
+    /// values below it.
+    pub params: Vec<(String, ParamValue)>,
     /// Set when this level's own page or route handler answers.
     pub leaf: Option<Leaf>,
     /// What answers below this level in `children`; `None` when the level
@@ -168,7 +172,7 @@ impl Resolver {
             .split('/')
             .filter(|segment| !segment.is_empty())
             .collect();
-        let found = enter(&self.root, "", &segments)?;
+        let found = enter(&self.root, "", &[], &segments)?;
         let leaf = if found.route { Leaf::Route } else { Leaf::Page };
         Some(Plan {
             leaf,
@@ -237,10 +241,17 @@ fn decode(value: &str) -> String {
     percent_decode_str(value).decode_utf8_lossy().into_owned()
 }
 
+type Params = Vec<(String, ParamValue)>;
+
 /// Match `rest` below `node`, whose own segment (`segment`) is already
-/// consumed.
-fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
-    let mut params = Vec::new();
+/// consumed. `scope` holds the parameters captured at or above `node`.
+fn enter(
+    node: &Compiled,
+    segment: &str,
+    scope: &[(String, ParamValue)],
+    rest: &[&str],
+) -> Option<Found> {
+    let mut params: Params = Vec::new();
     let mut score = Vec::new();
     let mut route = false;
 
@@ -251,7 +262,7 @@ fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
             None,
         )
     } else {
-        match best_child(node, rest) {
+        match best_child(node, scope, rest) {
             Some(found) => {
                 params.extend(found.params);
                 score = found.score;
@@ -276,7 +287,7 @@ fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
     let mut slots = BTreeMap::new();
     let mut slot_matched = false;
     for (name, slot) in &node.slots {
-        let plan = match enter(slot, "", rest) {
+        let plan = match enter(slot, "", scope, rest) {
             Some(found) => {
                 slot_matched = true;
                 if !children_matched && score.is_empty() {
@@ -309,6 +320,7 @@ fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
             directory: node.directory.clone(),
             files: node.files.clone(),
             segment: segment.to_owned(),
+            params: scope.to_vec(),
             leaf,
             children,
             slots,
@@ -319,10 +331,10 @@ fn enter(node: &Compiled, segment: &str, rest: &[&str]) -> Option<Found> {
     })
 }
 
-fn best_child(node: &Compiled, rest: &[&str]) -> Option<Found> {
+fn best_child(node: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) -> Option<Found> {
     let mut best: Option<Found> = None;
     for child in &node.children {
-        let Some(found) = try_child(child, rest) else {
+        let Some(found) = try_child(child, scope, rest) else {
             continue;
         };
         let better = best
@@ -335,7 +347,11 @@ fn best_child(node: &Compiled, rest: &[&str]) -> Option<Found> {
     best
 }
 
-fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
+fn with(scope: &[(String, ParamValue)], own: &[(String, ParamValue)]) -> Params {
+    scope.iter().chain(own).cloned().collect()
+}
+
+fn try_child(child: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) -> Option<Found> {
     match &child.matcher {
         Matcher::Transparent => {
             let label = child
@@ -343,22 +359,21 @@ fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
                 .as_ref()
                 .map(|name| format!("({name})"))
                 .unwrap_or_default();
-            enter(child, &label, rest)
+            enter(child, &label, scope, rest)
         }
         Matcher::Static(text) => {
             let (first, after) = rest.split_first()?;
             if first != text {
                 return None;
             }
-            let mut found = enter(child, first, after)?;
+            let mut found = enter(child, first, scope, after)?;
             found.score.insert(0, child.rank);
             Some(found)
         }
         Matcher::Dynamic(expression, names) => {
             let (first, after) = rest.split_first()?;
             let captures = expression.captures(first)?;
-            let mut found = enter(child, &decode(first), after)?;
-            let mut params: Vec<(String, ParamValue)> = names
+            let own: Params = names
                 .iter()
                 .filter_map(|parameter| {
                     let text = decode(captures.name(&parameter.name)?.as_str());
@@ -371,6 +386,8 @@ fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
                     Some((parameter.name.clone(), value))
                 })
                 .collect();
+            let mut found = enter(child, &decode(first), &with(scope, &own), after)?;
+            let mut params = own;
             params.append(&mut found.params);
             found.params = params;
             found.score.insert(0, child.rank);
@@ -381,7 +398,7 @@ fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
                 if !optional {
                     return None;
                 }
-                let mut found = enter(child, "", rest)?;
+                let mut found = enter(child, "", scope, rest)?;
                 found.score.insert(0, child.rank);
                 return Some(found);
             }
@@ -390,7 +407,8 @@ fn try_child(child: &Compiled, rest: &[&str]) -> Option<Found> {
                 return None;
             }
             let parts: Vec<String> = rest.iter().map(|part| decode(part)).collect();
-            let mut found = enter(child, &parts.join("/"), &[])?;
+            let own = vec![(name.clone(), ParamValue::List(parts.clone()))];
+            let mut found = enter(child, &parts.join("/"), &with(scope, &own), &[])?;
             found
                 .params
                 .insert(0, (name.clone(), ParamValue::List(parts)));

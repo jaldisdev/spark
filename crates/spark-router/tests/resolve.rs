@@ -344,3 +344,38 @@ fn edge_cases_of_paths() {
     // Converters see the raw segment, so `slug` refuses escapes.
     assert!(resolver.resolve("/brands/a%2Fb").is_none());
 }
+
+#[test]
+fn each_level_sees_only_the_parameters_at_or_above_it() {
+    let resolver = resolver(&[
+        "layout.tsx",
+        "shop/[shop:slug]/layout.tsx",
+        "shop/[shop:slug]/items/[item:int]/page.tsx",
+    ]);
+    let plan = plan(&resolver, "/shop/corner/items/7");
+    let mut levels = Vec::new();
+    let mut node = &plan.root;
+    loop {
+        levels.push((node.directory.clone(), node.params.clone()));
+        match &node.children {
+            Some(PlanSlot::Matched { node: child }) => node = child,
+            _ => break,
+        }
+    }
+    let shop = ("shop".to_owned(), ParamValue::from("corner"));
+    let item = ("item".to_owned(), ParamValue::Integer(7));
+    assert_eq!(
+        levels,
+        vec![
+            (String::new(), vec![]),
+            ("shop".to_owned(), vec![]),
+            ("shop/[shop:slug]".to_owned(), vec![shop.clone()]),
+            ("shop/[shop:slug]/items".to_owned(), vec![shop.clone()]),
+            (
+                "shop/[shop:slug]/items/[item:int]".to_owned(),
+                vec![shop.clone(), item.clone()]
+            ),
+        ]
+    );
+    assert_eq!(plan.params, vec![shop, item]);
+}
