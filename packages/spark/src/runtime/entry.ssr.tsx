@@ -21,16 +21,18 @@ import { createFromReadableStream, getClientEntryUrl } from '@vitejs/plugin-rsc/
 import { use, type ReactNode } from 'react';
 import { renderToReadableStream } from 'react-dom/server.edge';
 
+import type { Payload } from './payload.js';
 import { injectRscPayload } from './rsc-payload.js';
+import { SegmentRoot } from './segments.js';
 
 export async function renderHtml(
   payload: ReadableStream<Uint8Array>,
 ): Promise<ReadableStream<Uint8Array>> {
   const [forHtml, forBrowser] = payload.tee();
-  let tree: Promise<ReactNode> | undefined;
+  let decoded: Promise<Payload> | undefined;
   function Root(): ReactNode {
-    tree ??= createFromReadableStream<ReactNode>(forHtml);
-    return use(tree);
+    decoded ??= createFromReadableStream<Payload>(forHtml);
+    return <SegmentRoot root={use(decoded).root} />;
   }
   const html = await renderToReadableStream(<Root />, {
     bootstrapModules: [getClientEntryUrl()],

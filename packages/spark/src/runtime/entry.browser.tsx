@@ -18,10 +18,11 @@
 //
 
 import { createFromReadableStream } from '@vitejs/plugin-rsc/browser';
-import type { ReactNode } from 'react';
 import { hydrateRoot } from 'react-dom/client';
 
+import type { Payload } from './payload.js';
 import { readRscPayload } from './rsc-payload.js';
+import { SegmentRoot } from './segments.js';
 
-const tree = await createFromReadableStream<ReactNode>(readRscPayload());
-hydrateRoot(document, tree);
+const payload = await createFromReadableStream<Payload>(readRscPayload());
+hydrateRoot(document, <SegmentRoot root={payload.root} />);

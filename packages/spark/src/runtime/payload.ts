@@ -1,0 +1,79 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// The rendered page travels as a tree of segments. Each segment's element is
+// its layout (with template and loading boundary) wrapping `<Outlet>`s, and
+// each outlet names what fills it. Keeping the tree, rather than one finished
+// element, is what lets a navigation reuse layouts that did not change and
+// keep parallel routes the new URL does not address.
+
+import type { ReactNode } from 'react';
+
+export type SegmentPayload = {
+  /** Identifies the segment across navigations: its directory and value. */
+  key: string;
+  /** Left out when the client already shows this segment and may reuse it. */
+  element?: ReactNode;
+  outlets: Record<string, OutletPayload>;
+};
+
+export type OutletPayload =
+  | { kind: 'segment'; segment: SegmentPayload }
+  | { kind: 'default'; key: string; element: ReactNode }
+  /** Nothing in this outlet answers the new URL: keep what it shows. */
+  | { kind: 'keep' }
+  | { kind: 'empty' };
+
+export type Payload = { root: SegmentPayload };
+
+/** The segment keys the client shows, sent with navigations. */
+export type RouterState = { key: string; outlets: Record<string, RouterState> };
+
+export function routerState(segment: SegmentPayload): RouterState {
+  const outlets: Record<string, RouterState> = {};
+  for (const [name, outlet] of Object.entries(segment.outlets)) {
+    if (outlet.kind === 'segment') outlets[name] = routerState(outlet.segment);
+  }
+  return { key: segment.key, outlets };
+}
+
+/**
+ * Apply a navigation's payload to the one on screen: reused segments take
+ * their element from the previous tree, kept outlets their previous content.
+ */
+export function mergePayload(
+  previous: SegmentPayload | undefined,
+  next: SegmentPayload,
+): SegmentPayload {
+  const reusable = previous !== undefined && previous.key === next.key;
+  const element = next.element ?? (reusable ? previous.element : undefined);
+  const outlets: Record<string, OutletPayload> = {};
+  for (const [name, outlet] of Object.entries(next.outlets)) {
+    const before = reusable ? previous.outlets[name] : undefined;
+    if (outlet.kind === 'keep') {
+      outlets[name] = before ?? { kind: 'empty' };
+    } else if (outlet.kind === 'segment') {
+      const previousSegment = before?.kind === 'segment' ? before.segment : undefined;
+      outlets[name] = { kind: 'segment', segment: mergePayload(previousSegment, outlet.segment) };
+    } else {
+      outlets[name] = outlet;
+    }
+  }
+  return element === undefined ? { key: next.key, outlets } : { key: next.key, element, outlets };
+}

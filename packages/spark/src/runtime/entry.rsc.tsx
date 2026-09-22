@@ -18,10 +18,11 @@
 //
 
 import { renderToReadableStream } from '@vitejs/plugin-rsc/rsc';
-import type { ComponentType, ReactNode } from 'react';
+import { Suspense, type ComponentType, type ReactNode } from 'react';
 import { files, modules } from 'virtual:spark/routes';
 
 import type * as SsrEntry from './entry.ssr.js';
+import type { OutletPayload, Payload, RouterState, SegmentPayload } from './payload.js';
 import {
   leafFile,
   rendersOnFullLoad,
@@ -29,19 +30,21 @@ import {
   type PlanSlot,
   type ServerContext,
 } from './plan.js';
+import { Outlet } from './segments.js';
 
 const COMPONENT_TYPE = 'text/x-component';
+const ROUTER_STATE_HEADER = 'spark-router-state';
 const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 
 /** Read by the server to build and check the route tree. */
 export const routeFiles = files;
 
-type Params = Record<string, string>;
-type RouteProps = { params: Promise<Params>; searchParams: Promise<Record<string, string>> };
+type Params = Record<string, unknown>;
 type RouteHandler = (
   request: Request,
   context: { params: Promise<Params> },
 ) => Response | Promise<Response>;
+type Component = ComponentType<Record<string, unknown>>;
 
 async function load(file: string | undefined): Promise<Record<string, unknown> | undefined> {
   if (file === undefined) return undefined;
@@ -50,50 +53,119 @@ async function load(file: string | undefined): Promise<Record<string, unknown> |
   return loader();
 }
 
-async function component(
-  file: string | undefined,
-): Promise<ComponentType<Record<string, unknown>> | undefined> {
+async function component(file: string | undefined): Promise<Component | undefined> {
   const module = await load(file);
   if (module === undefined) return undefined;
   const exported = module['default'];
   if (typeof exported !== 'function')
     throw new Error(`${String(file)} must export a component as its default`);
-  return exported as ComponentType<Record<string, unknown>>;
+  return exported as Component;
 }
 
-async function renderSlot(slot: PlanSlot, props: RouteProps): Promise<ReactNode> {
-  if (slot.kind === 'matched') return renderNode(slot.node, props);
-  const Default = await component(slot.default ?? undefined);
-  return Default === undefined ? null : <Default {...props} />;
+function paramsOf(node: PlanNode): Promise<Params> {
+  return Promise.resolve(Object.fromEntries(node.params));
 }
 
-async function renderNode(node: PlanNode, props: RouteProps): Promise<ReactNode> {
-  let content: ReactNode = null;
-  if (node.leaf === 'page') {
-    const Page = await component(node.files.page);
-    content = Page === undefined ? null : <Page {...props} />;
-  } else if (node.children !== null) {
-    content = await renderSlot(node.children, props);
-  }
+function segmentKey(node: PlanNode): string {
+  return `${node.directory}:${node.segment}`;
+}
 
-  const slotProps: Record<string, ReactNode> = {};
-  for (const [name, slot] of Object.entries(node.slots)) {
-    slotProps[name] = await renderSlot(slot, props);
-  }
+/** What a request asks for: a full page, or a navigation from a known state. */
+type Rendering = {
+  searchParams: Promise<Record<string, string>>;
+  /** The client's segments, for navigations; undefined on a full load. */
+  client: RouterState | undefined;
+};
+
+/** A level's own wrappers around its children: its template, then its boundaries, then its loading state. */
+async function wrapChildren(node: PlanNode, children: ReactNode): Promise<ReactNode> {
+  const Loading = await component(node.files.loading);
+  const Template = await component(node.files.template);
+  let wrapped = children;
+  if (Loading !== undefined) wrapped = <Suspense fallback={<Loading />}>{wrapped}</Suspense>;
+  if (Template !== undefined) wrapped = <Template>{wrapped}</Template>;
+  return wrapped;
+}
+
+async function levelElement(node: PlanNode): Promise<ReactNode> {
+  const children = await wrapChildren(node, <Outlet name="children" />);
   const Layout = await component(node.files.layout);
-  if (Layout === undefined) return content;
+  if (Layout === undefined) return children;
+  const slots: Record<string, ReactNode> = {};
+  for (const name of Object.keys(node.slots)) slots[name] = <Outlet name={name} />;
   return (
-    <Layout {...slotProps} params={props.params}>
-      {content}
+    <Layout {...slots} params={paramsOf(node)}>
+      {children}
     </Layout>
   );
 }
 
-async function renderNotFound(root: PlanNode | undefined): Promise<ReactNode> {
-  const NotFound = await component(root?.files['not-found']);
+async function buildSegment(
+  node: PlanNode,
+  rendering: Rendering,
+  client: RouterState | undefined,
+): Promise<SegmentPayload> {
+  const key = segmentKey(node);
+  const outlets: Record<string, OutletPayload> = {};
+
+  if (node.leaf === 'page') {
+    const Page = await component(node.files.page);
+    outlets['children'] = {
+      kind: 'segment',
+      segment: {
+        // Pages are rendered on every request, so their key never matches
+        // and they are never reused.
+        key: `${key}|page`,
+        element:
+          Page === undefined ? null : (
+            <Page params={paramsOf(node)} searchParams={rendering.searchParams} />
+          ),
+        outlets: {},
+      },
+    };
+  } else if (node.children !== null) {
+    outlets['children'] = await buildOutlet(node.children, rendering, client?.outlets['children']);
+  }
+  for (const [name, slot] of Object.entries(node.slots)) {
+    outlets[name] = await buildOutlet(slot, rendering, client?.outlets[name]);
+  }
+
+  // A layout the client shows for the same segment is not rendered again.
+  if (client !== undefined && client.key === key) return { key, outlets };
+  return { key, element: await levelElement(node), outlets };
+}
+
+async function buildOutlet(
+  slot: PlanSlot,
+  rendering: Rendering,
+  client: RouterState | undefined,
+): Promise<OutletPayload> {
+  if (slot.kind === 'matched') {
+    return { kind: 'segment', segment: await buildSegment(slot.node, rendering, client) };
+  }
+  // On a navigation an outlet the new URL does not address keeps showing
+  // what it showed; only a full load falls back to the default.
+  if (rendering.client !== undefined) return { kind: 'keep' };
+  const Default = await component(slot.default ?? undefined);
+  if (Default === undefined) return { kind: 'empty' };
+  return { kind: 'default', key: `default:${String(slot.default)}`, element: <Default /> };
+}
+
+async function notFoundPayload(root: PlanNode): Promise<Payload> {
+  const NotFound = await component(root.files['not-found']);
   const content = NotFound === undefined ? <p>This page could not be found.</p> : <NotFound />;
-  const Layout = await component(root?.files.layout);
-  return Layout === undefined ? content : <Layout params={Promise.resolve({})}>{content}</Layout>;
+  return {
+    root: {
+      key: ':',
+      element: await levelElement(root),
+      outlets: {
+        children: {
+          kind: 'segment',
+          segment: { key: ':|not-found', element: content, outlets: {} },
+        },
+      },
+    },
+  };
 }
 
 async function callRouteHandler(file: string, request: Request, params: Params): Promise<Response> {
@@ -111,6 +183,17 @@ async function callRouteHandler(file: string, request: Request, params: Params):
   return (handler as RouteHandler)(request, { params: Promise.resolve(params) });
 }
 
+function readRouterState(request: Request): RouterState | undefined {
+  const header = request.headers.get(ROUTER_STATE_HEADER);
+  if (header === null) return undefined;
+  try {
+    return JSON.parse(decodeURIComponent(header)) as RouterState;
+  } catch {
+    // A state the server cannot read only costs a full render.
+    return undefined;
+  }
+}
+
 export default async function handler(
   request: Request,
   context: ServerContext = {},
@@ -118,34 +201,35 @@ export default async function handler(
   const plan = context.route ?? null;
   const url = new URL(request.url);
   const wantsComponents = request.headers.get('accept')?.includes(COMPONENT_TYPE) === true;
-  const params: Params = Object.fromEntries(plan?.params ?? []);
 
   if (plan?.leaf === 'route') {
     const file = leafFile(plan.root);
     if (file === undefined) throw new Error('the resolved route handler has no file');
-    return callRouteHandler(file, request, params);
+    return callRouteHandler(file, request, Object.fromEntries(plan.params));
   }
 
-  const props: RouteProps = {
-    params: Promise.resolve(params),
+  const rendering: Rendering = {
     searchParams: Promise.resolve(Object.fromEntries(url.searchParams)),
+    client: wantsComponents ? readRouterState(request) : undefined,
   };
   const found = plan !== null && (wantsComponents || rendersOnFullLoad(plan.root));
-  // The routes directory itself is the root of every plan, so its layout and
-  // not-found page are known even when nothing matched.
-  const root = plan?.root ?? rootOnly();
-  const tree = found ? await renderNode(plan.root, props) : await renderNotFound(root);
+  const payload: Payload = found
+    ? { root: await buildSegment(plan.root, rendering, rendering.client) }
+    : await notFoundPayload(plan?.root ?? rootOnly());
   const status = found ? 200 : 404;
-  const payload = renderToReadableStream(tree);
+  const stream = renderToReadableStream(payload);
 
   if (wantsComponents) {
-    return new Response(payload, {
+    return new Response(stream, {
       status,
-      headers: { 'content-type': `${COMPONENT_TYPE};charset=utf-8`, vary: 'accept' },
+      headers: {
+        'content-type': `${COMPONENT_TYPE};charset=utf-8`,
+        vary: `accept, ${ROUTER_STATE_HEADER}`,
+      },
     });
   }
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
-  const html = await ssr.renderHtml(payload);
+  const html = await ssr.renderHtml(stream);
   return new Response(html, {
     status,
     headers: { 'content-type': 'text/html;charset=utf-8', vary: 'accept' },
@@ -158,6 +242,7 @@ function rootOnly(): PlanNode {
     directory: '',
     files: {},
     segment: '',
+    params: [],
     leaf: null,
     children: null,
     slots: {},

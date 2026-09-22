@@ -36,10 +36,13 @@ export type FileKind =
 export type PlanSlot =
   { kind: 'matched'; node: PlanNode } | { kind: 'unmatched'; default: string | null };
 
+export type ParamValue = string | number | string[];
+
 export type PlanNode = {
   directory: string;
   files: Partial<Record<FileKind, string>>;
   segment: string;
+  params: Array<[string, ParamValue]>;
   leaf: 'page' | 'route' | null;
   children: PlanSlot | null;
   slots: Record<string, PlanSlot>;
@@ -47,7 +50,7 @@ export type PlanNode = {
 
 export type Plan = {
   leaf: 'page' | 'route';
-  params: Array<[string, string]>;
+  params: Array<[string, ParamValue]>;
   root: PlanNode;
 };
 
