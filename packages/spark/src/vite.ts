@@ -19,7 +19,7 @@
 
 import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import rsc from '@vitejs/plugin-rsc';
 import { runnerImport, type Plugin, type PluginOption } from 'vite';
@@ -55,6 +55,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
+    staticErrorPages(),
     devRunner({ runtimeDirectory, rscEntry }),
   ];
 }
@@ -85,6 +86,7 @@ const CONVENTIONS = new Set([
   'default',
   'loading',
   'error',
+  'global-error',
   'not-found',
   'forbidden',
   'unauthorized',
@@ -239,6 +241,37 @@ function serverOnlyModules(): Plugin {
         );
       }
       return { id, external: true };
+    },
+  };
+}
+
+const STATIC_ERROR_STATUSES = [500, 503];
+
+// Pages the server sends when the JavaScript runtime cannot answer at all, so
+// they are rendered once at build time from the finished server bundle.
+function staticErrorPages(): Plugin {
+  return {
+    name: 'spark:static-error-pages',
+    apply: 'build',
+    buildApp: {
+      // After the RSC plugin has built every environment and its manifests.
+      order: 'post',
+      async handler(builder) {
+        const outputDirectory = path.resolve(builder.config.root, builder.config.build.outDir);
+        const entry = path.join(outputDirectory, 'rsc/index.js');
+        const bundle = (await import(pathToFileURL(entry).href)) as {
+          renderStaticError?: (status: number) => Promise<string>;
+        };
+        if (bundle.renderStaticError === undefined) return;
+        const directory = path.join(outputDirectory, 'errors');
+        await mkdir(directory, { recursive: true });
+        for (const status of STATIC_ERROR_STATUSES) {
+          await writeFile(
+            path.join(directory, `${String(status)}.html`),
+            await bundle.renderStaticError(status),
+          );
+        }
+      },
     },
   };
 }

@@ -139,7 +139,8 @@ fn start(options: StartOptions) -> Result<(), String> {
     let mut builder = Spark::builder()
         .server(server)
         .bundle(&options.dist, options.dist.join("rsc/index.js"))
-        .client_assets(options.dist.join("client"));
+        .client_assets(options.dist.join("client"))
+        .error_pages(options.dist.join("errors"));
     if let Some(isolates) = options.isolates {
         builder = builder.isolates(isolates);
     }

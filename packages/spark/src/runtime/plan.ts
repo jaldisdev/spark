@@ -27,6 +27,7 @@ export type FileKind =
   | 'default'
   | 'loading'
   | 'error'
+  | 'global-error'
   | 'not-found'
   | 'forbidden'
   | 'unauthorized'

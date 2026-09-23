@@ -48,6 +48,7 @@ pub enum FileKind {
     Default,
     Loading,
     Error,
+    GlobalError,
     NotFound,
     Forbidden,
     Unauthorized,
@@ -56,13 +57,14 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Page,
         Self::Layout,
         Self::Template,
         Self::Default,
         Self::Loading,
         Self::Error,
+        Self::GlobalError,
         Self::NotFound,
         Self::Forbidden,
         Self::Unauthorized,
@@ -78,6 +80,7 @@ impl FileKind {
             Self::Default => "default",
             Self::Loading => "loading",
             Self::Error => "error",
+            Self::GlobalError => "global-error",
             Self::NotFound => "not-found",
             Self::Forbidden => "forbidden",
             Self::Unauthorized => "unauthorized",

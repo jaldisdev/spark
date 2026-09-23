@@ -31,6 +31,7 @@ export type RouteFileKind =
   | 'default'
   | 'loading'
   | 'error'
+  | 'global-error'
   | 'not-found'
   | 'forbidden'
   | 'unauthorized'

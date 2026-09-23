@@ -19,7 +19,16 @@
 
 'use client';
 
-import { createContext, Fragment, useContext, type ReactNode } from 'react';
+import {
+  Component,
+  createContext,
+  Fragment,
+  useContext,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
+
+import { interruptOf } from '../navigation.js';
 
 import type { SegmentPayload } from './payload.js';
 
@@ -50,5 +59,106 @@ export function Outlet({ name }: { name: string }): ReactNode {
       return <Fragment key={outlet.key}>{outlet.element}</Fragment>;
     default:
       return null;
+  }
+}
+
+/** Props an `error.tsx` component receives. */
+export type ErrorProps = {
+  status: number;
+  message: string | undefined;
+  digest: string | undefined;
+  /** Render the segment again, for errors that may pass. Client-side only. */
+  reset?: () => void;
+};
+
+type BoundaryProps = {
+  children: ReactNode;
+  /** Rendered for the matching interrupts thrown below. */
+  notFound?: ReactNode;
+  forbidden?: ReactNode;
+  unauthorized?: ReactNode;
+  /** The level's `error.tsx`, a client component. */
+  ErrorComponent?: ComponentType<ErrorProps>;
+};
+
+/** The key of what currently fills a segment's `children`. */
+function childKey(segment: SegmentPayload | null): string | undefined {
+  const outlet = segment?.outlets['children'];
+  if (outlet?.kind === 'segment') return outlet.segment.key;
+  if (outlet?.kind === 'default') return outlet.key;
+  return undefined;
+}
+
+/** Hands an error this boundary cannot render on to the next one up, unchanged. */
+function rethrow(error: unknown): never {
+  throw error;
+}
+
+/**
+ * Catches what is thrown below one level: interrupts render their boundary,
+ * other errors the level's error component, anything else goes further up.
+ */
+export class Boundary extends Component<
+  BoundaryProps,
+  { error: unknown; caughtAt: string | undefined }
+> {
+  static override contextType = SegmentContext;
+  declare context: SegmentPayload | null;
+  override state: { error: unknown; caughtAt: string | undefined } = {
+    error: undefined,
+    caughtAt: undefined,
+  };
+
+  static getDerivedStateFromError(error: unknown): { error: unknown } {
+    return { error };
+  }
+
+  override componentDidCatch(): void {
+    this.setState({ caughtAt: childKey(this.context) });
+  }
+
+  override componentDidUpdate(): void {
+    // Moving to another page below this level clears what was caught here.
+    const { error, caughtAt } = this.state;
+    if (error !== undefined && caughtAt !== undefined && caughtAt !== childKey(this.context)) {
+      this.setState({ error: undefined, caughtAt: undefined });
+    }
+  }
+
+  override render(): ReactNode {
+    const { error } = this.state;
+    if (error === undefined) return this.props.children;
+    const interrupt = interruptOf(error);
+    if (interrupt?.kind === 'redirect') {
+      if (typeof window !== 'undefined') window.location.assign(interrupt.location);
+      return null;
+    }
+    if (interrupt?.kind === 'http') {
+      const element =
+        interrupt.status === 404
+          ? this.props.notFound
+          : interrupt.status === 403
+            ? this.props.forbidden
+            : interrupt.status === 401
+              ? this.props.unauthorized
+              : undefined;
+      if (element !== undefined) return element;
+    }
+    const { ErrorComponent } = this.props;
+    if (ErrorComponent === undefined) rethrow(error);
+    const digest =
+      typeof error === 'object' && error !== null && 'digest' in error
+        ? String(error.digest)
+        : undefined;
+    return (
+      <ErrorComponent
+        status={interrupt?.kind === 'http' ? interrupt.status : 500}
+        message={interrupt?.kind === 'http' ? interrupt.message : undefined}
+        digest={digest}
+        reset={() => {
+          this.setState({ error: undefined, caughtAt: undefined });
+        }}
+      />
+    );
   }
 }

@@ -21,7 +21,11 @@
       "types": "./dist/routes.d.ts",
       "default": "./dist/routes.js"
     },
-    "./runtime/*": "./dist/runtime/*.js"
+    "./runtime/*": "./dist/runtime/*.js",
+    "./navigation": {
+      "types": "./dist/navigation.d.ts",
+      "default": "./dist/navigation.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

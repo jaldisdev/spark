@@ -53,11 +53,13 @@ impl Pipeline {
         assets: Option<StaticAssets>,
         routes: NativeRoutes,
         resolver: Option<Resolver>,
+        errors: ErrorPages,
         pool: Arc<RuntimePool>,
     ) -> Self {
         Self {
             middleware: middleware.into(),
             terminal: Arc::new(Application {
+                errors,
                 assets,
                 routes,
                 resolver,
@@ -75,7 +77,52 @@ impl Dispatch for Pipeline {
     }
 }
 
+/// Pages for the failures the application cannot render itself, written at
+/// build time.
+#[derive(Clone, Default)]
+pub(crate) struct ErrorPages {
+    internal: Option<Bytes>,
+    unavailable: Option<Bytes>,
+}
+
+impl ErrorPages {
+    /// Load `500.html` and `503.html` from `directory`; either may be absent.
+    pub(crate) fn load(directory: &std::path::Path) -> std::io::Result<Self> {
+        let read = |name: &str| match std::fs::read(directory.join(name)) {
+            Ok(content) => Ok(Some(Bytes::from(content))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        Ok(Self {
+            internal: read("500.html")?,
+            unavailable: read("503.html")?,
+        })
+    }
+
+    fn response(&self, status: StatusCode) -> Response {
+        let page = if status == StatusCode::SERVICE_UNAVAILABLE {
+            &self.unavailable
+        } else {
+            &self.internal
+        };
+        let Some(page) = page else {
+            return spark_http::text(
+                status,
+                format!("{}\n", status.canonical_reason().unwrap_or("Error")),
+            );
+        };
+        let mut response = http::Response::new(Body::Bytes(page.clone()));
+        *response.status_mut() = status;
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        response
+    }
+}
+
 struct Application {
+    errors: ErrorPages,
     assets: Option<StaticAssets>,
     routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
@@ -114,10 +161,7 @@ impl Application {
                 Ok(context) => bridged.context = Some(context),
                 Err(error) => {
                     tracing::error!(%error, path, "the resolved route could not be serialized");
-                    return spark_http::text(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Internal Server Error\n",
-                    );
+                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             }
         }
@@ -128,10 +172,10 @@ impl Application {
             Ok(pending) => pending,
             Err(error) => {
                 tracing::error!(%error, path, "no isolate could take the request");
-                return spark_http::text(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable\n");
+                return self.errors.response(StatusCode::SERVICE_UNAVAILABLE);
             }
         };
-        respond(pending, &path).await
+        respond(pending, &path, &self.errors).await
     }
 }
 
@@ -206,17 +250,17 @@ fn forward_request_body(mut body: RequestBody) -> mpsc::Receiver<Result<Bytes, S
     receiver
 }
 
-async fn respond(pending: PendingResponse, path: &str) -> Response {
+async fn respond(pending: PendingResponse, path: &str, errors: &ErrorPages) -> Response {
     let PendingResponse { head, body } = pending;
     let head = match head.await {
         Ok(Ok(head)) => head,
         Ok(Err(HandlerError { message })) => {
             tracing::error!(path, "the request handler failed:\n{message}");
-            return spark_http::text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error\n");
+            return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
         }
         Err(_) => {
             tracing::error!(path, "the isolate stopped before answering");
-            return spark_http::text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error\n");
+            return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
 

@@ -32,7 +32,7 @@ use spark_transport::transport::accept::{self, BindError, ServeError as Transpor
 use spark_transport::transport::tls::{TlsError, TlsMaterial};
 
 use crate::assets::StaticAssets;
-use crate::dispatch::Pipeline;
+use crate::dispatch::{ErrorPages, Pipeline};
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
 use http::Method;
@@ -68,6 +68,12 @@ pub enum ServeError {
     Plugin(#[from] PluginError),
     #[error(transparent)]
     Route(#[from] RouteRegistrationError),
+    #[error("reading the error pages in {path}: {source}")]
+    ErrorPages {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("the route tree is invalid: {0}")]
     Manifest(#[from] ManifestError),
     #[error(transparent)]
@@ -93,6 +99,7 @@ pub struct SparkBuilder {
     server: ServerConfig,
     bundle: Option<(PathBuf, PathBuf)>,
     client_assets: Option<PathBuf>,
+    error_pages: Option<PathBuf>,
     isolates: Option<usize>,
     plugins: Vec<Plugin>,
     declarations: Option<PathBuf>,
@@ -164,6 +171,13 @@ impl SparkBuilder {
         self
     }
 
+    /// The directory of prerendered `500.html` and `503.html`, sent when the
+    /// application cannot answer a request itself.
+    pub fn error_pages(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.error_pages = Some(directory.into());
+        self
+    }
+
     /// How many V8 isolates render in parallel. Defaults to one per CPU.
     pub fn isolates(mut self, isolates: usize) -> Self {
         self.isolates = Some(isolates);
@@ -182,6 +196,15 @@ impl SparkBuilder {
                 })
             })
             .transpose()?;
+        let errors = match &self.error_pages {
+            Some(directory) => {
+                ErrorPages::load(directory).map_err(|source| ServeError::ErrorPages {
+                    path: directory.display().to_string(),
+                    source,
+                })?
+            }
+            None => ErrorPages::default(),
+        };
         let mut server = self.server;
         server.validate()?;
 
@@ -218,7 +241,14 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
-        let dispatch = Pipeline::new(self.middleware, assets, routes, resolver, Arc::new(pool));
+        let dispatch = Pipeline::new(
+            self.middleware,
+            assets,
+            routes,
+            resolver,
+            errors,
+            Arc::new(pool),
+        );
         let serving = tokio::spawn(accept::serve(
             sockets,
             dispatch,

@@ -189,3 +189,38 @@ async fn public_files_revalidate_and_unknown_paths_reach_the_application() {
     );
     server.shutdown().await.expect("the server must stop");
 }
+
+#[tokio::test]
+async fn a_crashing_handler_gets_the_prerendered_error_page() {
+    let server = Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixture(), fixture().join("index.js"))
+        .error_pages(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/errors"))
+        .isolates(1)
+        .start()
+        .await
+        .expect("the server must start");
+    let address = *server.addresses().first().expect("an address");
+    let response = client()
+        .get(format!("http://{address}/explode"))
+        .send()
+        .await
+        .expect("the request must work");
+    assert_eq!(response.status(), 500);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    assert!(
+        response
+            .text()
+            .await
+            .expect("a body")
+            .contains("Prerendered failure")
+    );
+    server.shutdown().await.expect("the server must stop");
+}
