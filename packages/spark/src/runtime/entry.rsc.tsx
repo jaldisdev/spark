@@ -23,6 +23,12 @@ import { renderToReadableStream } from '@vitejs/plugin-rsc/rsc';
 import { Suspense, type ComponentType, type ReactNode } from 'react';
 import { files, modules } from 'virtual:spark/routes';
 
+import {
+  MetadataFailure,
+  renderMetadata,
+  resolveMetadata,
+  type MetadataLevel,
+} from '../metadata.js';
 import { interruptOf, type Interrupt } from '../navigation.js';
 import type * as SsrEntry from './entry.ssr.js';
 import type { OutletPayload, Payload, RouterState, SegmentPayload } from './payload.js';
@@ -130,6 +136,8 @@ type Replacement = { owner: string; outlet: string; element: ReactNode };
 
 type Rendering = {
   searchParams: Promise<Record<string, string>>;
+  /** Document metadata, rendered with the page and hoisted into `<head>`. */
+  head: ReactNode;
   /** The client's segments, for navigations; undefined on a full load. */
   client: RouterState | undefined;
   replacement: Replacement | undefined;
@@ -196,15 +204,19 @@ async function buildSegment(
         // Pages are rendered on every request, so their key never matches
         // and they are never reused.
         key: `${key}|page`,
-        element:
-          Page === undefined
-            ? null
-            : guard(
-                Page,
-                { params: paramsOf(node), searchParams: rendering.searchParams },
-                key,
-                'page',
-              ),
+        element: (
+          <>
+            {rendering.head}
+            {Page === undefined
+              ? null
+              : guard(
+                  Page,
+                  { params: paramsOf(node), searchParams: rendering.searchParams },
+                  key,
+                  'page',
+                )}
+          </>
+        ),
         outlets: {},
       },
     };
@@ -220,7 +232,12 @@ async function buildSegment(
     outlets[replacement.outlet] = {
       kind: 'default',
       key: 'boundary',
-      element: replacement.element,
+      element: (
+        <>
+          {rendering.head}
+          {replacement.element}
+        </>
+      ),
     };
   }
 
@@ -318,6 +335,53 @@ async function replacementFor(root: PlanNode, failure: Failure): Promise<Replace
   const top = candidates[0];
   if (top === undefined) return undefined;
   return { owner: segmentKey(top.node), outlet: top.outlet, element: plainError(status, message) };
+}
+
+/** The layouts and the page along the `children` path, whose metadata merges. */
+async function metadataLevels(
+  root: PlanNode,
+  searchParams: Promise<Record<string, string>>,
+  withPage: boolean,
+): Promise<MetadataLevel[]> {
+  const levels: MetadataLevel[] = [];
+  let node: PlanNode | undefined = root;
+  while (node !== undefined) {
+    const params = paramsOf(node);
+    const layout = await load(node.files.layout);
+    if (layout !== undefined) {
+      levels.push({ key: segmentKey(node), part: 'layout', module: layout, props: { params } });
+    }
+    if (withPage && node.leaf === 'page') {
+      const page = await load(node.files.page);
+      if (page !== undefined) {
+        levels.push({
+          key: segmentKey(node),
+          part: 'page',
+          module: page,
+          props: { params, searchParams },
+        });
+      }
+    }
+    node = node.children?.kind === 'matched' ? node.children.node : undefined;
+  }
+  return levels;
+}
+
+async function resolveHead(levels: MetadataLevel[]): Promise<ReactNode> {
+  const { metadata, viewport } = await resolveMetadata(levels);
+  return renderMetadata(metadata, viewport);
+}
+
+/** The metadata of the root layout alone, for pages that replace the plan. */
+async function rootHead(root: PlanNode): Promise<ReactNode> {
+  try {
+    return await resolveHead(
+      await metadataLevels({ ...root, children: null }, Promise.resolve({}), false),
+    );
+  } catch (error) {
+    console.error('the root metadata failed while rendering an error page:', error);
+    return null;
+  }
 }
 
 async function callRouteHandler(file: string, request: Request, params: Params): Promise<Response> {
@@ -428,8 +492,9 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
   }
 
   const replacement = await replacementFor(root, failure);
+  const head = await rootHead(root);
   const payload: Payload = {
-    root: await buildSegment(root, { ...rendering, replacement }, undefined),
+    root: await buildSegment(root, { ...rendering, head, replacement }, undefined),
   };
   try {
     return htmlResponse(await renderHtml(payload), status);
@@ -459,11 +524,42 @@ async function respond(request: Request, context: ServerContext): Promise<Respon
 
   const rendering: Rendering = {
     searchParams: Promise.resolve(Object.fromEntries(url.searchParams)),
+    head: null,
     client: wantsComponents ? readRouterState(request) : undefined,
     replacement: undefined,
   };
   const root = plan?.root ?? rootOnly();
   const found = plan !== null && (wantsComponents || rendersOnFullLoad(plan.root));
+  if (found) {
+    try {
+      rendering.head = await resolveHead(
+        await metadataLevels(plan.root, rendering.searchParams, true),
+      );
+    } catch (error) {
+      if (!(error instanceof MetadataFailure)) throw error;
+      // A `generateMetadata` that throws fails its segment like a page would.
+      const failure: Failure = {
+        key: error.level.key,
+        part: error.level.part,
+        interrupt: interruptOf(error.reason),
+        error: error.reason,
+      };
+      if (!wantsComponents) return recover(failure, plan.root, rendering);
+      if (failure.interrupt?.kind === 'redirect') return redirectResponse(failure.interrupt);
+      const replacement = await replacementFor(plan.root, failure);
+      const head = await rootHead(plan.root);
+      const payload: Payload = {
+        root: await buildSegment(plan.root, { ...rendering, head, replacement }, undefined),
+      };
+      return new Response(renderPayload(payload), {
+        status: statusOf(failure),
+        headers: {
+          'content-type': `${COMPONENT_TYPE};charset=utf-8`,
+          vary: `accept, ${ROUTER_STATE_HEADER}`,
+        },
+      });
+    }
+  }
   const notFound: Failure = {
     key: segmentKey(root),
     part: 'page',
@@ -479,7 +575,11 @@ async function respond(request: Request, context: ServerContext): Promise<Respon
       : {
           root: await buildSegment(
             root,
-            { ...rendering, replacement: await replacementFor(root, notFound) },
+            {
+              ...rendering,
+              head: await rootHead(root),
+              replacement: await replacementFor(root, notFound),
+            },
             undefined,
           ),
         };
