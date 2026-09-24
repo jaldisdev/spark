@@ -19,7 +19,14 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { renderToReadableStream } from '@vitejs/plugin-rsc/rsc';
+import {
+  createTemporaryReferenceSet,
+  decodeAction,
+  decodeFormState,
+  decodeReply,
+  loadServerAction,
+  renderToReadableStream,
+} from '@vitejs/plugin-rsc/rsc';
 import { Suspense, type ComponentType, type ReactNode } from 'react';
 import { files, modules } from 'virtual:spark/routes';
 
@@ -31,7 +38,13 @@ import {
 } from '../metadata.js';
 import { interruptOf, type Interrupt } from '../navigation.js';
 import type * as SsrEntry from './entry.ssr.js';
-import type { OutletPayload, Payload, RouterState, SegmentPayload } from './payload.js';
+import type {
+  ActionResult,
+  OutletPayload,
+  Payload,
+  RouterState,
+  SegmentPayload,
+} from './payload.js';
 import {
   leafFile,
   rendersOnFullLoad,
@@ -40,6 +53,7 @@ import {
   type PlanSlot,
   type ServerContext,
 } from './plan.js';
+import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
 
 const COMPONENT_TYPE = 'text/x-component';
@@ -425,8 +439,12 @@ function readRouterState(request: Request): RouterState | undefined {
   }
 }
 
-function renderPayload(payload: Payload): ReadableStream<Uint8Array> {
+function renderPayload(
+  payload: Payload,
+  temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
+): ReadableStream<Uint8Array> {
   return renderToReadableStream(payload, {
+    temporaryReferences,
     onError(error: unknown) {
       if (interruptOf(error) === undefined) console.error(error);
       const digest = (error as { digest?: unknown } | null)?.digest;
@@ -457,7 +475,7 @@ function markLateFailures(
 
 async function renderHtml(payload: Payload): Promise<ReadableStream<Uint8Array>> {
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
-  return ssr.renderHtml(renderPayload(payload));
+  return ssr.renderHtml(renderPayload(payload), { formState: payload.formState });
 }
 
 function htmlResponse(body: ReadableStream<Uint8Array> | string, status: number): Response {
@@ -508,10 +526,110 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
 }
 
 export default function handler(request: Request, context: ServerContext = {}): Promise<Response> {
-  return failures.run([], () => respond(request, context));
+  const store = createRequestStore(request);
+  return requestStorage.run(store, () =>
+    failures.run([], async () => withCookies(await respond(request, context, store), store)),
+  );
 }
 
-async function respond(request: Request, context: ServerContext): Promise<Response> {
+/**
+ * Whether a state-changing request comes from a page of this site. Browsers
+ * send `Origin` with every POST; without one, `Sec-Fetch-Site` decides.
+ */
+function sameOrigin(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  if (origin === null) return request.headers.get('sec-fetch-site') !== 'cross-site';
+  try {
+    return new URL(origin).host === new URL(request.url).host;
+  } catch {
+    return false;
+  }
+}
+
+type ActionOutcome = {
+  /** For actions called from the browser: what to report back. */
+  result?: ActionResult;
+  /** For form actions that ran without JavaScript. */
+  formState?: unknown;
+  /** A response that replaces rendering the page. */
+  response?: Response;
+};
+
+const ACTION_HEADER = 'spark-action';
+
+/** Run the server action a POST carries, before the page renders again. */
+async function runAction(
+  request: Request,
+  store: RequestStore,
+): Promise<ActionOutcome & { references?: ReturnType<typeof createTemporaryReferenceSet> }> {
+  if (!sameOrigin(request)) {
+    return { response: new Response('Cross-origin server actions are refused\n', { status: 403 }) };
+  }
+  const actionId = request.headers.get(ACTION_HEADER);
+  store.phase = 'action';
+  try {
+    if (actionId !== null) {
+      const references = createTemporaryReferenceSet();
+      const type = request.headers.get('content-type') ?? '';
+      const body = type.startsWith('multipart/form-data')
+        ? await request.formData()
+        : await request.text();
+      const args = await decodeReply(body, { temporaryReferences: references });
+      const action = (await loadServerAction(actionId)) as (...args: unknown[]) => unknown;
+      try {
+        return { result: { ok: true, value: await action(...args) }, references };
+      } catch (error) {
+        const interrupt = interruptOf(error);
+        if (interrupt?.kind === 'redirect')
+          return { result: { redirect: interrupt.location }, references };
+        if (interrupt === undefined) console.error(error);
+        const digest = (error as { digest?: unknown } | null)?.digest;
+        const message =
+          interrupt?.kind === 'http'
+            ? (interrupt.message ??
+              `The server action failed with status ${String(interrupt.status)}`)
+            : 'The server action failed';
+        return {
+          result: { ok: false, message, digest: typeof digest === 'string' ? digest : undefined },
+          references,
+        };
+      }
+    }
+
+    const formData = await request.formData();
+    // A form action's result is the next state of `useActionState`, not nothing.
+    const run = (await decodeAction(formData)) as (() => Promise<unknown>) | null;
+    if (run === null) {
+      return {
+        response: new Response('Method Not Allowed\n', {
+          status: 405,
+          headers: { allow: 'GET, HEAD' },
+        }),
+      };
+    }
+    try {
+      const value = await run();
+      return { formState: await decodeFormState(value, formData) };
+    } catch (error) {
+      const interrupt = interruptOf(error);
+      // After a form post the browser should load the target with GET.
+      if (interrupt?.kind === 'redirect') {
+        return {
+          response: new Response(null, { status: 303, headers: { location: interrupt.location } }),
+        };
+      }
+      throw error;
+    }
+  } finally {
+    store.phase = 'render';
+  }
+}
+
+async function respond(
+  request: Request,
+  context: ServerContext,
+  store: RequestStore,
+): Promise<Response> {
   const plan = context.route ?? null;
   const url = new URL(request.url);
   const wantsComponents = request.headers.get('accept')?.includes(COMPONENT_TYPE) === true;
@@ -519,7 +637,26 @@ async function respond(request: Request, context: ServerContext): Promise<Respon
   if (plan?.leaf === 'route') {
     const file = leafFile(plan.root);
     if (file === undefined) throw new Error('the resolved route handler has no file');
+    store.phase = 'handler';
     return callRouteHandler(file, request, Object.fromEntries(plan.params));
+  }
+
+  let outcome: Awaited<ReturnType<typeof runAction>> = {};
+  if (request.method === 'POST') {
+    outcome = await runAction(request, store);
+    if (outcome.response !== undefined) return outcome.response;
+    if (outcome.result !== undefined && 'redirect' in outcome.result) {
+      // The browser follows the redirect itself; there is nothing to render here.
+      return new Response(
+        renderPayload(
+          { root: { key: ':', outlets: {} }, action: outcome.result },
+          outcome.references,
+        ),
+        {
+          headers: { 'content-type': `${COMPONENT_TYPE};charset=utf-8` },
+        },
+      );
+    }
   }
 
   const rendering: Rendering = {
@@ -571,7 +708,7 @@ async function respond(request: Request, context: ServerContext): Promise<Respon
     // Navigations stream right away; boundaries in the browser handle what
     // fails, and the client router follows redirects.
     const payload: Payload = found
-      ? { root: await buildSegment(plan.root, rendering, rendering.client) }
+      ? { root: await buildSegment(plan.root, rendering, rendering.client), action: outcome.result }
       : {
           root: await buildSegment(
             root,
@@ -583,7 +720,7 @@ async function respond(request: Request, context: ServerContext): Promise<Respon
             undefined,
           ),
         };
-    return new Response(renderPayload(payload), {
+    return new Response(renderPayload(payload, outcome.references), {
       status: found ? 200 : 404,
       headers: {
         'content-type': `${COMPONENT_TYPE};charset=utf-8`,
@@ -595,7 +732,10 @@ async function respond(request: Request, context: ServerContext): Promise<Respon
   if (!found) return recover(notFound, root, rendering);
 
   const recorded = failures.getStore() ?? [];
-  const payload: Payload = { root: await buildSegment(plan.root, rendering, undefined) };
+  const payload: Payload = {
+    root: await buildSegment(plan.root, rendering, undefined),
+    formState: outcome.formState,
+  };
   let html: ReadableStream<Uint8Array> | undefined;
   let shellError: unknown;
   try {

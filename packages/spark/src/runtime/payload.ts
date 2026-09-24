@@ -40,7 +40,19 @@ export type OutletPayload =
   | { kind: 'keep' }
   | { kind: 'empty' };
 
-export type Payload = { root: SegmentPayload };
+/** What a server action returned, or why it did not. */
+export type ActionResult =
+  | { ok: true; value: unknown }
+  | { ok: false; message: string; digest: string | undefined }
+  | { redirect: string };
+
+export type Payload = {
+  root: SegmentPayload;
+  /** Present when the request ran a server action called from the browser. */
+  action?: ActionResult | undefined;
+  /** The state of a form action that ran without JavaScript, for `useActionState`. */
+  formState?: unknown;
+};
 
 /** The segment keys the client shows, sent with navigations. */
 export type RouterState = { key: string; outlets: Record<string, RouterState> };

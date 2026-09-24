@@ -17,12 +17,51 @@
 // limitations under the License.
 //
 
-import { createFromReadableStream } from '@vitejs/plugin-rsc/browser';
+import {
+  createFromFetch,
+  createFromReadableStream,
+  createTemporaryReferenceSet,
+  encodeReply,
+  setServerCallback,
+} from '@vitejs/plugin-rsc/browser';
+import type { ReactFormState } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 
 import type { Payload } from './payload.js';
+import { App, applyPayload, currentRouterState, initialize } from './router.js';
 import { readRscPayload } from './rsc-payload.js';
-import { SegmentRoot } from './segments.js';
+
+const COMPONENT_TYPE = 'text/x-component';
+
+// Server actions called from the browser: the arguments go up, and the page
+// re-rendered after the action comes back with the action's result.
+setServerCallback(async (id, args) => {
+  const temporaryReferences = createTemporaryReferenceSet();
+  const headers: Record<string, string> = { accept: COMPONENT_TYPE, 'spark-action': id };
+  const state = currentRouterState();
+  if (state !== undefined)
+    headers['spark-router-state'] = encodeURIComponent(JSON.stringify(state));
+  const response = fetch(window.location.href, {
+    method: 'POST',
+    headers,
+    body: await encodeReply(args, { temporaryReferences }),
+  });
+  const payload = await createFromFetch<Payload>(response, { temporaryReferences });
+  const result = payload.action;
+  if (result !== undefined && 'redirect' in result) {
+    window.location.assign(result.redirect);
+    return undefined;
+  }
+  applyPayload(payload.root);
+  if (result === undefined) return undefined;
+  if (!result.ok) {
+    throw Object.assign(new Error(result.message), { digest: result.digest });
+  }
+  return result.value;
+});
 
 const payload = await createFromReadableStream<Payload>(readRscPayload());
-hydrateRoot(document, <SegmentRoot root={payload.root} />);
+initialize(payload.root);
+hydrateRoot(document, <App initial={payload.root} />, {
+  formState: (payload.formState ?? null) as ReactFormState | null,
+});

@@ -19,23 +19,26 @@
 
 import { createFromReadableStream, getClientEntryUrl } from '@vitejs/plugin-rsc/ssr';
 import { use, type ReactNode } from 'react';
+import type { ReactFormState } from 'react-dom/client';
 import { renderToReadableStream } from 'react-dom/server.edge';
 
 import type { Payload } from './payload.js';
 import { injectRscPayload } from './rsc-payload.js';
-import { SegmentRoot } from './segments.js';
+import { App } from './router.js';
 
 export async function renderHtml(
   payload: ReadableStream<Uint8Array>,
+  options: { formState?: unknown } = {},
 ): Promise<ReadableStream<Uint8Array>> {
   const [forHtml, forBrowser] = payload.tee();
   let decoded: Promise<Payload> | undefined;
   function Root(): ReactNode {
     decoded ??= createFromReadableStream<Payload>(forHtml);
-    return <SegmentRoot root={use(decoded).root} />;
+    return <App initial={use(decoded).root} />;
   }
   const html = await renderToReadableStream(<Root />, {
     bootstrapModules: [getClientEntryUrl()],
+    formState: (options.formState ?? null) as ReactFormState | null,
   });
   return html.pipeThrough(injectRscPayload(forBrowser));
 }
