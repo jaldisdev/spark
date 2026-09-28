@@ -24,7 +24,7 @@
 import { core, internals } from 'ext:core/mod.js';
 import { op_spark_environment, op_spark_invoke, op_spark_invoke_sync } from 'ext:core/ops';
 import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
-import { currentRequestId, serve } from 'ext:spark_bootstrap/serve.js';
+import { currentFetchMemo, currentRequestId, serve } from 'ext:spark_bootstrap/serve.js';
 
 // Deno's fetch reports OpenTelemetry spans through these slots and loads the
 // full telemetry implementation when they are empty. Spark traces requests in
@@ -81,6 +81,35 @@ function getter(get) {
   return { get, enumerable: true, configurable: true };
 }
 
+// Identical GET and HEAD requests made while handling one request share one
+// upstream call, so layouts and pages can each fetch what they need without
+// coordinating. Each caller gets its own copy of the response. Requests
+// that opt out, or that carry an abort signal one caller could fire for
+// everyone, go straight through.
+function memoizedFetch(input, init) {
+  const memo = currentFetchMemo();
+  const signal = init?.signal;
+  if (
+    memo === undefined ||
+    (signal !== undefined && signal !== null) ||
+    init?.cache === 'no-store'
+  ) {
+    return fetch.fetch(input, init);
+  }
+  const outgoing = new request.Request(input, init);
+  if ((outgoing.method !== 'GET' && outgoing.method !== 'HEAD') || outgoing.cache === 'no-store') {
+    return fetch.fetch(outgoing);
+  }
+  const headers = [...outgoing.headers].map(([name, value]) => `${name}:${value}`).join('\n');
+  const key = `${outgoing.method} ${outgoing.url}\n${headers}`;
+  let shared = memo.get(key);
+  if (shared === undefined) {
+    shared = fetch.fetch(outgoing);
+    memo.set(key, shared);
+  }
+  return shared.then((response) => response.clone());
+}
+
 const printer = new console.Console((message, level) => core.print(message, level > 1));
 
 Object.defineProperties(globalThis, {
@@ -134,7 +163,7 @@ Object.defineProperties(globalThis, {
   clearTimeout: nonEnumerable(timers.clearTimeout),
   console: nonEnumerable(printer),
   crypto: readOnly(crypto.crypto),
-  fetch: nonEnumerable(fetch.fetch),
+  fetch: nonEnumerable(memoizedFetch),
   performance: getter(() => performance.performance),
   reportError: nonEnumerable(event.reportError),
   self: getter(() => globalThis),

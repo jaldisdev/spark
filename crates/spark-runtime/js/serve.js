@@ -44,11 +44,16 @@ import { AsyncLocalStorage } from 'ext:spark_bootstrap/async_local_storage.js';
 const requestStorage = new AsyncLocalStorage();
 
 export function currentRequestId() {
-  return requestStorage.getStore() ?? -1;
+  return requestStorage.getStore()?.id ?? -1;
+}
+
+/** Fetches made while handling the current request, by what they asked for. */
+export function currentFetchMemo() {
+  return requestStorage.getStore()?.fetches;
 }
 
 export function serve(handler, id) {
-  return requestStorage.run(id, () => respond(handler, id));
+  return requestStorage.run({ id, fetches: new Map() }, () => respond(handler, id));
 }
 
 async function respond(handler, id) {

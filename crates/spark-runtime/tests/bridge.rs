@@ -221,3 +221,88 @@ async fn a_request_body_is_streamed_into_the_handler() {
         .collect();
     assert_eq!(body, "POST ONE TWO THREE");
 }
+
+/// Answers every request with the number of requests it has seen so far.
+async fn counting_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let address = listener.local_addr().expect("an address");
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&count);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let seen = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 4096];
+                let read = stream
+                    .read(&mut buffer)
+                    .await
+                    .expect("the request can be read");
+                assert!(read > 0, "the client sent a request");
+                let body = seen.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("the response can be written");
+            });
+        }
+    });
+    (format!("http://{address}/data"), count)
+}
+
+#[tokio::test]
+async fn identical_fetches_during_one_request_share_one_call() {
+    let (upstream, count) = counting_server().await;
+    let mut runtime = runtime_for("memo").await;
+    let request = BridgeRequest {
+        url: format!("http://localhost/?upstream={upstream}"),
+        ..get("/")
+    };
+    let pending = runtime.dispatch(request, None).expect("dispatch must work");
+    let (head, chunks) = collect(&mut runtime, pending).await;
+    assert_eq!(head.expect("the handler must succeed").status, 200);
+    let body: String = chunks
+        .into_iter()
+        .map(|chunk| chunk.expect("no body error"))
+        .collect();
+    let answer: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+
+    assert_eq!(answer["first"], "1");
+    assert_eq!(
+        answer["second"], "1",
+        "a concurrent identical fetch shares the call"
+    );
+    assert_eq!(
+        answer["third"], "1",
+        "a later identical fetch reuses it too"
+    );
+    assert_eq!(answer["fresh"], "2", "no-store goes upstream");
+    assert_eq!(
+        answer["otherHeaders"], "3",
+        "different headers are a different request"
+    );
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    // The next request starts without memory of the previous one.
+    let request = BridgeRequest {
+        url: format!("http://localhost/?upstream={upstream}"),
+        ..get("/")
+    };
+    let pending = runtime.dispatch(request, None).expect("dispatch must work");
+    let (_, chunks) = collect(&mut runtime, pending).await;
+    let body: String = chunks
+        .into_iter()
+        .map(|chunk| chunk.expect("no body error"))
+        .collect();
+    let answer: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(answer["first"], "4");
+}

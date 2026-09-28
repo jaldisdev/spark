@@ -70,6 +70,7 @@ export default defineConfig(
         Response: 'readonly',
         TextEncoder: 'readonly',
         URL: 'readonly',
+        fetch: 'readonly',
         globalThis: 'readonly',
         process: 'readonly',
         setTimeout: 'readonly',

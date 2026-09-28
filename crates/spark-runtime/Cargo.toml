@@ -32,3 +32,6 @@ futures-util.workspace = true
 deno_error = "0.7.1"
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
