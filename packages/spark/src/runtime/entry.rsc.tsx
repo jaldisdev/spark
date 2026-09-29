@@ -65,6 +65,18 @@ const CLIENT_REFERENCE = Symbol.for('react.client.reference');
 export const routeFiles = files;
 
 type Params = Record<string, unknown>;
+
+/** Query parameters: a name given more than once maps to all its values. */
+type SearchParams = Record<string, string | string[]>;
+
+function searchParamsOf(url: URL): SearchParams {
+  const values: SearchParams = {};
+  for (const name of new Set(url.searchParams.keys())) {
+    const all = url.searchParams.getAll(name);
+    values[name] = all.length === 1 ? (all[0] ?? '') : all;
+  }
+  return values;
+}
 type RouteHandler = (
   request: Request,
   context: { params: Promise<Params> },
@@ -149,7 +161,7 @@ function segmentKey(node: PlanNode): string {
 type Replacement = { owner: string; outlet: string; element: ReactNode };
 
 type Rendering = {
-  searchParams: Promise<Record<string, string>>;
+  searchParams: Promise<SearchParams>;
   /** Document metadata, rendered with the page and hoisted into `<head>`. */
   head: ReactNode;
   /** The client's segments, for navigations; undefined on a full load. */
@@ -235,10 +247,15 @@ async function buildSegment(
       },
     };
   } else if (node.children !== null) {
-    outlets['children'] = await buildOutlet(node.children, rendering, client?.outlets['children']);
+    outlets['children'] = await buildOutlet(
+      node,
+      node.children,
+      rendering,
+      client?.outlets['children'],
+    );
   }
   for (const [name, slot] of Object.entries(node.slots)) {
-    outlets[name] = await buildOutlet(slot, rendering, client?.outlets[name]);
+    outlets[name] = await buildOutlet(node, slot, rendering, client?.outlets[name]);
   }
 
   const replacement = rendering.replacement;
@@ -261,6 +278,7 @@ async function buildSegment(
 }
 
 async function buildOutlet(
+  owner: PlanNode,
   slot: PlanSlot,
   rendering: Rendering,
   client: RouterState | undefined,
@@ -273,7 +291,12 @@ async function buildOutlet(
   if (rendering.client !== undefined) return { kind: 'keep' };
   const Default = await component(slot.default ?? undefined);
   if (Default === undefined) return { kind: 'empty' };
-  return { kind: 'default', key: `default:${String(slot.default)}`, element: <Default /> };
+  // A default stands in at its owner's level, so it sees the owner's parameters.
+  return {
+    kind: 'default',
+    key: `default:${String(slot.default)}`,
+    element: <Default params={paramsOf(owner)} />,
+  };
 }
 
 /** The path from the root to the segment with `key`: each level and the outlet taken. */
@@ -354,7 +377,7 @@ async function replacementFor(root: PlanNode, failure: Failure): Promise<Replace
 /** The layouts and the page along the `children` path, whose metadata merges. */
 async function metadataLevels(
   root: PlanNode,
-  searchParams: Promise<Record<string, string>>,
+  searchParams: Promise<SearchParams>,
   withPage: boolean,
 ): Promise<MetadataLevel[]> {
   const levels: MetadataLevel[] = [];
@@ -660,7 +683,7 @@ async function respond(
   }
 
   const rendering: Rendering = {
-    searchParams: Promise.resolve(Object.fromEntries(url.searchParams)),
+    searchParams: Promise.resolve(searchParamsOf(url)),
     head: null,
     client: wantsComponents ? readRouterState(request) : undefined,
     replacement: undefined,

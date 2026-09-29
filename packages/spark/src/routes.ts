@@ -136,7 +136,8 @@ export type RouteParams<Pattern extends string> = Pattern extends keyof RouteReg
 /** Props of a page component at `Pattern`. */
 export type PageProps<Pattern extends RoutePattern> = {
   params: Promise<RouteParams<Pattern>>;
-  searchParams: Promise<Record<string, string>>;
+  /** A name given more than once in the query maps to all its values. */
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
 /** Props of a layout component at `Pattern`, with its parallel routes. */
