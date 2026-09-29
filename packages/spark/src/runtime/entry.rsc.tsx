@@ -166,6 +166,8 @@ type Rendering = {
   head: ReactNode;
   /** The client's segments, for navigations; undefined on a full load. */
   client: RouterState | undefined;
+  /** Render every layout again, as `router.refresh()` asks. */
+  refresh: boolean;
   replacement: Replacement | undefined;
 };
 
@@ -273,7 +275,7 @@ async function buildSegment(
   }
 
   // A layout the client shows for the same segment is not rendered again.
-  if (client !== undefined && client.key === key) return { key, outlets };
+  if (client !== undefined && client.key === key && !rendering.refresh) return { key, outlets };
   return { key, element: await levelElement(node), outlets };
 }
 
@@ -686,6 +688,7 @@ async function respond(
     searchParams: Promise.resolve(searchParamsOf(url)),
     head: null,
     client: wantsComponents ? readRouterState(request) : undefined,
+    refresh: wantsComponents && request.headers.get('spark-refresh') === '1',
     replacement: undefined,
   };
   const root = plan?.root ?? rootOnly();
@@ -715,7 +718,7 @@ async function respond(
         status: statusOf(failure),
         headers: {
           'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-          vary: `accept, ${ROUTER_STATE_HEADER}`,
+          vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh`,
         },
       });
     }
@@ -747,7 +750,7 @@ async function respond(
       status: found ? 200 : 404,
       headers: {
         'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-        vary: `accept, ${ROUTER_STATE_HEADER}`,
+        vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh`,
       },
     });
   }

@@ -34,6 +34,16 @@ import type { SegmentPayload } from './payload.js';
 
 const SegmentContext = createContext<SegmentPayload | null>(null);
 
+// How a redirect caught while rendering is followed: the router replaces this
+// with a client navigation once it runs.
+let followRedirect = (location: string): void => {
+  window.location.assign(location);
+};
+
+export function handleRedirectsWith(handler: (location: string) => void): void {
+  followRedirect = handler;
+}
+
 function Segment({ segment }: { segment: SegmentPayload }): ReactNode {
   return <SegmentContext.Provider value={segment}>{segment.element}</SegmentContext.Provider>;
 }
@@ -130,7 +140,7 @@ export class Boundary extends Component<
     if (error === undefined) return this.props.children;
     const interrupt = interruptOf(error);
     if (interrupt?.kind === 'redirect') {
-      if (typeof window !== 'undefined') window.location.assign(interrupt.location);
+      if (typeof window !== 'undefined') followRedirect(interrupt.location);
       return null;
     }
     if (interrupt?.kind === 'http') {

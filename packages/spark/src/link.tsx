@@ -1,0 +1,116 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+'use client';
+
+// Links that navigate inside the application without reloading the page.
+// A plain `<a>` keeps the browser's own behaviour, which suits links the
+// router should not handle.
+
+import {
+  useEffect,
+  useRef,
+  type AnchorHTMLAttributes,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
+
+import { navigate, prefetch as prefetchPayload } from './runtime/router.js';
+
+export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & {
+  href: string;
+  /** Replace the current history entry instead of adding one. */
+  replace?: boolean;
+  /** Scroll to the top (or the fragment) after navigating. Default true. */
+  scroll?: boolean;
+  /**
+   * Load the target ahead of time: when the pointer rests on the link, when it
+   * scrolls into view, or not at all (the default).
+   */
+  prefetch?: 'hover' | 'viewport' | false;
+  children?: ReactNode;
+};
+
+/** Whether the browser should handle this click itself (new tab, download, …). */
+function leaveToBrowser(event: MouseEvent<HTMLAnchorElement>): boolean {
+  const anchor = event.currentTarget;
+  return (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey ||
+    (anchor.target !== '' && anchor.target !== '_self') ||
+    anchor.hasAttribute('download') ||
+    new URL(anchor.href).origin !== window.location.origin
+  );
+}
+
+export function Link({
+  href,
+  replace,
+  scroll,
+  prefetch = false,
+  onClick,
+  onMouseEnter,
+  children,
+  ...rest
+}: LinkProps): ReactNode {
+  const anchor = useRef<HTMLAnchorElement>(null);
+
+  useEffect(() => {
+    const element = anchor.current;
+    if (prefetch !== 'viewport' || element === null || typeof IntersectionObserver === 'undefined')
+      return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        prefetchPayload(href);
+        observer.disconnect();
+      }
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, [href, prefetch]);
+
+  return (
+    <a
+      {...rest}
+      ref={anchor}
+      href={href}
+      onMouseEnter={(event) => {
+        onMouseEnter?.(event);
+        if (prefetch === 'hover') prefetchPayload(href);
+      }}
+      onClick={(event) => {
+        onClick?.(event);
+        if (leaveToBrowser(event)) return;
+        event.preventDefault();
+        const options: { replace?: boolean; scroll?: boolean } = {};
+        if (replace !== undefined) options.replace = replace;
+        if (scroll !== undefined) options.scroll = scroll;
+        void navigate(href, options);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
