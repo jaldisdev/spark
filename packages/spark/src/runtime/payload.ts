@@ -28,6 +28,12 @@ import type { ReactNode } from 'react';
 export type SegmentPayload = {
   /** Identifies the segment across navigations: its directory and value. */
   key: string;
+  /**
+   * What the segment contributes to the URL, for
+   * `useSelectedLayoutSegments`: fixed text, a parameter's value, or
+   * `(group)`. Empty for the root, slots and pages.
+   */
+  value?: string;
   /** Left out when the client already shows this segment and may reuse it. */
   element?: ReactNode;
   outlets: Record<string, OutletPayload>;
@@ -46,8 +52,16 @@ export type ActionResult =
   | { ok: false; message: string; digest: string | undefined }
   | { redirect: string };
 
+/** Where the page is, for the navigation hooks. */
+export type PageLocation = {
+  pathname: string;
+  search: string;
+  params: Record<string, string | number | string[]>;
+};
+
 export type Payload = {
   root: SegmentPayload;
+  location?: PageLocation;
   /** Present when the request ran a server action called from the browser. */
   action?: ActionResult | undefined;
   /** The state of a form action that ran without JavaScript, for `useActionState`. */
@@ -87,5 +101,8 @@ export function mergePayload(
       outlets[name] = outlet;
     }
   }
-  return element === undefined ? { key: next.key, outlets } : { key: next.key, element, outlets };
+  const merged: SegmentPayload = { key: next.key, outlets };
+  if (next.value !== undefined) merged.value = next.value;
+  if (element !== undefined) merged.element = element;
+  return merged;
 }

@@ -36,7 +36,7 @@ import {
   resolveMetadata,
   type MetadataLevel,
 } from '../metadata.js';
-import { interruptOf, type Interrupt } from '../navigation.js';
+import { interruptOf, type Interrupt } from '../interrupts.js';
 import type * as SsrEntry from './entry.ssr.js';
 import type {
   ActionResult,
@@ -275,8 +275,10 @@ async function buildSegment(
   }
 
   // A layout the client shows for the same segment is not rendered again.
-  if (client !== undefined && client.key === key && !rendering.refresh) return { key, outlets };
-  return { key, element: await levelElement(node), outlets };
+  const value = node.segment === '' ? {} : { value: node.segment };
+  if (client !== undefined && client.key === key && !rendering.refresh)
+    return { key, ...value, outlets };
+  return { key, ...value, element: await levelElement(node), outlets };
 }
 
 async function buildOutlet(
@@ -468,7 +470,12 @@ function renderPayload(
   payload: Payload,
   temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
 ): ReadableStream<Uint8Array> {
-  return renderToReadableStream(payload, {
+  // Every payload says where it was rendered for, so the navigation hooks
+  // answer the same during server rendering and in the browser.
+  const location = requestStorage.getStore()?.location;
+  const located: Payload =
+    payload.location === undefined && location !== undefined ? { ...payload, location } : payload;
+  return renderToReadableStream(located, {
     temporaryReferences,
     onError(error: unknown) {
       if (interruptOf(error) === undefined) console.error(error);
@@ -657,6 +664,11 @@ async function respond(
 ): Promise<Response> {
   const plan = context.route ?? null;
   const url = new URL(request.url);
+  store.location = {
+    pathname: url.pathname,
+    search: url.search,
+    params: Object.fromEntries(plan?.params ?? []),
+  };
   const wantsComponents = request.headers.get('accept')?.includes(COMPONENT_TYPE) === true;
 
   if (plan?.leaf === 'route') {

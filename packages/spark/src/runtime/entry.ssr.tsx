@@ -34,7 +34,7 @@ export async function renderHtml(
   let decoded: Promise<Payload> | undefined;
   function Root(): ReactNode {
     decoded ??= createFromReadableStream<Payload>(forHtml);
-    return <App initial={use(decoded).root} />;
+    return <App initial={use(decoded)} />;
   }
   const html = await renderToReadableStream(<Root />, {
     bootstrapModules: [getClientEntryUrl()],

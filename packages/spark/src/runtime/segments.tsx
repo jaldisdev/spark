@@ -28,9 +28,9 @@ import {
   type ReactNode,
 } from 'react';
 
-import { interruptOf } from '../navigation.js';
+import { interruptOf } from '../interrupts.js';
 
-import type { SegmentPayload } from './payload.js';
+import type { OutletPayload, SegmentPayload } from './payload.js';
 
 const SegmentContext = createContext<SegmentPayload | null>(null);
 
@@ -46,6 +46,24 @@ export function handleRedirectsWith(handler: (location: string) => void): void {
 
 function Segment({ segment }: { segment: SegmentPayload }): ReactNode {
   return <SegmentContext.Provider value={segment}>{segment.element}</SegmentContext.Provider>;
+}
+
+/**
+ * The values of the segments below the nearest layout along `outlet`, for
+ * `useSelectedLayoutSegments`. The first step follows `outlet`; deeper ones
+ * follow `children`.
+ */
+export function useSegmentsBelow(outlet: string): string[] {
+  const values: string[] = [];
+  let segment = useContext(SegmentContext);
+  let name = outlet;
+  for (;;) {
+    const next: OutletPayload | undefined = segment?.outlets[name];
+    if (next?.kind !== 'segment') return values;
+    segment = next.segment;
+    if (segment.value !== undefined && segment.value !== '') values.push(segment.value);
+    name = 'children';
+  }
 }
 
 /** Renders a whole segment tree, starting at the routes directory. */

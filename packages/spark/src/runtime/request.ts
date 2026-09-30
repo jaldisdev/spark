@@ -22,6 +22,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import type { PageLocation } from './payload.js';
+
 /** What may happen at this point of the request: only actions and route handlers may set cookies. */
 export type RequestPhase = 'render' | 'action' | 'handler';
 
@@ -33,6 +35,8 @@ export type RequestStore = {
   /** Cookie values as the rest of the request should see them. */
   cookieValues: Map<string, string | undefined>;
   locals: Record<string, unknown>;
+  /** Where the request's page is, for the navigation hooks. */
+  location?: PageLocation;
 };
 
 export const requestStorage = new AsyncLocalStorage<RequestStore>();

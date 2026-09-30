@@ -27,7 +27,7 @@ import {
   permanentRedirect,
   redirect,
   unauthorized,
-} from './navigation.js';
+} from './interrupts.js';
 
 function caught(action: () => never): unknown {
   try {

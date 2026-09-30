@@ -1,0 +1,105 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+'use client';
+
+// The navigation hooks. They answer the same during server rendering and in
+// the browser, from the location every payload carries.
+
+import { useContext, useMemo } from 'react';
+
+import type { RouteParams, RoutePattern } from '../routes.js';
+import type { PageLocation } from './payload.js';
+import { LocationContext, navigate, prefetch, refresh, type NavigateOptions } from './router.js';
+import { useSegmentsBelow } from './segments.js';
+
+export type Router = {
+  push(href: string, options?: Pick<NavigateOptions, 'scroll'>): void;
+  replace(href: string, options?: Pick<NavigateOptions, 'scroll'>): void;
+  /** Render the current page's server components again, keeping client state. */
+  refresh(): void;
+  back(): void;
+  forward(): void;
+  prefetch(href: string): void;
+};
+
+const router: Router = {
+  push(href, options = {}) {
+    void navigate(href, options);
+  },
+  replace(href, options = {}) {
+    void navigate(href, { ...options, replace: true });
+  },
+  refresh() {
+    void refresh();
+  },
+  back() {
+    window.history.back();
+  },
+  forward() {
+    window.history.forward();
+  },
+  prefetch(href) {
+    prefetch(href);
+  },
+};
+
+function useLocation(hook: string): PageLocation {
+  const location = useContext(LocationContext);
+  if (location === null) throw new Error(`${hook} can only be used inside a Spark page`);
+  return location;
+}
+
+export function useRouter(): Router {
+  return router;
+}
+
+/** The path of the page on screen, without query or fragment. */
+export function usePathname(): string {
+  return useLocation('usePathname()').pathname;
+}
+
+/** The query of the page on screen. Read-only: navigate to change it. */
+export function useSearchParams(): URLSearchParams {
+  const { search } = useLocation('useSearchParams()');
+  return useMemo(() => new URLSearchParams(search), [search]);
+}
+
+/**
+ * The route parameters of the page on screen. Name the route to type them:
+ * `useParams<'/blog/[id:int]'>()` gives `{ id: number }`.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- the caller names the route; nothing else can infer it
+export function useParams<Pattern extends RoutePattern = RoutePattern>(): RouteParams<Pattern> {
+  return useLocation('useParams()').params as RouteParams<Pattern>;
+}
+
+/**
+ * The segments below the layout this is called in: fixed text, parameter
+ * values and `(group)` names. `parallelRoutesKey` picks a slot instead of
+ * `children`.
+ */
+export function useSelectedLayoutSegments(parallelRoutesKey = 'children'): string[] {
+  return useSegmentsBelow(parallelRoutesKey);
+}
+
+/** The first segment below the layout this is called in, or `null`. */
+export function useSelectedLayoutSegment(parallelRoutesKey = 'children'): string | null {
+  return useSegmentsBelow(parallelRoutesKey)[0] ?? null;
+}

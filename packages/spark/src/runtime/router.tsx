@@ -20,11 +20,12 @@
 'use client';
 
 import { createFromFetch } from '@vitejs/plugin-rsc/browser';
-import { startTransition, useEffect, useState, type ReactNode } from 'react';
+import { createContext, startTransition, useEffect, useState, type ReactNode } from 'react';
 
 import {
   mergePayload,
   routerState,
+  type PageLocation,
   type Payload,
   type RouterState,
   type SegmentPayload,
@@ -41,26 +42,34 @@ export type NavigateOptions = {
   scroll?: boolean;
 };
 
-type Location = { url: string; root: SegmentPayload };
+type Location = { url: string; root: SegmentPayload; location: PageLocation | undefined };
+
+/** Where the page is; provided by `App` for the navigation hooks. */
+export const LocationContext = createContext<PageLocation | null>(null);
+
+type Shown = { root: SegmentPayload; location: PageLocation | undefined };
 
 // What the browser shows, and the trees of history entries already visited.
 // Only ever set in the browser: during server rendering this module is
 // shared by every request.
 let current: SegmentPayload | undefined;
+let currentPage: PageLocation | undefined;
 let currentUrl = '';
 let entryCounter = 0;
 const visited = new Map<number, Location>();
 const prefetched = new Map<string, { state: string; at: number; payload: Promise<Payload> }>();
-let show: ((root: SegmentPayload) => void) | undefined;
+let show: ((shown: Shown) => void) | undefined;
 const listeners = new Set<() => void>();
 
 /** Called once in the browser with the payload the page was rendered from. */
-export function initialize(root: SegmentPayload): void {
+export function initialize(payload: Payload): void {
+  const root = payload.root;
   current = root;
+  currentPage = payload.location;
   currentUrl = window.location.href;
   const entry = (entryCounter += 1);
   window.history.replaceState({ ...(window.history.state as object | null), spark: entry }, '');
-  visited.set(entry, { url: currentUrl, root });
+  visited.set(entry, { url: currentUrl, root, location: currentPage });
   window.addEventListener('popstate', (event) => {
     void restore(event.state);
   });
@@ -87,21 +96,23 @@ export function subscribe(listener: () => void): () => void {
   };
 }
 
-function display(root: SegmentPayload, url: string): void {
+function display(root: SegmentPayload, url: string, location: PageLocation | undefined): void {
   current = root;
+  currentPage = location;
   currentUrl = url;
   startTransition(() => {
-    show?.(root);
+    show?.({ root, location });
   });
   for (const listener of listeners) listener();
 }
 
 /** Show a new payload from the server, reusing what it left out. */
-export function applyPayload(root: SegmentPayload): void {
-  display(mergePayload(current, root), currentUrl);
+export function applyPayload(payload: Payload): void {
+  display(mergePayload(current, payload.root), currentUrl, payload.location ?? currentPage);
   const entry = entryOf(window.history.state);
-  if (entry !== undefined && current !== undefined)
-    visited.set(entry, { url: currentUrl, root: current });
+  if (entry !== undefined && current !== undefined) {
+    visited.set(entry, { url: currentUrl, root: current, location: currentPage });
+  }
 }
 
 function entryOf(state: unknown): number | undefined {
@@ -168,8 +179,10 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
       : (entryCounter += 1);
   if (options.replace === true) window.history.replaceState({ spark: entry }, '', result.url);
   else window.history.pushState({ spark: entry }, '', result.url);
-  display(mergePayload(current, result.payload.root), result.url);
-  if (current !== undefined) visited.set(entry, { url: result.url, root: current });
+  display(mergePayload(current, result.payload.root), result.url, result.payload.location);
+  if (current !== undefined) {
+    visited.set(entry, { url: result.url, root: current, location: currentPage });
+  }
   if (options.scroll !== false) scrollAfter(result.url);
 }
 
@@ -177,14 +190,14 @@ async function restore(state: unknown): Promise<void> {
   const entry = entryOf(state);
   const known = entry === undefined ? undefined : visited.get(entry);
   if (known !== undefined) {
-    display(known.root, known.url);
+    display(known.root, known.url, known.location);
     return;
   }
   // An entry from before this page was loaded: fetch it like a navigation.
   const url = window.location.href;
   try {
     const { payload } = await requestPayload(url, encodedState());
-    display(mergePayload(current, payload.root), url);
+    display(mergePayload(current, payload.root), url, payload.location);
   } catch {
     window.location.reload();
   }
@@ -207,17 +220,21 @@ export function prefetch(href: string): void {
 /** Render every server component of the current page again. */
 export async function refresh(): Promise<void> {
   const { payload } = await requestPayload(currentUrl, encodedState(), true);
-  display(mergePayload(current, payload.root), currentUrl);
+  display(mergePayload(current, payload.root), currentUrl, payload.location ?? currentPage);
 }
 
 /** The application's root: the current segment tree. */
-export function App({ initial }: { initial: SegmentPayload }): ReactNode {
-  const [root, setRoot] = useState(initial);
+export function App({ initial }: { initial: Payload }): ReactNode {
+  const [shown, setShown] = useState<Shown>({ root: initial.root, location: initial.location });
   useEffect(() => {
-    show = setRoot;
+    show = setShown;
     return () => {
       show = undefined;
     };
   }, []);
-  return <SegmentRoot root={root} />;
+  return (
+    <LocationContext.Provider value={shown.location ?? null}>
+      <SegmentRoot root={shown.root} />
+    </LocationContext.Provider>
+  );
 }

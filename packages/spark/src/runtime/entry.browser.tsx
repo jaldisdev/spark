@@ -52,7 +52,7 @@ setServerCallback(async (id, args) => {
     window.location.assign(result.redirect);
     return undefined;
   }
-  applyPayload(payload.root);
+  applyPayload(payload);
   if (result === undefined) return undefined;
   if (!result.ok) {
     throw Object.assign(new Error(result.message), { digest: result.digest });
@@ -61,7 +61,7 @@ setServerCallback(async (id, args) => {
 });
 
 const payload = await createFromReadableStream<Payload>(readRscPayload());
-initialize(payload.root);
-hydrateRoot(document, <App initial={payload.root} />, {
+initialize(payload);
+hydrateRoot(document, <App initial={payload} />, {
   formState: (payload.formState ?? null) as ReactFormState | null,
 });
