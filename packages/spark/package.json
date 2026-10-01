@@ -41,6 +41,18 @@
     "./link": {
       "types": "./dist/link.d.ts",
       "default": "./dist/link.js"
+    },
+    "./dynamic": {
+      "types": "./dist/dynamic.d.ts",
+      "default": "./dist/dynamic.js"
+    },
+    "./script": {
+      "types": "./dist/script.d.ts",
+      "default": "./dist/script.js"
+    },
+    "./font": {
+      "types": "./dist/font.d.ts",
+      "default": "./dist/font.js"
     }
   },
   "scripts": {

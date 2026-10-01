@@ -85,7 +85,6 @@ export function useSearchParams(): URLSearchParams {
  * The route parameters of the page on screen. Name the route to type them:
  * `useParams<'/blog/[id:int]'>()` gives `{ id: number }`.
  */
-// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- the caller names the route; nothing else can infer it
 export function useParams<Pattern extends RoutePattern = RoutePattern>(): RouteParams<Pattern> {
   return useLocation('useParams()').params as RouteParams<Pattern>;
 }

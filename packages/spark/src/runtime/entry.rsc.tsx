@@ -37,6 +37,7 @@ import {
   type MetadataLevel,
 } from '../metadata.js';
 import { interruptOf, type Interrupt } from '../interrupts.js';
+import { registeredFonts } from '../font.js';
 import type * as SsrEntry from './entry.ssr.js';
 import type {
   ActionResult,
@@ -410,7 +411,12 @@ async function metadataLevels(
 
 async function resolveHead(levels: MetadataLevel[]): Promise<ReactNode> {
   const { metadata, viewport } = await resolveMetadata(levels);
-  return renderMetadata(metadata, viewport);
+  return (
+    <>
+      {renderMetadata(metadata, viewport)}
+      {registeredFonts().map((font) => font.styles)}
+    </>
+  );
 }
 
 /** The metadata of the root layout alone, for pages that replace the plan. */
