@@ -51,11 +51,14 @@ function script(entry: string | null): string {
 /** Interleave the payload's chunks with the HTML stream as inline scripts. */
 export function injectRscPayload(
   payload: ReadableStream<Uint8Array>,
+  /** HTML that client components asked to insert, called at every flush. */
+  inserted: () => string = () => '',
 ): TransformStream<Uint8Array, Uint8Array> {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const scripts: string[] = [];
   let closing = '';
+  let headPassed = false;
 
   const collected = (async () => {
     const reader = payload.getReader();
@@ -74,11 +77,19 @@ export function injectRscPayload(
         text = text.slice(0, -CLOSING.length);
         closing = CLOSING;
       }
+      const extra = inserted();
+      if (extra !== '') {
+        // Until the head has gone out, inserted HTML belongs in it.
+        const headEnd = headPassed ? -1 : text.indexOf('</head>');
+        if (headEnd >= 0) text = text.slice(0, headEnd) + extra + text.slice(headEnd);
+        else text = extra + text;
+      }
+      if (text.includes('</head>')) headPassed = true;
       controller.enqueue(encoder.encode(text + scripts.splice(0).join('')));
     },
     async flush(controller) {
       await collected;
-      const rest = decoder.decode() + scripts.splice(0).join('') + closing;
+      const rest = decoder.decode() + inserted() + scripts.splice(0).join('') + closing;
       controller.enqueue(encoder.encode(rest));
     },
   });

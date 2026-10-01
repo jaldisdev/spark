@@ -39,3 +39,4 @@ export {
   useSelectedLayoutSegments,
   type Router,
 } from './runtime/hooks.js';
+export { useServerInsertedHTML, type InsertedHTML } from './runtime/inserted-html.js';

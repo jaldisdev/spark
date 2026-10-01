@@ -20,8 +20,9 @@
 import { createFromReadableStream, getClientEntryUrl } from '@vitejs/plugin-rsc/ssr';
 import { use, type ReactNode } from 'react';
 import type { ReactFormState } from 'react-dom/client';
-import { renderToReadableStream } from 'react-dom/server.edge';
+import { renderToReadableStream, renderToString } from 'react-dom/server.edge';
 
+import { InsertedHTMLProvider, type InsertedHTML } from './inserted-html.js';
 import type { Payload } from './payload.js';
 import { injectRscPayload } from './rsc-payload.js';
 import { App } from './router.js';
@@ -32,13 +33,25 @@ export async function renderHtml(
 ): Promise<ReadableStream<Uint8Array>> {
   const [forHtml, forBrowser] = payload.tee();
   let decoded: Promise<Payload> | undefined;
+  const callbacks = new Set<InsertedHTML>();
+  const register = (callback: InsertedHTML): void => {
+    callbacks.add(callback);
+  };
   function Root(): ReactNode {
     decoded ??= createFromReadableStream<Payload>(forHtml);
-    return <App initial={use(decoded)} />;
+    return (
+      <InsertedHTMLProvider register={register}>
+        <App initial={use(decoded)} />
+      </InsertedHTMLProvider>
+    );
   }
+  const inserted = (): string => {
+    if (callbacks.size === 0) return '';
+    return renderToString(<>{[...callbacks].map((callback) => callback())}</>);
+  };
   const html = await renderToReadableStream(<Root />, {
     bootstrapModules: [getClientEntryUrl()],
     formState: (options.formState ?? null) as ReactFormState | null,
   });
-  return html.pipeThrough(injectRscPayload(forBrowser));
+  return html.pipeThrough(injectRscPayload(forBrowser, inserted));
 }
