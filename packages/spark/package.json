@@ -21,6 +21,10 @@
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
     },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    },
     "./routes": {
       "types": "./dist/routes.d.ts",
       "default": "./dist/routes.js"

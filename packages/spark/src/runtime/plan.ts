@@ -57,6 +57,11 @@ export type Plan = {
 
 export type ServerContext = {
   route?: Plan | null;
+  /**
+   * The path and query a configured rewrite led to. The request keeps the URL
+   * the browser shows; the route and its search parameters come from here.
+   */
+  rewrite?: string;
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

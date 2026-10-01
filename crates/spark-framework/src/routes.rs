@@ -105,6 +105,8 @@ pub(crate) struct RegisteredRoute {
 pub(crate) struct NativeRoutes {
     table: RouteTable,
     handlers: Vec<Arc<dyn RouteHandler>>,
+    /// Per route, whether its pattern is only fixed text.
+    fixed: Vec<bool>,
 }
 
 pub(crate) enum Routed {
@@ -159,12 +161,31 @@ impl NativeRoutes {
                 table.insert(RouteDefinition::new(id, shorter, methods.clone()))?;
             }
         }
+        let fixed = parsed
+            .iter()
+            .map(|pattern| pattern.parameters.is_empty())
+            .collect();
         let handlers = routes.into_iter().map(|route| route.handler).collect();
-        Ok(Self { table, handlers })
+        Ok(Self {
+            table,
+            handlers,
+            fixed,
+        })
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.handlers.is_empty()
+    }
+
+    /// Whether a route made only of fixed text answers `path`.
+    pub(crate) fn answers_exactly(&self, method: &str, path: &str) -> bool {
+        match self.table.find(method, path) {
+            RouteMatch::Found { route_id, .. } => usize::try_from(route_id)
+                .ok()
+                .and_then(|index| self.fixed.get(index))
+                .is_some_and(|fixed| *fixed),
+            RouteMatch::MethodNotAllowed { .. } | RouteMatch::NotFound => false,
+        }
     }
 
     pub(crate) async fn route(&self, mut request: Request) -> Routed {

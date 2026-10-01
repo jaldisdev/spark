@@ -36,6 +36,7 @@ use crate::config::{AppConfig, AppConfigError};
 use crate::dispatch::{ErrorPages, Pipeline};
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
+use crate::rules::{RuleError, Rules};
 use http::Method;
 use spark_router::manifest::{ManifestError, discover};
 use spark_router::resolve::{Resolver, ResolverError};
@@ -55,6 +56,8 @@ pub enum ServeError {
     Config(#[from] ConfigError),
     #[error("spark.config: {0}")]
     AppConfig(#[from] AppConfigError),
+    #[error(transparent)]
+    Rules(#[from] RuleError),
     #[error("the converter {0:?} is registered in Rust and configured in spark.config")]
     ConverterTwice(String),
     #[error(transparent)]
@@ -233,6 +236,7 @@ impl SparkBuilder {
             converters.insert(name, converter);
         }
         let routes = NativeRoutes::new(self.routes, &converters)?;
+        let rules = Rules::new(&self.config, &converters)?;
         let plugins = Plugins::new(self.plugins)?;
         if let Some(path) = &self.declarations {
             write_declarations(path, &plugins).await?;
@@ -267,6 +271,7 @@ impl SparkBuilder {
             assets,
             routes,
             resolver,
+            rules,
             errors,
             Arc::new(pool),
         );

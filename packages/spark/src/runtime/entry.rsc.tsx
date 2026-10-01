@@ -670,6 +670,7 @@ async function respond(
 ): Promise<Response> {
   const plan = context.route ?? null;
   const url = new URL(request.url);
+  const target = context.rewrite === undefined ? url : new URL(context.rewrite, url);
   store.location = {
     pathname: url.pathname,
     search: url.search,
@@ -681,7 +682,9 @@ async function respond(
     const file = leafFile(plan.root);
     if (file === undefined) throw new Error('the resolved route handler has no file');
     store.phase = 'handler';
-    return callRouteHandler(file, request, Object.fromEntries(plan.params));
+    // A handler has no browser URL to agree with, so it sees where the rewrite led.
+    const handled = target === url ? request : new Request(target, request);
+    return callRouteHandler(file, handled, Object.fromEntries(plan.params));
   }
 
   let outcome: Awaited<ReturnType<typeof runAction>> = {};
@@ -703,7 +706,7 @@ async function respond(
   }
 
   const rendering: Rendering = {
-    searchParams: Promise.resolve(searchParamsOf(url)),
+    searchParams: Promise.resolve(searchParamsOf(target)),
     head: null,
     client: wantsComponents ? readRouterState(request) : undefined,
     refresh: wantsComponents && request.headers.get('spark-refresh') === '1',

@@ -33,20 +33,34 @@ export type ConverterConfig = {
   type?: 'text' | 'integer';
 };
 
-/** A request property a rule depends on. */
+/**
+ * A request property a rule depends on. `value` is a regular expression (Rust
+ * syntax) the whole property must match; its named groups (`(?<name>…)`) can
+ * be used in the destination as `[name]`. In `has`, a condition without a
+ * value makes the property available under its key.
+ */
 export type Condition =
   | { type: 'header' | 'cookie' | 'query'; key: string; value?: string }
   | { type: 'host'; value: string };
 
+/**
+ * `source` is written like a route (`/blog/[id:int]`, `/docs/[...rest]`) and
+ * may use the configured converters; `destination` names what it captured as
+ * `[id]` or `[...rest]`. The request's query is kept, except for parameters
+ * the destination sets itself.
+ */
 export type Redirect = {
   source: string;
+  /** A path, or an http(s) URL on another site. */
   destination: string;
   has?: Condition[];
   missing?: Condition[];
 } & ({ permanent: boolean } | { statusCode: 301 | 302 | 303 | 307 | 308 });
 
+/** Written like a {@link Redirect}; the browser keeps showing the original URL. */
 export type Rewrite = {
   source: string;
+  /** A path on this server. */
   destination: string;
   has?: Condition[];
   missing?: Condition[];
@@ -56,12 +70,13 @@ export type Rewrite = {
 export type RewritePhases = {
   /** Before static files and routes are looked up. */
   beforeFiles?: Rewrite[];
-  /** After static files, before routes. */
+  /** After static files and routes made only of fixed text, before dynamic routes. */
   afterFiles?: Rewrite[];
-  /** When nothing else answered. */
+  /** When no route matched. */
   fallback?: Rewrite[];
 };
 
+/** Headers for every response whose path matches; values may use `[name]`. */
 export type HeaderRule = {
   source: string;
   headers: { key: string; value: string }[];
@@ -292,7 +307,7 @@ function rewriteList(value: unknown, where: string): Required<Rewrite>[] {
     checkKeys(rewrite, at, ['source', 'destination', 'has', 'missing']);
     return {
       source: path(rewrite['source'], `${at}.source`),
-      destination: destination(rewrite['destination'], `${at}.destination`),
+      destination: path(rewrite['destination'], `${at}.destination`),
       has: conditions(rewrite['has'], `${at}.has`),
       missing: conditions(rewrite['missing'], `${at}.missing`),
     };

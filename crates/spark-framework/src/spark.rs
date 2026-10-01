@@ -28,6 +28,7 @@ mod dispatch;
 pub mod http;
 pub mod middleware;
 pub mod routes;
+pub mod rules;
 mod server;
 
 /// Rust functions that server JavaScript calls; see [`macro@command`].

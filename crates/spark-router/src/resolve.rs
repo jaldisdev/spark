@@ -33,7 +33,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::manifest::{FileKind, Manifest, Parameter, RouteNode, Segment};
-use crate::pattern::ParamKind;
+use crate::pattern::{ParamKind, STATIC_RANK};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{directory:?}: the segment expression does not compile: {reason}")]
@@ -108,6 +108,10 @@ pub struct Plan {
     pub leaf: Leaf,
     pub params: Vec<(String, ParamValue)>,
     pub root: PlanNode,
+    /// Whether every segment of the URL matched fixed text. Rewrites that
+    /// apply after static files give way to such routes, not to dynamic ones.
+    #[serde(skip)]
+    pub exact: bool,
 }
 
 impl Plan {
@@ -176,6 +180,7 @@ impl Resolver {
         let leaf = if found.route { Leaf::Route } else { Leaf::Page };
         Some(Plan {
             leaf,
+            exact: found.score.iter().all(|rank| *rank == STATIC_RANK),
             params: found.params,
             root: found.node,
         })

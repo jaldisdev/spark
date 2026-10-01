@@ -17,7 +17,8 @@
 // limitations under the License.
 //
 
-//! The request pipeline: Rust middleware, then static files, then the
+//! The request pipeline: Rust middleware, then the configured headers,
+//! redirects and rewrites, static files, native routes and finally the
 //! application's server handler.
 
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use crate::assets::StaticAssets;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::routes::{NativeRoutes, Routed};
+use crate::rules::{Facts, Phase, Rules};
 use spark_router::resolve::Resolver;
 
 /// How many request body chunks may wait for the handler to pull them.
@@ -53,6 +55,7 @@ impl Pipeline {
         assets: Option<StaticAssets>,
         routes: NativeRoutes,
         resolver: Option<Resolver>,
+        rules: Rules,
         errors: ErrorPages,
         pool: Arc<RuntimePool>,
     ) -> Self {
@@ -63,6 +66,7 @@ impl Pipeline {
                 assets,
                 routes,
                 resolver,
+                rules,
                 pool,
             }),
         }
@@ -127,37 +131,151 @@ struct Application {
     routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
     resolver: Option<Resolver>,
+    rules: Rules,
     pool: Arc<RuntimePool>,
+}
+
+/// The URL a request arrived with, kept when a rewrite changes its URI: the
+/// application renders the rewritten route under the URL the browser shows.
+#[derive(Debug, Clone)]
+struct Rewritten {
+    original: http::Uri,
 }
 
 impl Terminal for Application {
     fn respond(&self, request: Request) -> BoxFuture<'_, Response> {
         Box::pin(async move {
-            if let Some(assets) = &self.assets
-                && let Some(response) = assets.serve(&request).await
-            {
-                return response;
+            if self.rules.is_empty() {
+                return self.answer(request).await;
             }
-            let request = if self.routes.is_empty() {
-                request
-            } else {
-                match self.routes.route(request).await {
-                    Routed::Answered(response) => return response,
-                    Routed::Unmatched(request) => request,
-                }
-            };
-            self.render(request).await
+            let mut facts = Facts::of(&request);
+            let headers = self.rules.headers(&facts);
+            let mut response = self.answer_with_rules(request, &mut facts).await;
+            for (name, value) in headers {
+                response.headers_mut().insert(name, value);
+            }
+            response
         })
     }
 }
 
 impl Application {
+    /// Static files, then native routes, then the application.
+    async fn answer(&self, request: Request) -> Response {
+        if let Some(response) = self.static_file(&request).await {
+            return response;
+        }
+        match self.native(request).await {
+            Routed::Answered(response) => response,
+            Routed::Unmatched(request) => self.render(request).await,
+        }
+    }
+
+    async fn answer_with_rules(&self, request: Request, facts: &mut Facts) -> Response {
+        if let Some(redirect) = self.rules.redirect(facts) {
+            let mut response = http::Response::new(Body::Empty);
+            *response.status_mut() = redirect.status;
+            match http::HeaderValue::from_str(&redirect.location) {
+                Ok(location) => {
+                    response
+                        .headers_mut()
+                        .insert(http::header::LOCATION, location);
+                }
+                Err(error) => {
+                    tracing::error!(%error, location = redirect.location, "a configured redirect led to an invalid location");
+                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+            }
+            return response;
+        }
+
+        let mut request = request;
+        if let Some(target) = self.rules.rewrite(Phase::BeforeFiles, facts) {
+            request = match rewrite(request, &target, facts) {
+                Ok(request) => request,
+                Err(RewriteFailed) => {
+                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+            };
+        }
+        if let Some(response) = self.static_file(&request).await {
+            return response;
+        }
+        if !self.answers_exactly(&request)
+            && let Some(target) = self.rules.rewrite(Phase::AfterFiles, facts)
+        {
+            request = match rewrite(request, &target, facts) {
+                Ok(request) => request,
+                Err(RewriteFailed) => {
+                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+            };
+            if let Some(response) = self.static_file(&request).await {
+                return response;
+            }
+        }
+        let request = match self.native(request).await {
+            Routed::Answered(response) => return response,
+            Routed::Unmatched(request) => request,
+        };
+        let unrouted = self
+            .resolver
+            .as_ref()
+            .is_some_and(|resolver| resolver.resolve(request.uri().path()).is_none());
+        if unrouted && let Some(target) = self.rules.rewrite(Phase::Fallback, facts) {
+            let request = match rewrite(request, &target, facts) {
+                Ok(request) => request,
+                Err(RewriteFailed) => {
+                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                }
+            };
+            return self.answer(request).await;
+        }
+        self.render(request).await
+    }
+
+    async fn static_file(&self, request: &Request) -> Option<Response> {
+        match &self.assets {
+            Some(assets) => assets.serve(request).await,
+            None => None,
+        }
+    }
+
+    async fn native(&self, request: Request) -> Routed {
+        if self.routes.is_empty() {
+            return Routed::Unmatched(request);
+        }
+        self.routes.route(request).await
+    }
+
+    /// Whether a route made only of fixed text answers the request, which
+    /// rewrites after static files give way to.
+    fn answers_exactly(&self, request: &Request) -> bool {
+        let path = request.uri().path();
+        self.routes.answers_exactly(request.method().as_str(), path)
+            || self
+                .resolver
+                .as_ref()
+                .and_then(|resolver| resolver.resolve(path))
+                .is_some_and(|plan| plan.exact)
+    }
+
     async fn render(&self, request: Request) -> Response {
         let path = request.uri().path().to_owned();
         let mut bridged = describe(&request);
+        let rewritten = request.extensions().get::<Rewritten>().map(|_| {
+            request
+                .uri()
+                .path_and_query()
+                .map_or("/", http::uri::PathAndQuery::as_str)
+        });
         if let Some(resolver) = &self.resolver {
             let route = resolver.resolve(&path);
-            match serde_json::to_string(&serde_json::json!({ "route": route })) {
+            let context = match rewritten {
+                Some(target) => serde_json::json!({ "route": route, "rewrite": target }),
+                None => serde_json::json!({ "route": route }),
+            };
+            match serde_json::to_string(&context) {
                 Ok(context) => bridged.context = Some(context),
                 Err(error) => {
                     tracing::error!(%error, path, "the resolved route could not be serialized");
@@ -179,6 +297,35 @@ impl Application {
     }
 }
 
+/// A rewrite led to a target that is not a valid URL; it has been logged.
+struct RewriteFailed;
+
+/// Point `request` at `target`, a path with an optional query, remembering
+/// the URL it arrived with.
+fn rewrite(
+    mut request: Request,
+    target: &str,
+    facts: &mut Facts,
+) -> Result<Request, RewriteFailed> {
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some(http::uri::PathAndQuery::try_from(target).map_err(|error| {
+        tracing::error!(%error, target, "a configured rewrite led to an invalid path");
+        RewriteFailed
+    })?);
+    let uri = http::Uri::from_parts(parts).map_err(|error| {
+        tracing::error!(%error, target, "a configured rewrite led to an invalid URI");
+        RewriteFailed
+    })?;
+    if request.extensions().get::<Rewritten>().is_none() {
+        let original = request.uri().clone();
+        request.extensions_mut().insert(Rewritten { original });
+    }
+    facts.path = uri.path().to_owned();
+    facts.query = uri.query().map(str::to_owned);
+    *request.uri_mut() = uri;
+    Ok(request)
+}
+
 fn describe(request: &Request) -> BridgeRequest {
     let connection = request.extensions().get::<Connection>();
     let scheme = if connection.is_some_and(|connection| connection.secure) {
@@ -194,8 +341,11 @@ fn describe(request: &Request) -> BridgeRequest {
                 .map(|address| address.to_string())
         })
         .unwrap_or_else(|| "localhost".to_owned());
-    let path_and_query = request
-        .uri()
+    let uri = request
+        .extensions()
+        .get::<Rewritten>()
+        .map_or(request.uri(), |rewritten| &rewritten.original);
+    let path_and_query = uri
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
     BridgeRequest {

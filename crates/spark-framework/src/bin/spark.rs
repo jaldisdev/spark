@@ -31,8 +31,9 @@ use spark::transport::lifecycle::init_tracing;
 
 const USAGE: &str = "\
 Usage: spark start [options]
+       spark rules
 
-Serve an application's production build.
+spark start serves an application's production build.
 
 Options:
   --build <directory>    Spark's build directory, whose production/ is served
@@ -40,10 +41,14 @@ Options:
   --host <host>          The address to listen on (default: localhost)
   --port <port>          The port to listen on (default: 3000)
   --isolates <count>     V8 isolates rendering in parallel (default: one per CPU)
+  --tls <cert> <key>     Terminate TLS and offer HTTP/3 as well
 
 --host, --port and --isolates default to the server settings in
 spark.config.ts when it has them.
-  --tls <cert> <key>     Terminate TLS and offer HTTP/3 as well
+
+spark rules applies spark.config's headers, redirects and rewrites to one
+request, read as JSON from standard input, and writes the outcome as JSON.
+@jaldis/spark/testing uses it.
 ";
 
 #[derive(Debug)]
@@ -58,6 +63,15 @@ struct StartOptions {
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let options = match arguments.split_first() {
+        Some((command, _)) if command == "rules" => {
+            return match rules::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some((command, rest)) if command == "start" => match parse_start(rest) {
             Ok(options) => options,
             Err(message) => {
@@ -170,4 +184,93 @@ fn start(options: StartOptions) -> Result<(), String> {
         .block_on(builder.serve())
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+mod rules {
+    use std::io::{Read, Write};
+
+    use serde::Deserialize;
+    use spark::config::AppConfig;
+    use spark::rules::{Facts, Rules};
+    use spark_router::Converters;
+    use spark_router::manifest::discover;
+    use spark_router::resolve::Resolver;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        config: AppConfig,
+        request: TestRequest,
+        /// The application's route files, as a routes directory lays them
+        /// out. Without them, no route is taken to answer.
+        routes: Option<Vec<String>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TestRequest {
+        url: String,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+    }
+
+    pub(super) fn run() -> Result<(), String> {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|error| format!("reading standard input: {error}"))?;
+        let input: Input = serde_json::from_str(&text)
+            .map_err(|error| format!("the input is invalid: {error}"))?;
+        input.config.validate().map_err(|error| error.to_string())?;
+
+        let mut converters = Converters::default();
+        for (name, converter) in input.config.converters() {
+            converters.insert(name, converter);
+        }
+        let rules = Rules::new(&input.config, &converters).map_err(|error| error.to_string())?;
+        let resolver = match &input.routes {
+            Some(files) => {
+                let manifest = discover(files.iter().map(String::as_str), &converters)
+                    .map_err(|error| error.to_string())?;
+                Some(Resolver::new(&manifest).map_err(|error| error.to_string())?)
+            }
+            None => None,
+        };
+
+        let uri: http::Uri = input
+            .request
+            .url
+            .parse()
+            .map_err(|error| format!("request.url: {error}"))?;
+        let mut request = http::Request::builder().uri(uri);
+        for (name, value) in &input.request.headers {
+            request = request.header(name, value);
+        }
+        let request = request
+            .body(())
+            .map_err(|error| format!("request.headers: {error}"))?;
+        let facts = Facts::of(&request);
+        let outcome = rules.evaluate(&facts, |path| {
+            resolver
+                .as_ref()
+                .and_then(|resolver| resolver.resolve(path))
+                .map(|plan| plan.exact)
+        });
+
+        let headers: Vec<(String, String)> = outcome
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            })
+            .collect();
+        let output = serde_json::json!({
+            "status": outcome.redirect.as_ref().map_or(200, |redirect| redirect.status.as_u16()),
+            "headers": headers,
+            "location": outcome.redirect.map(|redirect| redirect.location),
+            "rewrite": outcome.rewrite,
+        });
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{output}").map_err(|error| format!("writing the outcome: {error}"))
+    }
 }
