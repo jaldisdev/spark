@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import rsc from '@vitejs/plugin-rsc';
 import { runnerImport, type Plugin, type PluginOption } from 'vite';
 
+import { resolveConfig, type ResolvedConfig } from './config.js';
 import { devRunner } from './dev.js';
 import {
   flattenRoutes,
@@ -33,10 +34,8 @@ import {
 } from './routes.js';
 
 export type SparkOptions = {
-  /** Where the application's routes live, relative to the project root. */
-  routesDirectory?: string;
-  /** Routes declared in code with `defineRoutes()`, relative to the project root. */
-  routesFile?: string;
+  /** Spark's configuration file, relative to the project root. */
+  configFile?: string;
   /**
    * Where Spark writes everything it generates, relative to the project root.
    * The production build goes to `production/`, the dev server's files to
@@ -51,6 +50,7 @@ const runtimeDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)),
 export default function spark(options: SparkOptions = {}): PluginOption[] {
   const rscEntry = path.join(runtimeDirectory, 'entry.rsc.js');
   const buildDirectory = options.buildDirectory ?? '.build';
+  const loaded: LoadedConfig = { current: undefined };
   return [
     rsc({
       entries: {
@@ -59,18 +59,77 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
         client: path.join(runtimeDirectory, 'entry.browser.js'),
       },
     }),
+    configuration(loaded, options.configFile ?? 'spark.config.ts', buildDirectory),
     outputLayout(buildDirectory),
-    routesModule(
-      options.routesDirectory ?? 'src/routes',
-      options.routesFile ?? 'src/routes.ts',
-      buildDirectory,
-    ),
+    routesModule(loaded, buildDirectory),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
-    staticErrorPages(),
+    buildOutput(loaded),
     devRunner({ runtimeDirectory, rscEntry, buildDirectory }),
   ];
+}
+
+type LoadedConfig = { current: ResolvedConfig | undefined };
+
+function loadedConfig(loaded: LoadedConfig): ResolvedConfig {
+  if (loaded.current === undefined) throw new Error('spark.config has not been loaded yet');
+  return loaded.current;
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function loadConfig(file: string): Promise<ResolvedConfig> {
+  if (!(await exists(file))) return resolveConfig(undefined);
+  const { module } = await runnerImport<{ default?: unknown }>(file, {
+    configFile: false,
+    logLevel: 'silent',
+  });
+  return resolveConfig(module.default);
+}
+
+/** The settings the server applies, as `spark start` reads them. */
+function serverConfigSource(config: ResolvedConfig): string {
+  return `${JSON.stringify(config.server, null, 2)}\n`;
+}
+
+// Read before any other Spark plugin needs a setting, and again whenever the
+// dev server restarts. The server's half is written beside the output it
+// belongs to, so dev and production each read their own.
+function configuration(loaded: LoadedConfig, configFile: string, buildDirectory: string): Plugin {
+  let file = path.resolve(configFile);
+  return {
+    name: 'spark:config',
+    async config(userConfig) {
+      file = path.resolve(userConfig.root ?? process.cwd(), configFile);
+      loaded.current = await loadConfig(file);
+    },
+    async configureServer(server) {
+      await writeIfChanged(
+        path.resolve(server.config.root, buildDirectory, 'dev/config.json'),
+        serverConfigSource(loadedConfig(loaded)),
+      );
+      server.watcher.add(file);
+      const restart = (changed: string): void => {
+        if (changed !== file) return;
+        server.config.logger.info('spark.config changed, restarting the dev server');
+        server.restart().catch((error: unknown) => {
+          server.config.logger.error(`spark: restarting the dev server failed: ${String(error)}`);
+        });
+      };
+      server.watcher.on('change', restart);
+      server.watcher.on('add', restart);
+      server.watcher.on('unlink', restart);
+    },
+  };
 }
 
 // The Rust server finds the bundle by this layout, so Spark fixes it rather
@@ -161,11 +220,7 @@ async function listRouteFiles(directory: string, prefix = ''): Promise<string[]>
 
 /** Routes declared in `routes.ts`, laid out as the files a directory would hold. */
 async function declaredRouteFiles(file: string): Promise<VirtualRouteFile[]> {
-  try {
-    await access(file);
-  } catch {
-    return [];
-  }
+  if (!(await exists(file))) return [];
   const { module } = await runnerImport<{ default?: unknown }>(file, {
     configFile: false,
     logLevel: 'silent',
@@ -189,16 +244,23 @@ async function writeIfChanged(file: string, content: string): Promise<void> {
   await writeFile(file, content);
 }
 
-function routesModule(routesDirectory: string, routesFile: string, buildDirectory: string): Plugin {
-  let directory = path.resolve(routesDirectory);
-  let declarations = path.resolve(routesFile);
+function routesModule(loaded: LoadedConfig, buildDirectory: string): Plugin {
+  let directory = '';
+  let declarations = '';
+  let integerConverters = new Set<string>();
   let root = process.cwd();
   return {
     name: 'spark:routes',
     configResolved(config) {
+      const settings = loadedConfig(loaded);
       root = config.root;
-      directory = path.resolve(config.root, routesDirectory);
-      declarations = path.resolve(config.root, routesFile);
+      directory = path.resolve(config.root, settings.routesDirectory);
+      declarations = path.resolve(config.root, settings.routesFile);
+      integerConverters = new Set(
+        Object.entries(settings.server.converters)
+          .filter(([, converter]) => converter.type === 'integer')
+          .map(([name]) => name),
+      );
     },
     configureServer(server) {
       const changed = (file: string): void => {
@@ -238,7 +300,7 @@ function routesModule(routesDirectory: string, routesFile: string, buildDirector
       const files = [...known.keys()].sort();
       await writeIfChanged(
         path.resolve(root, buildDirectory, 'types/routes.d.ts'),
-        routeRegistrySource(files),
+        routeRegistrySource(files, integerConverters),
       );
       const entries = files.map(
         (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(known.get(file))}),`,
@@ -286,11 +348,11 @@ function serverOnlyModules(): Plugin {
 
 const STATIC_ERROR_STATUSES = [500, 503];
 
-// Pages the server sends when the JavaScript runtime cannot answer at all, so
-// they are rendered once at build time from the finished server bundle.
-function staticErrorPages(): Plugin {
+// Pages the server sends when the JavaScript runtime cannot answer at all are
+// rendered once at build time from the finished server bundle.
+function buildOutput(loaded: LoadedConfig): Plugin {
   return {
-    name: 'spark:static-error-pages',
+    name: 'spark:build-output',
     apply: 'build',
     buildApp: {
       // After the RSC plugin has built every environment and its manifests.
@@ -299,6 +361,10 @@ function staticErrorPages(): Plugin {
         const rscDirectory = builder.environments['rsc']?.config.build.outDir;
         if (rscDirectory === undefined) throw new Error('the build has no rsc environment');
         const outputDirectory = path.dirname(path.resolve(builder.config.root, rscDirectory));
+        await writeFile(
+          path.join(outputDirectory, 'config.json'),
+          serverConfigSource(loadedConfig(loaded)),
+        );
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {
           renderStaticError?: (status: number) => Promise<string>;

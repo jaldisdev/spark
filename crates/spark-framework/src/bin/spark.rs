@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use spark::Spark;
+use spark::config::AppConfig;
 use spark::transport::config::{BindAddress, HttpVersion, ServerConfig, TlsSettings};
 use spark::transport::lifecycle::init_tracing;
 
@@ -39,14 +40,17 @@ Options:
   --host <host>          The address to listen on (default: localhost)
   --port <port>          The port to listen on (default: 3000)
   --isolates <count>     V8 isolates rendering in parallel (default: one per CPU)
+
+--host, --port and --isolates default to the server settings in
+spark.config.ts when it has them.
   --tls <cert> <key>     Terminate TLS and offer HTTP/3 as well
 ";
 
 #[derive(Debug)]
 struct StartOptions {
     build: PathBuf,
-    host: String,
-    port: u16,
+    host: Option<String>,
+    port: Option<u16>,
     isolates: Option<usize>,
     tls: Option<(PathBuf, PathBuf)>,
 }
@@ -82,8 +86,8 @@ fn main() -> ExitCode {
 fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
     let mut options = StartOptions {
         build: PathBuf::from(".build"),
-        host: "localhost".to_owned(),
-        port: 3000,
+        host: None,
+        port: None,
         isolates: None,
         tls: None,
     };
@@ -97,11 +101,13 @@ fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
         };
         match flag.as_str() {
             "--build" => options.build = PathBuf::from(value("--build")?),
-            "--host" => options.host = value("--host")?,
+            "--host" => options.host = Some(value("--host")?),
             "--port" => {
-                options.port = value("--port")?
-                    .parse()
-                    .map_err(|error| format!("--port: {error}"))?;
+                options.port = Some(
+                    value("--port")?
+                        .parse()
+                        .map_err(|error| format!("--port: {error}"))?,
+                );
             }
             "--isolates" => {
                 options.isolates = Some(
@@ -122,11 +128,20 @@ fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
 }
 
 fn start(options: StartOptions) -> Result<(), String> {
+    let production = options.build.join("production");
+    let config = AppConfig::load(&production.join("config.json"))
+        .map_err(|error| format!("{error}\n(is {} a Spark build?)", production.display()))?;
+    let host = options
+        .host
+        .or_else(|| config.server.host.clone())
+        .unwrap_or_else(|| "localhost".to_owned());
+    let port = options.port.or(config.server.port).unwrap_or(3000);
+    let isolates = options.isolates.or(config.server.isolates);
     let tls = options
         .tls
         .map(|(certificate, key)| TlsSettings::new(certificate, key));
     let server = ServerConfig {
-        bind: BindAddress::tcp(options.host, options.port),
+        bind: BindAddress::tcp(host, port),
         http: if tls.is_some() {
             HttpVersion::Http3
         } else {
@@ -137,13 +152,13 @@ fn start(options: StartOptions) -> Result<(), String> {
     };
     init_tracing(&server.logging).map_err(|error| error.to_string())?;
 
-    let production = options.build.join("production");
     let mut builder = Spark::builder()
         .server(server)
+        .config(config)
         .bundle(&production, production.join("rsc/index.js"))
         .client_assets(production.join("client"))
         .error_pages(production.join("errors"));
-    if let Some(isolates) = options.isolates {
+    if let Some(isolates) = isolates {
         builder = builder.isolates(isolates);
     }
 

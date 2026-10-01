@@ -1,0 +1,383 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+/** A converter routes can name, as in `[id:hex]`. */
+export type ConverterConfig = {
+  /** A regular expression (Rust syntax) the whole segment must match. */
+  pattern: string;
+  /**
+   * Lower is more specific when sibling routes compete: `int` and `uuid` are
+   * 10, `slug` 40, `str` 50. Defaults to 30.
+   */
+  rank?: number;
+  /**
+   * What the application receives. `integer` converters must not match more
+   * than 15 digits, so every value is exact as a JavaScript number.
+   */
+  type?: 'text' | 'integer';
+};
+
+/** A request property a rule depends on. */
+export type Condition =
+  | { type: 'header' | 'cookie' | 'query'; key: string; value?: string }
+  | { type: 'host'; value: string };
+
+export type Redirect = {
+  source: string;
+  destination: string;
+  has?: Condition[];
+  missing?: Condition[];
+} & ({ permanent: boolean } | { statusCode: 301 | 302 | 303 | 307 | 308 });
+
+export type Rewrite = {
+  source: string;
+  destination: string;
+  has?: Condition[];
+  missing?: Condition[];
+};
+
+/** When rewrites apply, relative to static files and routes. */
+export type RewritePhases = {
+  /** Before static files and routes are looked up. */
+  beforeFiles?: Rewrite[];
+  /** After static files, before routes. */
+  afterFiles?: Rewrite[];
+  /** When nothing else answered. */
+  fallback?: Rewrite[];
+};
+
+export type HeaderRule = {
+  source: string;
+  headers: { key: string; value: string }[];
+  has?: Condition[];
+  missing?: Condition[];
+};
+
+type Resolvable<T> = T | (() => T | Promise<T>);
+
+export type SparkConfig = {
+  /** Where the application's routes live, relative to the project root. */
+  routesDirectory?: string;
+  /** Routes declared in code with `defineRoutes()`, relative to the project root. */
+  routesFile?: string;
+  converters?: Record<string, ConverterConfig>;
+  redirects?: Resolvable<Redirect[]>;
+  /** A list is the same as `{ afterFiles: list }`. */
+  rewrites?: Resolvable<Rewrite[] | RewritePhases>;
+  headers?: Resolvable<HeaderRule[]>;
+  /** Defaults for `spark start`; its options take precedence. */
+  server?: {
+    host?: string;
+    port?: number;
+    /** V8 isolates rendering in parallel. Defaults to one per CPU. */
+    isolates?: number;
+  };
+};
+
+export function defineConfig(config: SparkConfig): SparkConfig {
+  return config;
+}
+
+/** The parts of the configuration the server applies, as it reads them. */
+export type ServerConfig = {
+  converters: Record<string, { pattern: string; rank: number; type: 'text' | 'integer' }>;
+  redirects: {
+    source: string;
+    destination: string;
+    statusCode: number;
+    has: Condition[];
+    missing: Condition[];
+  }[];
+  rewrites: Required<{ [Phase in keyof RewritePhases]: Required<Rewrite>[] }>;
+  headers: Required<HeaderRule>[];
+  server: { host?: string; port?: number; isolates?: number };
+};
+
+/** The configuration with every setting checked and defaulted. */
+export type ResolvedConfig = {
+  routesDirectory: string;
+  routesFile: string;
+  server: ServerConfig;
+};
+
+export class ConfigError extends Error {
+  override name = 'ConfigError';
+}
+
+const BUILT_IN_CONVERTERS = new Set(['int', 'uuid', 'slug', 'str', 'path']);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const DEFAULT_CONVERTER_RANK = 30;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(where: string, message: string): never {
+  throw new ConfigError(`spark.config: ${where} ${message}`);
+}
+
+function checkKeys(
+  value: Record<string, unknown>,
+  where: string,
+  allowed: readonly string[],
+): void {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      fail(where === '' ? key : `${where}.${key}`, `is not a setting Spark knows`);
+    }
+  }
+}
+
+function record(value: unknown, where: string): Record<string, unknown> {
+  if (!isRecord(value)) fail(where, 'must be an object');
+  return value;
+}
+
+function string(value: unknown, where: string): string {
+  if (typeof value !== 'string' || value === '') fail(where, 'must be a non-empty string');
+  return value;
+}
+
+function optionalString(value: unknown, where: string): string | undefined {
+  return value === undefined ? undefined : string(value, where);
+}
+
+function integer(value: unknown, where: string, minimum: number, maximum: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < minimum || value > maximum) {
+    fail(where, `must be a whole number from ${String(minimum)} to ${String(maximum)}`);
+  }
+  return value;
+}
+
+function optionalInteger(
+  value: unknown,
+  where: string,
+  minimum: number,
+  maximum: number,
+): number | undefined {
+  return value === undefined ? undefined : integer(value, where, minimum, maximum);
+}
+
+function list(value: unknown, where: string): unknown[] {
+  if (!Array.isArray(value)) fail(where, 'must be a list');
+  return value;
+}
+
+function path(value: unknown, where: string): string {
+  const text = string(value, where);
+  if (!text.startsWith('/')) fail(where, `must start with "/" (got ${JSON.stringify(text)})`);
+  return text;
+}
+
+function destination(value: unknown, where: string): string {
+  const text = string(value, where);
+  if (!text.startsWith('/') && !/^https?:\/\//.test(text)) {
+    fail(where, `must be a path starting with "/" or an http(s) URL (got ${JSON.stringify(text)})`);
+  }
+  return text;
+}
+
+function conditions(value: unknown, where: string): Condition[] {
+  if (value === undefined) return [];
+  return list(value, where).map((entry, index) => {
+    const at = `${where}[${String(index)}]`;
+    const condition = record(entry, at);
+    checkKeys(condition, at, ['type', 'key', 'value']);
+    const type = condition['type'];
+    const value = optionalString(condition['value'], `${at}.value`);
+    if (type === 'host') {
+      if (condition['key'] !== undefined) fail(`${at}.key`, 'is not used by host conditions');
+      if (value === undefined) fail(`${at}.value`, 'is required for host conditions');
+      return { type, value };
+    }
+    if (type === 'header' || type === 'cookie' || type === 'query') {
+      const key = string(condition['key'], `${at}.key`);
+      return value === undefined ? { type, key } : { type, key, value };
+    }
+    return fail(`${at}.type`, 'must be "header", "cookie", "query" or "host"');
+  });
+}
+
+async function resolve(value: unknown, where: string): Promise<unknown> {
+  if (typeof value !== 'function') return value;
+  // `typeof` only narrows to `Function`, whose calls are untyped; the
+  // configuration's functions take no arguments.
+  const run = value as () => unknown;
+  try {
+    return await run();
+  } catch (error) {
+    throw new ConfigError(`spark.config: ${where}() failed`, { cause: error });
+  }
+}
+
+function converters(value: unknown): ServerConfig['converters'] {
+  if (value === undefined) return {};
+  const entries = record(value, 'converters');
+  return Object.fromEntries(
+    Object.entries(entries).map(([name, entry]) => {
+      const at = `converters.${name}`;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        fail(at, 'must be named with letters, digits and "_", not starting with a digit');
+      }
+      if (BUILT_IN_CONVERTERS.has(name)) fail(at, 'would replace a built-in converter');
+      const converter = record(entry, at);
+      checkKeys(converter, at, ['pattern', 'rank', 'type']);
+      const type = converter['type'] ?? 'text';
+      if (type !== 'text' && type !== 'integer') fail(`${at}.type`, 'must be "text" or "integer"');
+      return [
+        name,
+        {
+          pattern: string(converter['pattern'], `${at}.pattern`),
+          rank: optionalInteger(converter['rank'], `${at}.rank`, 1, 89) ?? DEFAULT_CONVERTER_RANK,
+          type,
+        },
+      ];
+    }),
+  );
+}
+
+function redirects(value: unknown): ServerConfig['redirects'] {
+  if (value === undefined) return [];
+  return list(value, 'redirects').map((entry, index) => {
+    const at = `redirects[${String(index)}]`;
+    const redirect = record(entry, at);
+    checkKeys(redirect, at, ['source', 'destination', 'permanent', 'statusCode', 'has', 'missing']);
+    const permanent = redirect['permanent'];
+    const statusCode = redirect['statusCode'];
+    let status: number;
+    if (permanent !== undefined && statusCode !== undefined) {
+      fail(at, 'must set either permanent or statusCode, not both');
+    } else if (typeof permanent === 'boolean') {
+      status = permanent ? 308 : 307;
+    } else if (permanent !== undefined) {
+      fail(`${at}.permanent`, 'must be true or false');
+    } else if (typeof statusCode === 'number' && REDIRECT_STATUSES.has(statusCode)) {
+      status = statusCode;
+    } else if (statusCode !== undefined) {
+      fail(`${at}.statusCode`, 'must be 301, 302, 303, 307 or 308');
+    } else {
+      fail(at, 'must set permanent or statusCode');
+    }
+    return {
+      source: path(redirect['source'], `${at}.source`),
+      destination: destination(redirect['destination'], `${at}.destination`),
+      statusCode: status,
+      has: conditions(redirect['has'], `${at}.has`),
+      missing: conditions(redirect['missing'], `${at}.missing`),
+    };
+  });
+}
+
+function rewriteList(value: unknown, where: string): Required<Rewrite>[] {
+  if (value === undefined) return [];
+  return list(value, where).map((entry, index) => {
+    const at = `${where}[${String(index)}]`;
+    const rewrite = record(entry, at);
+    checkKeys(rewrite, at, ['source', 'destination', 'has', 'missing']);
+    return {
+      source: path(rewrite['source'], `${at}.source`),
+      destination: destination(rewrite['destination'], `${at}.destination`),
+      has: conditions(rewrite['has'], `${at}.has`),
+      missing: conditions(rewrite['missing'], `${at}.missing`),
+    };
+  });
+}
+
+function rewrites(value: unknown): ServerConfig['rewrites'] {
+  if (Array.isArray(value)) {
+    return { beforeFiles: [], afterFiles: rewriteList(value, 'rewrites'), fallback: [] };
+  }
+  if (value === undefined) return { beforeFiles: [], afterFiles: [], fallback: [] };
+  const phases = record(value, 'rewrites');
+  checkKeys(phases, 'rewrites', ['beforeFiles', 'afterFiles', 'fallback']);
+  return {
+    beforeFiles: rewriteList(phases['beforeFiles'], 'rewrites.beforeFiles'),
+    afterFiles: rewriteList(phases['afterFiles'], 'rewrites.afterFiles'),
+    fallback: rewriteList(phases['fallback'], 'rewrites.fallback'),
+  };
+}
+
+function headerRules(value: unknown): ServerConfig['headers'] {
+  if (value === undefined) return [];
+  return list(value, 'headers').map((entry, index) => {
+    const at = `headers[${String(index)}]`;
+    const rule = record(entry, at);
+    checkKeys(rule, at, ['source', 'headers', 'has', 'missing']);
+    return {
+      source: path(rule['source'], `${at}.source`),
+      headers: list(rule['headers'], `${at}.headers`).map((header, position) => {
+        const where = `${at}.headers[${String(position)}]`;
+        const pair = record(header, where);
+        checkKeys(pair, where, ['key', 'value']);
+        const key = string(pair['key'], `${where}.key`);
+        if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(key))
+          fail(`${where}.key`, 'is not a header name');
+        const headerValue = pair['value'];
+        if (typeof headerValue !== 'string' || /[\r\n]/.test(headerValue)) {
+          fail(`${where}.value`, 'must be a string without line breaks');
+        }
+        return { key, value: headerValue };
+      }),
+      has: conditions(rule['has'], `${at}.has`),
+      missing: conditions(rule['missing'], `${at}.missing`),
+    };
+  });
+}
+
+function serverSettings(value: unknown): ServerConfig['server'] {
+  if (value === undefined) return {};
+  const settings = record(value, 'server');
+  checkKeys(settings, 'server', ['host', 'port', 'isolates']);
+  const host = optionalString(settings['host'], 'server.host');
+  const port = optionalInteger(settings['port'], 'server.port', 0, 65535);
+  const isolates = optionalInteger(settings['isolates'], 'server.isolates', 1, 1024);
+  return {
+    ...(host === undefined ? {} : { host }),
+    ...(port === undefined ? {} : { port }),
+    ...(isolates === undefined ? {} : { isolates }),
+  };
+}
+
+/**
+ * Check a configuration as `spark.config.ts` exported it, run its functions
+ * and fill in defaults. Errors name the setting at fault.
+ */
+export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> {
+  const config = exported === undefined ? {} : record(exported, 'the default export');
+  checkKeys(config, '', [
+    'routesDirectory',
+    'routesFile',
+    'converters',
+    'redirects',
+    'rewrites',
+    'headers',
+    'server',
+  ]);
+  return {
+    routesDirectory: optionalString(config['routesDirectory'], 'routesDirectory') ?? 'src/routes',
+    routesFile: optionalString(config['routesFile'], 'routesFile') ?? 'src/routes.ts',
+    server: {
+      converters: converters(config['converters']),
+      redirects: redirects(await resolve(config['redirects'], 'redirects')),
+      rewrites: rewrites(await resolve(config['rewrites'], 'rewrites')),
+      headers: headerRules(await resolve(config['headers'], 'headers')),
+      server: serverSettings(config['server']),
+    },
+  };
+}

@@ -32,6 +32,7 @@ use spark_transport::transport::accept::{self, BindError, ServeError as Transpor
 use spark_transport::transport::tls::{TlsError, TlsMaterial};
 
 use crate::assets::StaticAssets;
+use crate::config::{AppConfig, AppConfigError};
 use crate::dispatch::{ErrorPages, Pipeline};
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
@@ -52,6 +53,10 @@ pub enum ServeError {
     },
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error("spark.config: {0}")]
+    AppConfig(#[from] AppConfigError),
+    #[error("the converter {0:?} is registered in Rust and configured in spark.config")]
+    ConverterTwice(String),
     #[error(transparent)]
     Pool(#[from] PoolError),
     #[error(transparent)]
@@ -106,6 +111,7 @@ pub struct SparkBuilder {
     middleware: Vec<Arc<dyn Middleware>>,
     routes: Vec<RegisteredRoute>,
     converters: Converters,
+    config: AppConfig,
 }
 
 impl SparkBuilder {
@@ -149,6 +155,13 @@ impl SparkBuilder {
             pattern: pattern.into(),
             handler: Arc::new(handler),
         });
+        self
+    }
+
+    /// The application's `spark.config.ts`, as the build wrote it. Its
+    /// converters join those registered with [`Self::converter`].
+    pub fn config(mut self, config: AppConfig) -> Self {
+        self.config = config;
         self
     }
 
@@ -211,7 +224,15 @@ impl SparkBuilder {
         let size = self.isolates.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
         });
-        let routes = NativeRoutes::new(self.routes, &self.converters)?;
+        self.config.validate()?;
+        let mut converters = self.converters;
+        for (name, converter) in self.config.converters() {
+            if converters.get(name).is_some() {
+                return Err(ServeError::ConverterTwice(name.to_owned()));
+            }
+            converters.insert(name, converter);
+        }
+        let routes = NativeRoutes::new(self.routes, &converters)?;
         let plugins = Plugins::new(self.plugins)?;
         if let Some(path) = &self.declarations {
             write_declarations(path, &plugins).await?;
@@ -225,7 +246,7 @@ impl SparkBuilder {
 
         let resolver = match pool.route_files() {
             Some(files) => {
-                let manifest = discover(files.iter().map(String::as_str), &self.converters)?;
+                let manifest = discover(files.iter().map(String::as_str), &converters)?;
                 Some(Resolver::new(&manifest)?)
             }
             None => None,

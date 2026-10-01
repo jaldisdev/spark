@@ -185,13 +185,15 @@ export function href<Pattern extends RoutePattern>(
   return `/${segments.join('/')}`;
 }
 
-const INTEGER_CONVERTERS = new Set(['int']);
-
 /**
  * The registry of URL patterns for route files laid out as a routes directory,
- * as TypeScript source.
+ * as TypeScript source. `integerConverters` names the configured converters
+ * whose values are numbers, besides `int`.
  */
-export function routeRegistrySource(files: readonly string[]): string {
+export function routeRegistrySource(
+  files: readonly string[],
+  integerConverters: ReadonlySet<string> = new Set(),
+): string {
   const patterns = new Map<string, string>();
   for (const file of files) {
     const parts = file.split('/');
@@ -207,7 +209,9 @@ export function routeRegistrySource(files: readonly string[]): string {
         if (rest !== undefined) {
           fields.push(`${parameter}${optional === undefined ? '' : '?'}: string[]`);
         } else {
-          fields.push(`${parameter}: ${INTEGER_CONVERTERS.has(converter) ? 'number' : 'string'}`);
+          fields.push(
+            `${parameter}: ${converter === 'int' || integerConverters.has(converter) ? 'number' : 'string'}`,
+          );
         }
       }
     }

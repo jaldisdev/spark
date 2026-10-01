@@ -1,0 +1,167 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+#![allow(clippy::expect_used)]
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use spark::Spark;
+use spark::config::{AppConfig, Condition};
+use spark::transport::config::{BindAddress, HttpVersion, ServerConfig};
+use spark_router::Converter;
+
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/configured")
+}
+
+fn server() -> spark::SparkBuilder {
+    Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixture(), fixture().join("index.js"))
+        .isolates(1)
+}
+
+fn client() -> reqwest::Client {
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+    reqwest::Client::new()
+}
+
+fn parsed(value: Value) -> Result<AppConfig, String> {
+    let config: AppConfig = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    config.validate().map_err(|error| error.to_string())?;
+    Ok(config)
+}
+
+#[test]
+fn the_written_configuration_loads() {
+    let config = AppConfig::load(&fixture().join("config.json")).expect("a valid configuration");
+    assert_eq!(config.server.port, Some(4000));
+    let redirect = config.redirects.first().expect("a redirect");
+    assert_eq!(redirect.status_code, 308);
+    assert_eq!(
+        redirect.has,
+        vec![Condition::Cookie {
+            key: "session".to_owned(),
+            value: None
+        }]
+    );
+}
+
+#[test]
+fn an_empty_configuration_is_valid() {
+    assert_eq!(parsed(json!({})), Ok(AppConfig::default()));
+}
+
+#[test]
+fn invalid_configurations_are_refused() {
+    let cases = [
+        (json!({ "redirect": [] }), "unknown field"),
+        (
+            json!({ "converters": { "hex": { "pattern": "[0-9a-f", "rank": 30, "type": "text" } } }),
+            "converters.hex.pattern",
+        ),
+        (
+            json!({ "converters": { "int": { "pattern": "[0-9]+", "rank": 30, "type": "text" } } }),
+            "built-in",
+        ),
+        (
+            json!({ "converters": { "hex": { "pattern": "[0-9a-f]+", "rank": 0, "type": "text" } } }),
+            "converters.hex.rank",
+        ),
+        (
+            json!({ "redirects": [{ "source": "/a", "destination": "/b", "statusCode": 200 }] }),
+            "redirects[0].statusCode",
+        ),
+        (
+            json!({ "headers": [{ "source": "/", "headers": [{ "key": "bad key", "value": "x" }] }] }),
+            "headers[0].headers[0].key",
+        ),
+        (
+            json!({ "rewrites": { "afterFiles": [{ "source": "/a", "destination": "/b", "has": [{ "type": "ip", "value": "x" }] }] } }),
+            "unknown variant",
+        ),
+        (json!({ "server": { "isolates": 0 } }), "server.isolates"),
+    ];
+    for (value, expected) in cases {
+        let error = parsed(value.clone()).expect_err(&format!("{value} must be refused"));
+        assert!(error.contains(expected), "{value}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn configured_converters_route_requests() {
+    let config = AppConfig::load(&fixture().join("config.json")).expect("a valid configuration");
+    let server = server()
+        .config(config)
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+    let route = |path: &'static str| {
+        let base = base.clone();
+        async move {
+            let body = client()
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .expect("works")
+                .text()
+                .await
+                .expect("a body");
+            serde_json::from_str::<Value>(&body).expect("JSON")["route"].clone()
+        }
+    };
+
+    // `year` ranks before `int`, so four digits are a year and are numbers.
+    assert_eq!(
+        route("/archive/2024").await["params"],
+        json!([["year", 2024]])
+    );
+    assert_eq!(route("/archive/7").await["params"], json!([["id", 7]]));
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn routes_naming_an_unconfigured_converter_fail_startup() {
+    let error = server().start().await.err().expect("startup must fail");
+    assert!(error.to_string().contains("year"), "{error}");
+}
+
+#[tokio::test]
+async fn a_converter_from_rust_and_from_the_configuration_conflicts() {
+    let config = AppConfig::load(&fixture().join("config.json")).expect("a valid configuration");
+    let error = server()
+        .converter("year", Converter::new("[0-9]{4}", 5))
+        .config(config)
+        .start()
+        .await
+        .err()
+        .expect("startup must fail");
+    assert!(error.to_string().contains("\"year\""), "{error}");
+}

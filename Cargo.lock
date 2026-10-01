@@ -4166,6 +4166,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "http",
+ "regex",
  "reqwest",
  "rustls",
  "serde",

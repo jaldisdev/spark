@@ -1,0 +1,108 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+import { describe, expect, it } from 'vitest';
+
+import { ConfigError, defineConfig, resolveConfig } from './config.js';
+
+describe('resolveConfig', () => {
+  it('defaults everything when there is no configuration', async () => {
+    expect(await resolveConfig(undefined)).toEqual({
+      routesDirectory: 'src/routes',
+      routesFile: 'src/routes.ts',
+      server: {
+        converters: {},
+        redirects: [],
+        rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
+        headers: [],
+        server: {},
+      },
+    });
+  });
+
+  it('runs functions and normalises rules', async () => {
+    const config = defineConfig({
+      converters: { hex: { pattern: '[0-9a-f]+', type: 'integer' } },
+      redirects: async () => [
+        await Promise.resolve({ source: '/old', destination: '/new', permanent: true }),
+        {
+          source: '/legacy',
+          destination: 'https://example.com/',
+          statusCode: 301,
+          has: [{ type: 'cookie', key: 'session' }],
+        },
+      ],
+      rewrites: () => [{ source: '/docs/[...rest]', destination: '/help/[...rest]' }],
+      headers: [{ source: '/', headers: [{ key: 'x-frame-options', value: 'DENY' }] }],
+      server: { port: 4000 },
+    });
+    const { server } = await resolveConfig(config);
+    expect(server.converters).toEqual({ hex: { pattern: '[0-9a-f]+', rank: 30, type: 'integer' } });
+    expect(server.redirects).toEqual([
+      { source: '/old', destination: '/new', statusCode: 308, has: [], missing: [] },
+      {
+        source: '/legacy',
+        destination: 'https://example.com/',
+        statusCode: 301,
+        has: [{ type: 'cookie', key: 'session' }],
+        missing: [],
+      },
+    ]);
+    expect(server.rewrites.afterFiles).toHaveLength(1);
+    expect(server.rewrites.beforeFiles).toEqual([]);
+    expect(server.headers[0]?.headers).toEqual([{ key: 'x-frame-options', value: 'DENY' }]);
+    expect(server.server).toEqual({ port: 4000 });
+  });
+
+  it.each([
+    [{ redirect: [] }, 'redirect is not a setting Spark knows'],
+    [
+      { redirects: [{ source: 'old', destination: '/new', permanent: true }] },
+      'redirects[0].source',
+    ],
+    [{ redirects: [{ source: '/old', destination: '/new' }] }, 'must set permanent or statusCode'],
+    [
+      { redirects: [{ source: '/a', destination: '/b', statusCode: 200 }] },
+      'redirects[0].statusCode',
+    ],
+    [
+      { rewrites: { afterFiles: [{ source: '/a', destination: '/b', has: [{ type: 'ip' }] }] } },
+      'rewrites.afterFiles[0].has[0].type',
+    ],
+    [{ converters: { int: { pattern: '[0-9]+' } } }, 'would replace a built-in converter'],
+    [{ converters: { hex: { pattern: '[0-9a-f]+', rank: 95 } } }, 'converters.hex.rank'],
+    [
+      { headers: [{ source: '/', headers: [{ key: 'x-a', value: 'one\ntwo' }] }] },
+      'headers[0].headers[0].value',
+    ],
+    [{ server: { port: 70000 } }, 'server.port'],
+  ])('rejects %j', async (config, message) => {
+    await expect(resolveConfig(config)).rejects.toThrow(message);
+  });
+
+  it('names the function that failed', async () => {
+    const failure = resolveConfig({
+      redirects: () => {
+        throw new Error('the database is down');
+      },
+    });
+    await expect(failure).rejects.toBeInstanceOf(ConfigError);
+    await expect(failure).rejects.toThrow('spark.config: redirects() failed');
+  });
+});

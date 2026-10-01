@@ -1,0 +1,17 @@
+{
+  "converters": {
+    "year": { "pattern": "[0-9]{4}", "rank": 5, "type": "integer" }
+  },
+  "redirects": [
+    {
+      "source": "/old",
+      "destination": "/new",
+      "statusCode": 308,
+      "has": [{ "type": "cookie", "key": "session" }],
+      "missing": []
+    }
+  ],
+  "rewrites": { "beforeFiles": [], "afterFiles": [], "fallback": [] },
+  "headers": [],
+  "server": { "port": 4000 }
+}
