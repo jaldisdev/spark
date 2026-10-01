@@ -37,12 +37,20 @@ export type SparkOptions = {
   routesDirectory?: string;
   /** Routes declared in code with `defineRoutes()`, relative to the project root. */
   routesFile?: string;
+  /**
+   * Where Spark writes everything it generates, relative to the project root.
+   * The production build goes to `production/`, the dev server's files to
+   * `dev/` and generated types to `types/`, so a running dev server and a
+   * production build never touch each other's output.
+   */
+  buildDirectory?: string;
 };
 
 const runtimeDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime');
 
 export default function spark(options: SparkOptions = {}): PluginOption[] {
   const rscEntry = path.join(runtimeDirectory, 'entry.rsc.js');
+  const buildDirectory = options.buildDirectory ?? '.build';
   return [
     rsc({
       entries: {
@@ -51,13 +59,41 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
         client: path.join(runtimeDirectory, 'entry.browser.js'),
       },
     }),
-    routesModule(options.routesDirectory ?? 'src/routes', options.routesFile ?? 'src/routes.ts'),
+    outputLayout(buildDirectory),
+    routesModule(
+      options.routesDirectory ?? 'src/routes',
+      options.routesFile ?? 'src/routes.ts',
+      buildDirectory,
+    ),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
     staticErrorPages(),
-    devRunner({ runtimeDirectory, rscEntry }),
+    devRunner({ runtimeDirectory, rscEntry, buildDirectory }),
   ];
+}
+
+// The Rust server finds the bundle by this layout, so Spark fixes it rather
+// than following the usual Vite output settings.
+function outputLayout(buildDirectory: string): Plugin {
+  const production = path.join(buildDirectory, 'production');
+  const environment = (name: string) => ({ build: { outDir: path.join(production, name) } });
+  return {
+    name: 'spark:output-layout',
+    config() {
+      return {
+        build: { outDir: production },
+        environments: {
+          client: environment('client'),
+          ssr: environment('ssr'),
+          rsc: environment('rsc'),
+        },
+        // A production build running beside the dev server must not count as
+        // a source change and throw away the isolates' loaded modules.
+        server: { watch: { ignored: [`**/${buildDirectory}/**`] } },
+      };
+    },
+  };
 }
 
 // Spark's own entries import React too. When the framework is linked or
@@ -153,7 +189,7 @@ async function writeIfChanged(file: string, content: string): Promise<void> {
   await writeFile(file, content);
 }
 
-function routesModule(routesDirectory: string, routesFile: string): Plugin {
+function routesModule(routesDirectory: string, routesFile: string, buildDirectory: string): Plugin {
   let directory = path.resolve(routesDirectory);
   let declarations = path.resolve(routesFile);
   let root = process.cwd();
@@ -200,7 +236,10 @@ function routesModule(routesDirectory: string, routesFile: string): Plugin {
         known.set(file.path, file.module);
       }
       const files = [...known.keys()].sort();
-      await writeIfChanged(path.join(root, '.spark/types/routes.d.ts'), routeRegistrySource(files));
+      await writeIfChanged(
+        path.resolve(root, buildDirectory, 'types/routes.d.ts'),
+        routeRegistrySource(files),
+      );
       const entries = files.map(
         (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(known.get(file))}),`,
       );
@@ -257,7 +296,9 @@ function staticErrorPages(): Plugin {
       // After the RSC plugin has built every environment and its manifests.
       order: 'post',
       async handler(builder) {
-        const outputDirectory = path.resolve(builder.config.root, builder.config.build.outDir);
+        const rscDirectory = builder.environments['rsc']?.config.build.outDir;
+        if (rscDirectory === undefined) throw new Error('the build has no rsc environment');
+        const outputDirectory = path.dirname(path.resolve(builder.config.root, rscDirectory));
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {
           renderStaticError?: (status: number) => Promise<string>;

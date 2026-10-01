@@ -115,7 +115,7 @@ export function flattenRoutes(
 
 /**
  * Every route of the application and its parameters, keyed by URL pattern.
- * Spark fills it in `.spark/types/routes.d.ts`; until then patterns are not
+ * Spark fills it in `.build/types/routes.d.ts`; until then patterns are not
  * checked.
  */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- extended by declaration merging

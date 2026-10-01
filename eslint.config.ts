@@ -27,7 +27,7 @@ export default defineConfig(
       '**/dist/**',
       '**/node_modules/**',
       '**/target/**',
-      '**/.spark/**',
+      '**/.build/**',
       // Served byte for byte by the static file tests.
       'crates/spark-framework/tests/fixtures/client/**',
     ],

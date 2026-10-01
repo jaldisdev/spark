@@ -38,6 +38,7 @@ const VERSION_PATH = '/__spark/version';
 export type DevRunnerOptions = {
   runtimeDirectory: string;
   rscEntry: string;
+  buildDirectory: string;
 };
 
 /**
@@ -45,7 +46,7 @@ export type DevRunnerOptions = {
  *
  * The server environments get a transport of their own instead of running
  * in Node, an endpoint answers the isolates' module requests, and a runner
- * bundle for the isolates is written to `.spark/dev/runner.js`.
+ * bundle for the isolates is written to `dev/runner.js` in the build directory.
  */
 export function devRunner(options: DevRunnerOptions): Plugin {
   // The endpoint hands out transformed server source, so only the isolates
@@ -146,7 +147,7 @@ async function writeRunner(
     throw new Error('the dev server is not listening on a TCP port');
   }
   const host = address.family === 'IPv6' ? `[${address.address}]` : address.address;
-  const outputDirectory = path.join(server.config.root, '.spark/dev');
+  const outputDirectory = path.resolve(server.config.root, options.buildDirectory, 'dev');
   await mkdir(outputDirectory, { recursive: true });
   await build({
     input: path.join(options.runtimeDirectory, 'dev-runner.js'),

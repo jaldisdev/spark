@@ -31,10 +31,11 @@ use spark::transport::lifecycle::init_tracing;
 const USAGE: &str = "\
 Usage: spark start [options]
 
-Serve a built application from its dist directory.
+Serve an application's production build.
 
 Options:
-  --dist <directory>     The build output (default: dist)
+  --build <directory>    Spark's build directory, whose production/ is served
+                         (default: .build)
   --host <host>          The address to listen on (default: localhost)
   --port <port>          The port to listen on (default: 3000)
   --isolates <count>     V8 isolates rendering in parallel (default: one per CPU)
@@ -43,7 +44,7 @@ Options:
 
 #[derive(Debug)]
 struct StartOptions {
-    dist: PathBuf,
+    build: PathBuf,
     host: String,
     port: u16,
     isolates: Option<usize>,
@@ -80,7 +81,7 @@ fn main() -> ExitCode {
 
 fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
     let mut options = StartOptions {
-        dist: PathBuf::from("dist"),
+        build: PathBuf::from(".build"),
         host: "localhost".to_owned(),
         port: 3000,
         isolates: None,
@@ -95,7 +96,7 @@ fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
                 .ok_or_else(|| format!("{name} needs a value"))
         };
         match flag.as_str() {
-            "--dist" => options.dist = PathBuf::from(value("--dist")?),
+            "--build" => options.build = PathBuf::from(value("--build")?),
             "--host" => options.host = value("--host")?,
             "--port" => {
                 options.port = value("--port")?
@@ -136,11 +137,12 @@ fn start(options: StartOptions) -> Result<(), String> {
     };
     init_tracing(&server.logging).map_err(|error| error.to_string())?;
 
+    let production = options.build.join("production");
     let mut builder = Spark::builder()
         .server(server)
-        .bundle(&options.dist, options.dist.join("rsc/index.js"))
-        .client_assets(options.dist.join("client"))
-        .error_pages(options.dist.join("errors"));
+        .bundle(&production, production.join("rsc/index.js"))
+        .client_assets(production.join("client"))
+        .error_pages(production.join("errors"));
     if let Some(isolates) = options.isolates {
         builder = builder.isolates(isolates);
     }

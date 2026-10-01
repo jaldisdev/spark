@@ -24,7 +24,7 @@ packages/spark-*/
 
 # Build output
 dist/
-.spark/
+.build/
 
 # Tests and benchmarks
 coverage/
