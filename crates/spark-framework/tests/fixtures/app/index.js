@@ -32,6 +32,20 @@ export default async function handler(request) {
         }),
         { headers: { 'content-type': 'text/plain' } },
       );
+    case '/slow':
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('<p>shell</p>'));
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            controller.enqueue(new TextEncoder().encode('<p>late</p>'));
+            controller.close();
+          },
+        }),
+        { headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    case '/large':
+      return new Response('spark '.repeat(1000), { headers: { 'content-type': 'image/png' } });
     case '/echo':
       return new Response(`${request.method}:${await request.text()}`);
     case '/missing':

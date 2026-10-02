@@ -31,6 +31,7 @@ use spark_transport::transport::{Dispatch, HttpRequest, HttpResponse};
 use tokio::sync::mpsc;
 
 use crate::assets::StaticAssets;
+use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::routes::{NativeRoutes, Routed};
@@ -76,8 +77,11 @@ impl Pipeline {
 impl Dispatch for Pipeline {
     async fn handle_http(&self, request: HttpRequest) -> HttpResponse {
         let request = spark_http::from_transport(request);
+        let method = request.method().clone();
+        let encodings = compression::accepted(request.headers());
         let next = Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal));
-        spark_http::into_transport(next.run(request).await)
+        let response = compression::compress(&method, &encodings, next.run(request).await);
+        spark_http::into_transport(response)
     }
 }
 

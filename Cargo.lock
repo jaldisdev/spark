@@ -4164,8 +4164,12 @@ dependencies = [
 name = "spark-framework"
 version = "0.0.0"
 dependencies = [
+ "brotli",
  "bytes",
+ "flate2",
  "http",
+ "http-body-util",
+ "httpdate",
  "percent-encoding",
  "regex",
  "reqwest",
@@ -4176,6 +4180,7 @@ dependencies = [
  "spark-router",
  "spark-runtime",
  "spark-transport",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

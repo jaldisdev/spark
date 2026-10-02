@@ -21,10 +21,12 @@
 //! application.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use http::{HeaderValue, Method, StatusCode};
 use spark_transport::files::{OpenFile, ResolvedRange};
 
+use crate::compression::{self, Encoding};
 use crate::http::{self as spark_http, Body, Request, Response};
 
 /// Files whose names carry a content hash never change under the same URL.
@@ -46,6 +48,9 @@ impl StaticAssets {
 
     /// The response for a file under the root, or `None` when the request is
     /// not for one and should go on to the application.
+    ///
+    /// A precompressed variant written by the build (`name.br`, `name.gz`) is
+    /// sent instead when the client accepts its encoding.
     pub(crate) async fn serve(&self, request: &Request) -> Option<Response> {
         let method = request.method();
         if method != Method::GET && method != Method::HEAD {
@@ -69,22 +74,48 @@ impl StaticAssets {
         };
         let content_type = file.content_type.clone();
         let last_modified = file.last_modified();
-        let size = file.size;
-        let body = if method == Method::HEAD {
-            Body::Empty
+        let compressible = compression::compressible(&content_type);
+
+        let mut response = if not_modified_since(request, file.modified) {
+            let mut response = http::Response::new(Body::Empty);
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            response
         } else {
-            match file.into_body(ResolvedRange::Full { size }).await {
-                Ok(body) => Body::File(body),
-                Err(error) => {
-                    tracing::error!(%error, "reading a static file failed");
-                    return Some(spark_http::text(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Internal Server Error\n",
-                    ));
+            let (file, encoding) = if compressible {
+                self.variant(&path, request).await.unwrap_or((file, None))
+            } else {
+                (file, None)
+            };
+            let size = file.size;
+            let body = if method == Method::HEAD {
+                Body::Empty
+            } else {
+                match file.into_body(ResolvedRange::Full { size }).await {
+                    Ok(body) => Body::File(body),
+                    Err(error) => {
+                        tracing::error!(%error, "reading a static file failed");
+                        return Some(spark_http::text(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Internal Server Error\n",
+                        ));
+                    }
                 }
+            };
+            let mut response = http::Response::new(body);
+            let headers = response.headers_mut();
+            if method == Method::HEAD {
+                // The empty body would otherwise announce a length of zero.
+                headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from(size));
             }
+            if let Some(encoding) = encoding {
+                headers.insert(
+                    http::header::CONTENT_ENCODING,
+                    HeaderValue::from_static(encoding.token()),
+                );
+            }
+            response
         };
-        let mut response = http::Response::new(body);
+
         let headers = response.headers_mut();
         if let Ok(value) = HeaderValue::from_str(&content_type) {
             headers.insert(http::header::CONTENT_TYPE, value);
@@ -93,9 +124,8 @@ impl StaticAssets {
             http::header::CACHE_CONTROL,
             HeaderValue::from_static(cache_control),
         );
-        if method == Method::HEAD {
-            // The empty body would otherwise announce a length of zero.
-            headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from(size));
+        if compressible {
+            compression::vary_on_encoding(headers);
         }
         if let Some(last_modified) =
             last_modified.and_then(|value| HeaderValue::from_str(&value).ok())
@@ -103,6 +133,27 @@ impl StaticAssets {
             headers.insert(http::header::LAST_MODIFIED, last_modified);
         }
         Some(response)
+    }
+
+    /// The best precompressed variant of `path` the client accepts.
+    async fn variant(
+        &self,
+        path: &Path,
+        request: &Request,
+    ) -> Option<(OpenFile, Option<Encoding>)> {
+        for encoding in compression::accepted(request.headers()) {
+            let mut name = path.as_os_str().to_owned();
+            name.push(".");
+            name.push(encoding.extension());
+            match OpenFile::open(PathBuf::from(name)).await {
+                Ok(file) => return Some((file, Some(encoding))),
+                Err(error) if error.is_not_found() => {}
+                Err(error) => {
+                    tracing::warn!(%error, "a precompressed static file could not be opened");
+                }
+            }
+        }
+        None
     }
 
     /// Map a URL path onto the root. Anything that could climb out of it is
@@ -119,6 +170,30 @@ impl StaticAssets {
             return None;
         }
         Some(self.root.join(relative))
+    }
+}
+
+/// Whether the client's copy, dated by `If-Modified-Since`, is still current.
+fn not_modified_since(request: &Request, modified: Option<SystemTime>) -> bool {
+    let (Some(modified), Some(since)) = (
+        modified,
+        request
+            .headers()
+            .get(http::header::IF_MODIFIED_SINCE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| httpdate::parse_http_date(value).ok()),
+    ) else {
+        return false;
+    };
+    // HTTP dates have whole seconds; the file's time is finer.
+    let seconds = |time: SystemTime| {
+        time.duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .ok()
+    };
+    match (seconds(modified), seconds(since)) {
+        (Some(modified), Some(since)) => modified <= since,
+        _ => false,
     }
 }
 

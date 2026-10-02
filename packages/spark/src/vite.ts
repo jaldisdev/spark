@@ -20,6 +20,8 @@
 import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlib, gzip } from 'node:zlib';
 
 import rsc from '@vitejs/plugin-rsc';
 import { runnerImport, type Plugin, type PluginOption } from 'vite';
@@ -346,6 +348,49 @@ function serverOnlyModules(): Plugin {
   };
 }
 
+// The server sends these instead of compressing the same files on every
+// request; the extensions are the text formats it would compress.
+const PRECOMPRESSED_EXTENSIONS = new Set([
+  '.css',
+  '.html',
+  '.js',
+  '.json',
+  '.map',
+  '.mjs',
+  '.svg',
+  '.txt',
+  '.wasm',
+  '.webmanifest',
+  '.xml',
+]);
+const PRECOMPRESS_MINIMUM = 1024;
+const compressBrotli = promisify(brotliCompress);
+const compressGzip = promisify(gzip);
+
+async function precompress(directory: string): Promise<void> {
+  for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile() || !PRECOMPRESSED_EXTENSIONS.has(path.extname(entry.name))) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const content = await readFile(file);
+    if (content.length < PRECOMPRESS_MINIMUM) continue;
+    const variants = [
+      [
+        'br',
+        await compressBrotli(content, {
+          params: {
+            [zlib.BROTLI_PARAM_QUALITY]: zlib.BROTLI_MAX_QUALITY,
+            [zlib.BROTLI_PARAM_SIZE_HINT]: content.length,
+          },
+        }),
+      ],
+      ['gz', await compressGzip(content, { level: zlib.Z_BEST_COMPRESSION })],
+    ] as const;
+    for (const [extension, compressed] of variants) {
+      if (compressed.length < content.length) await writeFile(`${file}.${extension}`, compressed);
+    }
+  }
+}
+
 const STATIC_ERROR_STATUSES = [500, 503];
 
 // Pages the server sends when the JavaScript runtime cannot answer at all are
@@ -365,6 +410,7 @@ function buildOutput(loaded: LoadedConfig): Plugin {
           path.join(outputDirectory, 'config.json'),
           serverConfigSource(loadedConfig(loaded)),
         );
+        await precompress(path.join(outputDirectory, 'client'));
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {
           renderStaticError?: (status: number) => Promise<string>;
