@@ -127,6 +127,19 @@ pub enum RuntimeError {
     NoHandler,
     #[error("the entry module's routeFiles export is not a list of paths: {0}")]
     RouteFiles(String),
+    #[error("the entry module's middleware export is not plain data: {0}")]
+    Middleware(String),
+}
+
+/// What the entry module tells the server about the application, besides its
+/// handler.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EntryExports {
+    /// `routeFiles`: the route files, relative to the routes directory.
+    pub route_files: Option<Vec<String>>,
+    /// `middleware`: how the application's global middleware is matched,
+    /// for the framework to read.
+    pub middleware: Option<serde_json::Value>,
 }
 
 /// One V8 isolate with Spark's web-standard global scope installed.
@@ -137,7 +150,7 @@ pub struct SparkRuntime {
     runtime: JsRuntime,
     serve: v8::Global<v8::Function>,
     handler: Option<v8::Global<v8::Value>>,
-    route_files: Option<Vec<String>>,
+    exports: EntryExports,
     heap_exhausted: Arc<AtomicBool>,
 }
 
@@ -206,7 +219,7 @@ impl SparkRuntime {
             runtime,
             serve,
             handler: None,
-            route_files: None,
+            exports: EntryExports::default(),
             heap_exhausted,
         })
     }
@@ -214,7 +227,11 @@ impl SparkRuntime {
     /// The route files the entry module listed in its `routeFiles` export,
     /// relative to the routes directory.
     pub fn route_files(&self) -> Option<&[String]> {
-        self.route_files.as_deref()
+        self.exports.route_files.as_deref()
+    }
+
+    pub fn exports(&self) -> &EntryExports {
+        &self.exports
     }
 
     /// Decrement `load` whenever a dispatched request finishes responding, or
@@ -266,7 +283,7 @@ impl SparkRuntime {
         evaluation.await?;
 
         let namespace = self.runtime.get_module_namespace(module)?;
-        let (handler, route_files) = {
+        let (handler, exports) = {
             deno_core::scope!(scope, &mut self.runtime);
             let namespace = v8::Local::new(scope, namespace);
             let key = v8::String::new(scope, "default").map(Into::into);
@@ -287,10 +304,24 @@ impl SparkRuntime {
                 ),
                 _ => None,
             };
-            (handler, route_files)
+            let key = v8::String::new(scope, "middleware").map(Into::into);
+            let middleware = match key.and_then(|key| namespace.get(scope, key)) {
+                Some(value) if !value.is_undefined() => Some(
+                    deno_core::serde_v8::from_v8::<serde_json::Value>(scope, value)
+                        .map_err(|error| RuntimeError::Middleware(error.to_string()))?,
+                ),
+                _ => None,
+            };
+            (
+                handler,
+                EntryExports {
+                    route_files,
+                    middleware,
+                },
+            )
         };
         self.handler = Some(handler);
-        self.route_files = route_files;
+        self.exports = exports;
         Ok(())
     }
 

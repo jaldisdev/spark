@@ -31,6 +31,7 @@ declare const __SPARK_RSC_ENTRY__: string;
 type EntryModule = {
   default: (request: Request, context?: unknown) => Promise<Response>;
   routeFiles: string[];
+  middleware: unknown;
 };
 
 function createRunner(environment: string): ModuleRunner {
@@ -101,6 +102,10 @@ export default async function handler(request: Request, context?: unknown): Prom
   return entry.default(request, context);
 }
 
+const loaded = await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__);
+
 /** Read once by the server when it builds the route tree. */
-export const routeFiles = (await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__))
-  .routeFiles;
+export const routeFiles = loaded.routeFiles;
+
+/** Read once by the server, which matches requests to the global middleware. */
+export const middleware = loaded.middleware;

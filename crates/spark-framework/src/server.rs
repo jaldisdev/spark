@@ -19,11 +19,13 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::task::JoinHandle;
 
-use spark_runtime::command::{Plugin, PluginError, Plugins};
+use spark_runtime::command::{
+    Command, CommandCall, CommandError, Plugin, PluginError, Plugins, Signature,
+};
 use spark_runtime::{PoolConfig, PoolError, RuntimePool};
 use spark_transport::config::{ConfigError, ServerConfig};
 use spark_transport::lifecycle::drain::{DrainCoordinator, DrainOutcome};
@@ -33,10 +35,10 @@ use spark_transport::transport::tls::{TlsError, TlsMaterial};
 
 use crate::assets::StaticAssets;
 use crate::config::{AppConfig, AppConfigError};
-use crate::dispatch::{ErrorPages, Pipeline};
+use crate::dispatch::{Application, ErrorPages, Pipeline};
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
-use crate::rules::{RuleError, Rules};
+use crate::rules::{MiddlewareMatchers, RuleError, Rules};
 use http::Method;
 use spark_router::manifest::{ManifestError, discover};
 use spark_router::resolve::{Resolver, ResolverError};
@@ -95,6 +97,35 @@ pub enum ServeError {
 }
 
 pub struct Spark;
+
+/// The route tree, for the framework's own commands; filled in once the
+/// isolates have reported the application's route files.
+#[derive(Clone, Default)]
+struct RouteLookup(Arc<OnceLock<Arc<Resolver>>>);
+
+/// Commands the framework's JavaScript calls itself, as `spark:plugin/spark`.
+fn framework_plugin(routes: &RouteLookup) -> Plugin {
+    let resolve = Command {
+        name: "resolve",
+        // Middleware that rewrites asks which route the new path leads to.
+        call: CommandCall::Sync(Arc::new(|context, parameters| {
+            let lookup = context.state::<RouteLookup>()?;
+            let path = match parameters.first() {
+                Some(serde_json::Value::String(path)) => path.clone(),
+                _ => return Err(CommandError::new("resolve takes a path")),
+            };
+            let plan = lookup.0.get().and_then(|resolver| resolver.resolve(&path));
+            serde_json::to_value(plan).map_err(|error| {
+                CommandError::new(format!("the plan could not be serialized: {error}"))
+            })
+        })),
+        signature: Signature {
+            parameters: vec![("path".to_owned(), "string".to_owned())],
+            returns: "unknown".to_owned(),
+        },
+    };
+    Plugin::new("spark").state(routes.clone()).command(resolve)
+}
 
 impl Spark {
     pub fn builder() -> SparkBuilder {
@@ -237,7 +268,10 @@ impl SparkBuilder {
         }
         let routes = NativeRoutes::new(self.routes, &converters)?;
         let rules = Rules::new(&self.config, &converters)?;
-        let plugins = Plugins::new(self.plugins)?;
+        let routes_lookup = RouteLookup::default();
+        let mut plugins = self.plugins;
+        plugins.push(framework_plugin(&routes_lookup));
+        let plugins = Plugins::new(plugins)?;
         if let Some(path) = &self.declarations {
             write_declarations(path, &plugins).await?;
         }
@@ -251,10 +285,18 @@ impl SparkBuilder {
         let resolver = match pool.route_files() {
             Some(files) => {
                 let manifest = discover(files.iter().map(String::as_str), &converters)?;
-                Some(Resolver::new(&manifest)?)
+                let resolver = Arc::new(Resolver::new(&manifest)?);
+                if routes_lookup.0.set(Arc::clone(&resolver)).is_err() {
+                    return Err(ServeError::Startup(
+                        "the route tree was built twice".to_owned(),
+                    ));
+                }
+                Some(resolver)
             }
             None => None,
         };
+        let middleware_matchers =
+            MiddlewareMatchers::new(pool.exports().middleware.as_ref(), &converters)?;
 
         let tls = server.tls.as_ref().map(TlsMaterial::load).transpose()?;
         let sockets = accept::bind(&server)?;
@@ -268,12 +310,15 @@ impl SparkBuilder {
         let drain = DrainCoordinator::new(server.drain_timeout);
         let dispatch = Pipeline::new(
             self.middleware,
-            assets,
-            routes,
-            resolver,
-            rules,
-            errors,
-            Arc::new(pool),
+            Application {
+                errors,
+                assets,
+                routes,
+                resolver,
+                rules,
+                middleware_matchers,
+                pool: Arc::new(pool),
+            },
         );
         let serving = tokio::spawn(accept::serve(
             sockets,

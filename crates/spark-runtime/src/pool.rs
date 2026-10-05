@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::bridge::{BridgeRequest, PendingResponse, RequestBody};
-use crate::runtime::{RuntimeSettings, SparkRuntime, TerminationHandle};
+use crate::runtime::{EntryExports, RuntimeSettings, SparkRuntime, TerminationHandle};
 
 /// How often the watchdog looks at the isolates.
 const WATCHDOG_INTERVAL: Duration = Duration::from_millis(100);
@@ -115,7 +115,7 @@ struct Worker {
 
 pub struct RuntimePool {
     workers: Vec<Worker>,
-    route_files: Option<Vec<String>>,
+    exports: EntryExports,
     next: AtomicUsize,
     watchdog: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
@@ -131,11 +131,11 @@ impl RuntimePool {
         }
         let epoch = Instant::now();
         let mut workers = Vec::with_capacity(config.size);
-        let mut route_files = None;
+        let mut exports = EntryExports::default();
         for index in 0..config.size {
-            let (worker, files) = spawn_worker(index, config, epoch)?;
+            let (worker, loaded) = spawn_worker(index, config, epoch)?;
             workers.push(worker);
-            route_files = route_files.or(files);
+            exports = loaded;
         }
 
         let stopping = Arc::new(AtomicBool::new(false));
@@ -157,7 +157,7 @@ impl RuntimePool {
 
         Ok(Self {
             workers,
-            route_files,
+            exports,
             next: AtomicUsize::new(0),
             watchdog: Some(watchdog),
             stopping,
@@ -166,7 +166,12 @@ impl RuntimePool {
 
     /// The route files the application's entry module listed.
     pub fn route_files(&self) -> Option<&[String]> {
-        self.route_files.as_deref()
+        self.exports.route_files.as_deref()
+    }
+
+    /// Everything the application's entry module exported for the server.
+    pub fn exports(&self) -> &EntryExports {
+        &self.exports
     }
 
     pub fn size(&self) -> usize {
@@ -292,13 +297,11 @@ fn elapsed_millis(epoch: Instant) -> u64 {
     u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-type RouteFiles = Option<Vec<String>>;
-
 fn spawn_worker(
     index: usize,
     config: &PoolConfig,
     epoch: Instant,
-) -> Result<(Worker, RouteFiles), PoolError> {
+) -> Result<(Worker, EntryExports), PoolError> {
     let (jobs, receiver) = mpsc::unbounded_channel();
     let (ready, started) = std::sync::mpsc::channel();
     let health = Arc::new(Health::default());
@@ -333,7 +336,7 @@ fn run_worker(
     health: &Health,
     epoch: Instant,
     mut receiver: mpsc::UnboundedReceiver<Job>,
-    ready: &std::sync::mpsc::Sender<Result<RouteFiles, String>>,
+    ready: &std::sync::mpsc::Sender<Result<EntryExports, String>>,
 ) {
     let executor = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -356,7 +359,7 @@ fn run_worker(
                 return;
             }
         };
-        report_startup(ready, Ok(runtime.route_files().map(<[String]>::to_vec)));
+        report_startup(ready, Ok(runtime.exports().clone()));
         loop {
             match serve_jobs(&mut runtime, &mut receiver, health, epoch).await {
                 Outcome::Closed => break,
@@ -409,8 +412,8 @@ async fn replace(index: usize, config: &PoolConfig, health: &Health) -> SparkRun
 }
 
 fn report_startup(
-    ready: &std::sync::mpsc::Sender<Result<RouteFiles, String>>,
-    outcome: Result<RouteFiles, String>,
+    ready: &std::sync::mpsc::Sender<Result<EntryExports, String>>,
+    outcome: Result<EntryExports, String>,
 ) {
     if ready.send(outcome).is_err() {
         tracing::error!("the pool stopped waiting for an isolate to start");

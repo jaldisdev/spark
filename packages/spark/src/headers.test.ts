@@ -51,12 +51,12 @@ describe('headers and cookies', () => {
     });
   });
 
-  it('may only be changed by actions and route handlers', async () => {
+  it('may only be changed by middleware, actions and route handlers', async () => {
     await within('render', async () => {
       const jar = await cookies();
       expect(() => {
         jar.set('theme', 'light');
-      }).toThrow('server action or route handler');
+      }).toThrow('middleware, a server action or a route handler');
     });
   });
 

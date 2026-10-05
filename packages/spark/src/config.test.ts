@@ -26,6 +26,7 @@ describe('resolveConfig', () => {
     expect(await resolveConfig(undefined)).toEqual({
       routesDirectory: 'src/routes',
       routesFile: 'src/routes.ts',
+      middleware: undefined,
       server: {
         converters: {},
         redirects: [],
@@ -92,8 +93,35 @@ describe('resolveConfig', () => {
       'headers[0].headers[0].value',
     ],
     [{ server: { port: 70000 } }, 'server.port'],
+    [{ middleware: [{ module: './auth.ts', matcher: [] }] }, 'middleware[0].matcher'],
+    [{ middleware: [{ module: './auth.ts', matcher: 'account' }] }, 'middleware[0].matcher'],
   ])('rejects %j', async (config, message) => {
     await expect(resolveConfig(config)).rejects.toThrow(message);
+  });
+
+  it('normalises the middleware stack', async () => {
+    const { middleware } = await resolveConfig({
+      middleware: [
+        './src/timing.ts',
+        {
+          module: './src/auth.ts',
+          matcher: [
+            '/account/[[...rest]]',
+            { source: '/admin', has: [{ type: 'cookie', key: 'staff' }] },
+          ],
+        },
+      ],
+    });
+    expect(middleware).toEqual([
+      { module: './src/timing.ts', matcher: undefined },
+      {
+        module: './src/auth.ts',
+        matcher: [
+          { source: '/account/[[...rest]]', has: [], missing: [] },
+          { source: '/admin', has: [{ type: 'cookie', key: 'staff' }], missing: [] },
+        ],
+      },
+    ]);
   });
 
   it('names the function that failed', async () => {

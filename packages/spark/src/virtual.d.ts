@@ -17,6 +17,17 @@
 // limitations under the License.
 //
 
+declare module 'virtual:spark/middleware' {
+  /** The global middleware stack, outermost first. */
+  export const entries: {
+    /** How the stack names the module, for messages. */
+    name: string;
+    module: Record<string, unknown>;
+    /** The matcher the configuration gave, already checked and normalised. */
+    matcher: { source: string; has: unknown[]; missing: unknown[] }[] | undefined;
+  }[];
+}
+
 declare module 'virtual:spark/routes' {
   /** Convention files under the routes directory, relative to it. */
   export const files: string[];

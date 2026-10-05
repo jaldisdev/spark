@@ -84,6 +84,24 @@ export type HeaderRule = {
   missing?: Condition[];
 };
 
+/**
+ * Which requests a middleware runs for: patterns written like routes
+ * (`/account/[[...rest]]`), optionally with conditions. A request matching
+ * any entry runs it.
+ */
+export type MatcherEntry = string | { source: string; has?: Condition[]; missing?: Condition[] };
+export type Matcher = MatcherEntry | MatcherEntry[];
+
+/** A matcher entry with its conditions spelled out, as the server reads it. */
+export type NormalizedMatcher = { source: string; has: Condition[]; missing: Condition[] };
+
+/**
+ * A global middleware module: a path relative to the project root or a
+ * package (`@jaldis/spark/middleware/…`). `matcher` replaces the one the
+ * module exports.
+ */
+export type MiddlewareEntry = string | { module: string; matcher?: Matcher };
+
 type Resolvable<T> = T | (() => T | Promise<T>);
 
 export type SparkConfig = {
@@ -96,6 +114,11 @@ export type SparkConfig = {
   /** A list is the same as `{ afterFiles: list }`. */
   rewrites?: Resolvable<Rewrite[] | RewritePhases>;
   headers?: Resolvable<HeaderRule[]>;
+  /**
+   * The global middleware stack, outermost first. When set, `src/middleware.ts`
+   * is not loaded.
+   */
+  middleware?: MiddlewareEntry[];
   /** Defaults for `spark start`; its options take precedence. */
   server?: {
     host?: string;
@@ -128,6 +151,8 @@ export type ServerConfig = {
 export type ResolvedConfig = {
   routesDirectory: string;
   routesFile: string;
+  /** `undefined` when the configuration leaves the stack to `src/middleware.ts`. */
+  middleware: { module: string; matcher: NormalizedMatcher[] | undefined }[] | undefined;
   server: ServerConfig;
 };
 
@@ -369,6 +394,40 @@ function serverSettings(value: unknown): ServerConfig['server'] {
   };
 }
 
+/** A middleware matcher in the form the server reads; errors name `where`. */
+export function normalizeMatcher(value: unknown, where: string): NormalizedMatcher[] {
+  const entries = Array.isArray(value) ? value : [value];
+  if (entries.length === 0) fail(where, 'must list at least one pattern');
+  return entries.map((entry, index) => {
+    const at = Array.isArray(value) ? `${where}[${String(index)}]` : where;
+    if (typeof entry === 'string') return { source: path(entry, at), has: [], missing: [] };
+    const matcher = record(entry, at);
+    checkKeys(matcher, at, ['source', 'has', 'missing']);
+    return {
+      source: path(matcher['source'], `${at}.source`),
+      has: conditions(matcher['has'], `${at}.has`),
+      missing: conditions(matcher['missing'], `${at}.missing`),
+    };
+  });
+}
+
+function middlewareStack(value: unknown): ResolvedConfig['middleware'] {
+  if (value === undefined) return undefined;
+  return list(value, 'middleware').map((entry, index) => {
+    const at = `middleware[${String(index)}]`;
+    if (typeof entry === 'string') return { module: string(entry, at), matcher: undefined };
+    const settings = record(entry, at);
+    checkKeys(settings, at, ['module', 'matcher']);
+    return {
+      module: string(settings['module'], `${at}.module`),
+      matcher:
+        settings['matcher'] === undefined
+          ? undefined
+          : normalizeMatcher(settings['matcher'], `${at}.matcher`),
+    };
+  });
+}
+
 /**
  * Check a configuration as `spark.config.ts` exported it, run its functions
  * and fill in defaults. Errors name the setting at fault.
@@ -382,11 +441,13 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'redirects',
     'rewrites',
     'headers',
+    'middleware',
     'server',
   ]);
   return {
     routesDirectory: optionalString(config['routesDirectory'], 'routesDirectory') ?? 'src/routes',
     routesFile: optionalString(config['routesFile'], 'routesFile') ?? 'src/routes.ts',
+    middleware: middlewareStack(config['middleware']),
     server: {
       converters: converters(config['converters']),
       redirects: redirects(await resolve(config['redirects'], 'redirects')),

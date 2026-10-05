@@ -54,6 +54,7 @@ import {
   type PlanSlot,
   type ServerContext,
 } from './plan.js';
+import { runMiddleware } from './middleware.js';
 import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
 
@@ -566,9 +567,16 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
 export default function handler(request: Request, context: ServerContext = {}): Promise<Response> {
   const store = createRequestStore(request);
   return requestStorage.run(store, () =>
-    failures.run([], async () => withCookies(await respond(request, context, store), store)),
+    failures.run([], async () => {
+      const response = await runMiddleware(request, context, store, load, (routed, routedContext) =>
+        respond(routed, routedContext, store),
+      );
+      return withCookies(response, store);
+    }),
   );
 }
+
+export { middlewareMatchers as middleware } from './middleware.js';
 
 /**
  * Whether a state-changing request comes from a page of this site. Browsers

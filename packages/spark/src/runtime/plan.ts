@@ -62,6 +62,8 @@ export type ServerContext = {
    * the browser shows; the route and its search parameters come from here.
    */
   rewrite?: string;
+  /** The global middleware this request goes through, by position in the stack. */
+  middleware?: number[];
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

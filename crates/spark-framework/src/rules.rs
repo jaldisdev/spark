@@ -749,3 +749,88 @@ fn compile_rewrite(
     )?;
     Ok(rule)
 }
+
+/// One entry of the bundle's `middleware` export.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MiddlewareEntry {
+    /// `None` matches every request that reaches the application.
+    matcher: Option<Vec<MatcherEntry>>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatcherEntry {
+    source: String,
+    #[serde(default)]
+    has: Vec<Condition>,
+    #[serde(default)]
+    missing: Vec<Condition>,
+}
+
+/// Which of the application's global middleware a request goes through,
+/// decided here so a request skips the ones whose matchers exclude it.
+#[derive(Default)]
+pub(crate) struct MiddlewareMatchers {
+    entries: Vec<Option<Vec<Rule>>>,
+}
+
+impl MiddlewareMatchers {
+    pub(crate) fn new(
+        exported: Option<&serde_json::Value>,
+        converters: &Converters,
+    ) -> Result<Self, RuleError> {
+        let Some(exported) = exported else {
+            return Ok(Self::default());
+        };
+        let entries: Vec<MiddlewareEntry> =
+            serde_json::from_value(exported.clone()).map_err(|error| {
+                rule_error("middleware", format!("is not a list of matchers: {error}"))
+            })?;
+        let entries = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                entry
+                    .matcher
+                    .as_ref()
+                    .map(|matchers| {
+                        matchers
+                            .iter()
+                            .enumerate()
+                            .map(|(position, matcher)| {
+                                let setting = format!("middleware[{index}].matcher[{position}]");
+                                Rule::compile(
+                                    &setting,
+                                    &matcher.source,
+                                    &matcher.has,
+                                    &matcher.missing,
+                                    converters,
+                                )
+                                .map(|(rule, _)| rule)
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { entries })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The positions of the middleware that apply, in order.
+    pub(crate) fn matching(&self, facts: &Facts) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, rules)| match rules {
+                None => true,
+                Some(rules) => rules.iter().any(|rule| rule.matches(facts).is_some()),
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+}

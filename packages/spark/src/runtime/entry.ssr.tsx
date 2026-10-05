@@ -22,6 +22,7 @@ import { use, type ReactNode } from 'react';
 import type { ReactFormState } from 'react-dom/client';
 import { renderToReadableStream, renderToString } from 'react-dom/server.edge';
 
+import { interruptOf } from '../interrupts.js';
 import { InsertedHTMLProvider, type InsertedHTML } from './inserted-html.js';
 import type { Payload } from './payload.js';
 import { injectRscPayload } from './rsc-payload.js';
@@ -52,6 +53,12 @@ export async function renderHtml(
   const html = await renderToReadableStream(<Root />, {
     bootstrapModules: [getClientEntryUrl()],
     formState: (options.formState ?? null) as ReactFormState | null,
+    onError(error: unknown) {
+      // An interrupt (notFound(), redirect() …) reaches HTML rendering as the
+      // error of the component that threw it, and the server component
+      // render has already decided the response it leads to.
+      if (interruptOf(error) === undefined) console.error(error);
+    },
   });
   return html.pipeThrough(injectRscPayload(forBrowser, inserted));
 }

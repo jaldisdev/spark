@@ -64,6 +64,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     configuration(loaded, options.configFile ?? 'spark.config.ts', buildDirectory),
     outputLayout(buildDirectory),
     routesModule(loaded, buildDirectory),
+    middlewareModule(loaded),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
@@ -167,6 +168,90 @@ function singleReact(): Plugin {
       return {
         resolve: { dedupe: ['react', 'react-dom', 'react-server-dom-webpack'] },
       };
+    },
+  };
+}
+
+const MIDDLEWARE_MODULE = 'virtual:spark/middleware';
+const RESOLVED_MIDDLEWARE_MODULE = `\0${MIDDLEWARE_MODULE}`;
+const MIDDLEWARE_FILES = ['src/middleware.ts', 'src/middleware.tsx', 'src/middleware.js'];
+
+async function firstExisting(
+  root: string,
+  candidates: readonly string[],
+): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    const file = path.resolve(root, candidate);
+    if (await exists(file)) return file;
+  }
+  return undefined;
+}
+
+/** What to import for a configured module: paths are relative to the project, anything else names a package. */
+function specifierOf(root: string, module: string): string {
+  return module.startsWith('.') || path.isAbsolute(module) ? path.resolve(root, module) : module;
+}
+
+// The global middleware stack: the configured list, or `src/middleware.ts`
+// when there is none. Each module is imported statically so the bundle can
+// report every matcher to the server when it loads.
+function middlewareModule(loaded: LoadedConfig): Plugin {
+  let root = process.cwd();
+  return {
+    name: 'spark:middleware',
+    async configResolved(config) {
+      root = config.root;
+      const configured = loadedConfig(loaded).middleware;
+      const file = await firstExisting(root, MIDDLEWARE_FILES);
+      const listed = configured?.some((entry) => specifierOf(root, entry.module) === file) === true;
+      if (configured !== undefined && file !== undefined && !listed) {
+        config.logger.warn(
+          `spark: ${path.relative(root, file)} is not loaded because spark.config sets the middleware stack`,
+        );
+      }
+    },
+    configureServer(server) {
+      const changed = (file: string): void => {
+        if (!MIDDLEWARE_FILES.some((candidate) => path.resolve(root, candidate) === file)) return;
+        for (const environment of Object.values(server.environments)) {
+          const module = environment.moduleGraph.getModuleById(RESOLVED_MIDDLEWARE_MODULE);
+          if (module !== undefined) environment.moduleGraph.invalidateModule(module);
+        }
+      };
+      server.watcher.on('add', changed);
+      server.watcher.on('unlink', changed);
+    },
+    resolveId(id) {
+      return id === MIDDLEWARE_MODULE ? RESOLVED_MIDDLEWARE_MODULE : undefined;
+    },
+    async load(id) {
+      if (id !== RESOLVED_MIDDLEWARE_MODULE) return undefined;
+      const configured = loadedConfig(loaded).middleware;
+      let stack: { name: string; specifier: string; matcher: unknown }[];
+      if (configured === undefined) {
+        const file = await firstExisting(root, MIDDLEWARE_FILES);
+        stack =
+          file === undefined
+            ? []
+            : [{ name: path.relative(root, file), specifier: file, matcher: undefined }];
+      } else {
+        stack = configured.map((entry) => ({
+          name: entry.module,
+          specifier: specifierOf(root, entry.module),
+          matcher: entry.matcher,
+        }));
+      }
+      const imports = stack.map(
+        (entry, index) =>
+          `import * as middleware${String(index)} from ${JSON.stringify(entry.specifier)};`,
+      );
+      const entries = stack.map(
+        (entry, index) =>
+          `  { name: ${JSON.stringify(entry.name)}, module: middleware${String(index)}, matcher: ${
+            entry.matcher === undefined ? 'undefined' : JSON.stringify(entry.matcher)
+          } },`,
+      );
+      return [...imports, `export const entries = [\n${entries.join('\n')}\n];`, ''].join('\n');
     },
   };
 }

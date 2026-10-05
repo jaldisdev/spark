@@ -35,7 +35,7 @@ use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::routes::{NativeRoutes, Routed};
-use crate::rules::{Facts, Phase, Rules};
+use crate::rules::{Facts, MiddlewareMatchers, Phase, Rules};
 use spark_router::resolve::Resolver;
 
 /// How many request body chunks may wait for the handler to pull them.
@@ -51,25 +51,10 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
-    pub(crate) fn new(
-        middleware: Vec<Arc<dyn Middleware>>,
-        assets: Option<StaticAssets>,
-        routes: NativeRoutes,
-        resolver: Option<Resolver>,
-        rules: Rules,
-        errors: ErrorPages,
-        pool: Arc<RuntimePool>,
-    ) -> Self {
+    pub(crate) fn new(middleware: Vec<Arc<dyn Middleware>>, application: Application) -> Self {
         Self {
             middleware: middleware.into(),
-            terminal: Arc::new(Application {
-                errors,
-                assets,
-                routes,
-                resolver,
-                rules,
-                pool,
-            }),
+            terminal: Arc::new(application),
         }
     }
 }
@@ -129,14 +114,17 @@ impl ErrorPages {
     }
 }
 
-struct Application {
-    errors: ErrorPages,
-    assets: Option<StaticAssets>,
-    routes: NativeRoutes,
+/// Everything inside the Rust middleware.
+pub(crate) struct Application {
+    pub(crate) errors: ErrorPages,
+    pub(crate) assets: Option<StaticAssets>,
+    pub(crate) routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
-    resolver: Option<Resolver>,
-    rules: Rules,
-    pool: Arc<RuntimePool>,
+    pub(crate) resolver: Option<Arc<Resolver>>,
+    pub(crate) rules: Rules,
+    /// The application's global JavaScript middleware, by position.
+    pub(crate) middleware_matchers: MiddlewareMatchers,
+    pub(crate) pool: Arc<RuntimePool>,
 }
 
 /// The URL a request arrived with, kept when a rewrite changes its URI: the
@@ -267,18 +255,34 @@ impl Application {
     async fn render(&self, request: Request) -> Response {
         let path = request.uri().path().to_owned();
         let mut bridged = describe(&request);
-        let rewritten = request.extensions().get::<Rewritten>().map(|_| {
-            request
+        let original = request.extensions().get::<Rewritten>();
+        let mut context = serde_json::Map::new();
+        if let Some(resolver) = &self.resolver {
+            context.insert(
+                "route".to_owned(),
+                serde_json::json!(resolver.resolve(&path)),
+            );
+        }
+        if original.is_some() {
+            let target = request
                 .uri()
                 .path_and_query()
-                .map_or("/", http::uri::PathAndQuery::as_str)
-        });
-        if let Some(resolver) = &self.resolver {
-            let route = resolver.resolve(&path);
-            let context = match rewritten {
-                Some(target) => serde_json::json!({ "route": route, "rewrite": target }),
-                None => serde_json::json!({ "route": route }),
-            };
+                .map_or("/", http::uri::PathAndQuery::as_str);
+            context.insert("rewrite".to_owned(), serde_json::json!(target));
+        }
+        if !self.middleware_matchers.is_empty() {
+            // Middleware matches the URL the browser asked for, as it sees it.
+            let mut facts = Facts::of(&request);
+            if let Some(original) = original {
+                facts.path = original.original.path().to_owned();
+                facts.query = original.original.query().map(str::to_owned);
+            }
+            context.insert(
+                "middleware".to_owned(),
+                serde_json::json!(self.middleware_matchers.matching(&facts)),
+            );
+        }
+        if !context.is_empty() {
             match serde_json::to_string(&context) {
                 Ok(context) => bridged.context = Some(context),
                 Err(error) => {

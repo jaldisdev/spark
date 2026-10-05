@@ -24,8 +24,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { PageLocation } from './payload.js';
 
-/** What may happen at this point of the request: only actions and route handlers may set cookies. */
-export type RequestPhase = 'render' | 'action' | 'handler';
+/**
+ * What may happen at this point of the request: only middleware, actions and
+ * route handlers may set cookies.
+ */
+export type RequestPhase = 'middleware' | 'render' | 'action' | 'handler';
 
 export type RequestStore = {
   request: Request;

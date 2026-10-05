@@ -100,7 +100,7 @@ export function cookies(): Promise<Cookies> {
   const mutable = (method: string): void => {
     if (store.phase === 'render') {
       throw new Error(
-        `cookies().${method}() can only be called in a server action or route handler: a page's headers are sent before it finishes rendering`,
+        `cookies().${method}() can only be called in middleware, a server action or a route handler: a page's headers are sent before it finishes rendering`,
       );
     }
   };
