@@ -33,6 +33,7 @@ describe('resolveConfig', () => {
         rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
         headers: [],
         server: {},
+        kv: {},
       },
     });
   });

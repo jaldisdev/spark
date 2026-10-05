@@ -26,6 +26,7 @@ spark-transport.workspace = true
 spark-runtime.workspace = true
 spark-macros.workspace = true
 spark-router.workspace = true
+spark-kv.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true

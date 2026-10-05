@@ -119,6 +119,10 @@ export type SparkConfig = {
    * is not loaded.
    */
   middleware?: MiddlewareEntry[];
+  kv?: {
+    /** Put before every key, so applications can share one Redis server. Defaults to `spark:`. */
+    prefix?: string;
+  };
   /** Defaults for `spark start`; its options take precedence. */
   server?: {
     host?: string;
@@ -145,6 +149,7 @@ export type ServerConfig = {
   rewrites: Required<{ [Phase in keyof RewritePhases]: Required<Rewrite>[] }>;
   headers: Required<HeaderRule>[];
   server: { host?: string; port?: number; isolates?: number };
+  kv: { prefix?: string };
 };
 
 /** The configuration with every setting checked and defaulted. */
@@ -380,6 +385,14 @@ function headerRules(value: unknown): ServerConfig['headers'] {
   });
 }
 
+function kvSettings(value: unknown): ServerConfig['kv'] {
+  if (value === undefined) return {};
+  const settings = record(value, 'kv');
+  checkKeys(settings, 'kv', ['prefix']);
+  const prefix = optionalString(settings['prefix'], 'kv.prefix');
+  return prefix === undefined ? {} : { prefix };
+}
+
 function serverSettings(value: unknown): ServerConfig['server'] {
   if (value === undefined) return {};
   const settings = record(value, 'server');
@@ -442,6 +455,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'rewrites',
     'headers',
     'middleware',
+    'kv',
     'server',
   ]);
   return {
@@ -454,6 +468,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       rewrites: rewrites(await resolve(config['rewrites'], 'rewrites')),
       headers: headerRules(await resolve(config['headers'], 'headers')),
       server: serverSettings(config['server']),
+      kv: kvSettings(config['kv']),
     },
   };
 }

@@ -26,6 +26,7 @@ use std::process::ExitCode;
 
 use spark::Spark;
 use spark::config::AppConfig;
+use spark::kv::Kv;
 use spark::transport::config::{BindAddress, HttpVersion, ServerConfig, TlsSettings};
 use spark::transport::lifecycle::init_tracing;
 
@@ -42,6 +43,8 @@ Options:
   --port <port>          The port to listen on (default: 3000)
   --isolates <count>     V8 isolates rendering in parallel (default: one per CPU)
   --tls <cert> <key>     Terminate TLS and offer HTTP/3 as well
+  --kv <url>             The Redis server the instances share (default:
+                         $SPARK_KV_URL, else memory for this instance only)
 
 --host, --port and --isolates default to the server settings in
 spark.config.ts when it has them.
@@ -58,6 +61,7 @@ struct StartOptions {
     port: Option<u16>,
     isolates: Option<usize>,
     tls: Option<(PathBuf, PathBuf)>,
+    kv: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -104,6 +108,7 @@ fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
         port: None,
         isolates: None,
         tls: None,
+        kv: None,
     };
     let mut remaining = arguments.iter();
     while let Some(flag) = remaining.next() {
@@ -130,6 +135,7 @@ fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
                         .map_err(|error| format!("--isolates: {error}"))?,
                 );
             }
+            "--kv" => options.kv = Some(value("--kv")?),
             "--tls" => {
                 let certificate = value("--tls")?;
                 let key = value("--tls")?;
@@ -166,8 +172,33 @@ fn start(options: StartOptions) -> Result<(), String> {
     };
     init_tracing(&server.logging).map_err(|error| error.to_string())?;
 
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let kv_url = options.kv.or_else(|| std::env::var("SPARK_KV_URL").ok());
+    let kv = match kv_url {
+        Some(url) => {
+            let kv = executor
+                .block_on(Kv::connect(&url))
+                .map_err(|error| error.to_string())?;
+            tracing::info!("using the shared key-value store");
+            kv
+        }
+        None => {
+            tracing::info!(
+                "no key-value store configured; keeping data in memory for this instance"
+            );
+            Kv::memory()
+        }
+    };
+    let kv = match &config.kv.prefix {
+        Some(prefix) => kv.with_prefix(prefix),
+        None => kv,
+    };
     let mut builder = Spark::builder()
         .server(server)
+        .kv(kv)
         .config(config)
         .bundle(&production, production.join("rsc/index.js"))
         .client_assets(production.join("client"))
@@ -176,10 +207,6 @@ fn start(options: StartOptions) -> Result<(), String> {
         builder = builder.isolates(isolates);
     }
 
-    let executor = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
     executor
         .block_on(builder.serve())
         .map(|_| ())

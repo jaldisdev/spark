@@ -15,6 +15,7 @@ spark-transport = { path = "crates/spark-transport", version = "0.0.0" }
 spark-runtime = { path = "crates/spark-runtime", version = "0.0.0" }
 spark-macros = { path = "crates/spark-macros", version = "0.0.0" }
 spark-router = { path = "crates/spark-router", version = "0.0.0" }
+spark-kv = { path = "crates/spark-kv", version = "0.0.0" }
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["full"] }
@@ -53,6 +54,9 @@ prometheus = { version = "0.14.0", default-features = false }
 # Routing
 regex = "1.12.3"
 percent-encoding = "2.3.2"
+
+# Key-value storage
+redis = { version = "1.5.0", default-features = false, features = ["tokio-comp", "connection-manager"] }
 
 # Compression
 brotli = "9.1.5"

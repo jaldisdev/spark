@@ -69,6 +69,17 @@ pub struct AppConfig {
     pub headers: Vec<HeaderRule>,
     #[serde(default)]
     pub server: ServerDefaults,
+    #[serde(default)]
+    pub kv: KvSettings,
+}
+
+/// How the application uses the key-value store. Where the store is comes
+/// from the environment, not the build.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KvSettings {
+    /// Put before every key, so applications can share one Redis server.
+    pub prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -212,6 +223,9 @@ impl AppConfig {
                     invalid(format!("{setting}.value"), "is not a valid header value")
                 })?;
             }
+        }
+        if self.kv.prefix.as_deref() == Some("") {
+            return Err(invalid("kv.prefix", "must not be empty"));
         }
         if self.server.isolates == Some(0) {
             return Err(invalid("server.isolates", "must be at least 1"));

@@ -24,6 +24,7 @@ import { normalizeMatcher, type NormalizedMatcher } from '../config.js';
 /** A normalised matcher as the server reads it; configured ones arrive as plain data. */
 type MatcherShape = NormalizedMatcher | { source: string; has: unknown[]; missing: unknown[] };
 import type { Next } from '../middleware.js';
+import { commands } from './commands.js';
 import type { Plan, PlanNode, ServerContext } from './plan.js';
 import type { RequestStore } from './request.js';
 
@@ -80,18 +81,10 @@ export function scopedMiddleware(plan: Plan | null): string[] {
   return found;
 }
 
-type Commands = {
-  invokeSync: (plugin: string, command: string, parameters: unknown[]) => unknown;
-};
-
 /** The route a path leads to, asked of the server's route tree. */
 function resolveRoute(path: string): Plan | null {
-  // The runtime installs the commands bridge before any application code runs.
-  const commands = (globalThis as Record<symbol, Commands | undefined>)[
-    Symbol.for('spark.commands')
-  ];
-  if (commands === undefined) throw new Error('the Spark runtime provides no commands bridge');
-  return commands.invokeSync('spark', 'resolve', [path]) as Plan | null;
+  // The server answers with a plan in the shape `Plan` describes, or null.
+  return commands('middleware').invokeSync('spark', 'resolve', [path]) as Plan | null;
 }
 
 /**

@@ -23,6 +23,7 @@
 //! application code runs in a pool of embedded V8 isolates.
 
 mod assets;
+pub mod cache;
 mod compression;
 pub mod config;
 mod dispatch;
@@ -37,6 +38,7 @@ pub mod command {
     pub use spark_runtime::command::*;
 }
 pub use server::{ServeError, Spark, SparkBuilder, SparkServer};
+pub use spark_kv as kv;
 pub use spark_macros::{command, commands};
 pub use spark_runtime as runtime;
 pub use spark_transport as transport;

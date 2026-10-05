@@ -34,12 +34,14 @@ use spark_transport::transport::accept::{self, BindError, ServeError as Transpor
 use spark_transport::transport::tls::{TlsError, TlsMaterial};
 
 use crate::assets::StaticAssets;
+use crate::cache::Invalidations;
 use crate::config::{AppConfig, AppConfigError};
 use crate::dispatch::{Application, ErrorPages, Pipeline};
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
 use crate::rules::{MiddlewareMatchers, RuleError, Rules};
 use http::Method;
+use spark_kv::{Kv, KvError};
 use spark_router::manifest::{ManifestError, discover};
 use spark_router::resolve::{Resolver, ResolverError};
 use spark_router::{Converter, Converters};
@@ -60,6 +62,8 @@ pub enum ServeError {
     AppConfig(#[from] AppConfigError),
     #[error(transparent)]
     Rules(#[from] RuleError),
+    #[error(transparent)]
+    Kv(#[from] KvError),
     #[error("the converter {0:?} is registered in Rust and configured in spark.config")]
     ConverterTwice(String),
     #[error(transparent)]
@@ -104,7 +108,7 @@ pub struct Spark;
 struct RouteLookup(Arc<OnceLock<Arc<Resolver>>>);
 
 /// Commands the framework's JavaScript calls itself, as `spark:plugin/spark`.
-fn framework_plugin(routes: &RouteLookup) -> Plugin {
+fn framework_plugin(routes: &RouteLookup, invalidations: &Arc<Invalidations>) -> Plugin {
     let resolve = Command {
         name: "resolve",
         // Middleware that rewrites asks which route the new path leads to.
@@ -124,7 +128,31 @@ fn framework_plugin(routes: &RouteLookup) -> Plugin {
             returns: "unknown".to_owned(),
         },
     };
-    Plugin::new("spark").state(routes.clone()).command(resolve)
+    let invalidate = Command {
+        name: "invalidate",
+        // `revalidateTag` and `revalidatePath`.
+        call: CommandCall::Async(Arc::new(|context, parameters| {
+            Box::pin(async move {
+                let invalidations = context.state::<Arc<Invalidations>>()?;
+                let tags: Vec<String> =
+                    serde_json::from_value(parameters.into_iter().next().unwrap_or_default())
+                        .map_err(|_| CommandError::new("invalidate takes a list of tags"))?;
+                invalidations
+                    .invalidate(&tags)
+                    .await
+                    .map_err(|error| CommandError::new(error.to_string()))?;
+                Ok(serde_json::Value::Null)
+            })
+        })),
+        signature: Signature {
+            parameters: vec![("tags".to_owned(), "string[]".to_owned())],
+            returns: "void".to_owned(),
+        },
+    };
+    Plugin::new("spark")
+        .state(routes.clone())
+        .state(Arc::clone(invalidations))
+        .commands([resolve, invalidate])
 }
 
 impl Spark {
@@ -146,6 +174,7 @@ pub struct SparkBuilder {
     routes: Vec<RegisteredRoute>,
     converters: Converters,
     config: AppConfig,
+    kv: Option<Kv>,
 }
 
 impl SparkBuilder {
@@ -194,6 +223,14 @@ impl SparkBuilder {
 
     /// The application's `spark.config.ts`, as the build wrote it. Its
     /// converters join those registered with [`Self::converter`].
+    /// The key-value store: Redis shared by every instance, or by default
+    /// memory for this one. Server JavaScript reaches it as
+    /// `@jaldis/spark/kv`, and invalidations travel through it.
+    pub fn kv(mut self, kv: Kv) -> Self {
+        self.kv = Some(kv);
+        self
+    }
+
     pub fn config(mut self, config: AppConfig) -> Self {
         self.config = config;
         self
@@ -270,7 +307,10 @@ impl SparkBuilder {
         let rules = Rules::new(&self.config, &converters)?;
         let routes_lookup = RouteLookup::default();
         let mut plugins = self.plugins;
-        plugins.push(framework_plugin(&routes_lookup));
+        let kv = self.kv.unwrap_or_else(Kv::memory);
+        let invalidations = Invalidations::start(kv.clone()).await?;
+        plugins.push(framework_plugin(&routes_lookup, &invalidations));
+        plugins.push(spark_kv::plugin(kv.clone()));
         let plugins = Plugins::new(plugins)?;
         if let Some(path) = &self.declarations {
             write_declarations(path, &plugins).await?;
