@@ -81,30 +81,39 @@ function getter(get) {
   return { get, enumerable: true, configurable: true };
 }
 
+// The framework may cache responses across requests. It installs its cache
+// under this symbol; without one, every call goes to the network.
+const DATA_CACHE = Symbol.for('spark.dataCache');
+
+function upstream(outgoing, options) {
+  const cache = globalThis[DATA_CACHE];
+  return cache === undefined ? fetch.fetch(outgoing) : cache(outgoing, options, fetch.fetch);
+}
+
 // Identical GET and HEAD requests made while handling one request share one
 // upstream call, so layouts and pages can each fetch what they need without
 // coordinating. Each caller gets its own copy of the response. Requests
 // that opt out, or that carry an abort signal one caller could fire for
 // everyone, go straight through.
 function memoizedFetch(input, init) {
+  // `spark` options are Spark's own; a Request would drop them.
+  const options = init?.spark;
+  const outgoing = new request.Request(input, init);
   const memo = currentFetchMemo();
   const signal = init?.signal;
   if (
     memo === undefined ||
     (signal !== undefined && signal !== null) ||
-    init?.cache === 'no-store'
+    outgoing.cache === 'no-store' ||
+    (outgoing.method !== 'GET' && outgoing.method !== 'HEAD')
   ) {
-    return fetch.fetch(input, init);
-  }
-  const outgoing = new request.Request(input, init);
-  if ((outgoing.method !== 'GET' && outgoing.method !== 'HEAD') || outgoing.cache === 'no-store') {
-    return fetch.fetch(outgoing);
+    return upstream(outgoing, options);
   }
   const headers = [...outgoing.headers].map(([name, value]) => `${name}:${value}`).join('\n');
   const key = `${outgoing.method} ${outgoing.url}\n${headers}`;
   let shared = memo.get(key);
   if (shared === undefined) {
-    shared = fetch.fetch(outgoing);
+    shared = upstream(outgoing, options);
     memo.set(key, shared);
   }
   return shared.then((response) => response.clone());

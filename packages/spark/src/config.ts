@@ -123,6 +123,16 @@ export type SparkConfig = {
     /** Put before every key, so applications can share one Redis server. Defaults to `spark:`. */
     prefix?: string;
   };
+  /** How `fetch` keeps the responses it may cache. */
+  fetchCache?: {
+    /**
+     * `memory` (the default) keeps them in each instance; `kv` in the shared
+     * store, which the server must then have (`spark start --kv`).
+     */
+    store?: 'memory' | 'kv';
+    /** The most memory cached bodies may take. Defaults to 64 MiB. */
+    maxMemoryBytes?: number;
+  };
   /** Defaults for `spark start`; its options take precedence. */
   server?: {
     host?: string;
@@ -150,6 +160,7 @@ export type ServerConfig = {
   headers: Required<HeaderRule>[];
   server: { host?: string; port?: number; isolates?: number };
   kv: { prefix?: string };
+  fetchCache: { store?: 'memory' | 'kv'; maxMemoryBytes?: number };
 };
 
 /** The configuration with every setting checked and defaulted. */
@@ -385,6 +396,26 @@ function headerRules(value: unknown): ServerConfig['headers'] {
   });
 }
 
+function fetchCacheSettings(value: unknown): ServerConfig['fetchCache'] {
+  if (value === undefined) return {};
+  const settings = record(value, 'fetchCache');
+  checkKeys(settings, 'fetchCache', ['store', 'maxMemoryBytes']);
+  const store = settings['store'];
+  if (store !== undefined && store !== 'memory' && store !== 'kv') {
+    fail('fetchCache.store', 'must be "memory" or "kv"');
+  }
+  const maxMemoryBytes = optionalInteger(
+    settings['maxMemoryBytes'],
+    'fetchCache.maxMemoryBytes',
+    0,
+    Number.MAX_SAFE_INTEGER,
+  );
+  return {
+    ...(store === undefined ? {} : { store }),
+    ...(maxMemoryBytes === undefined ? {} : { maxMemoryBytes }),
+  };
+}
+
 function kvSettings(value: unknown): ServerConfig['kv'] {
   if (value === undefined) return {};
   const settings = record(value, 'kv');
@@ -456,6 +487,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'headers',
     'middleware',
     'kv',
+    'fetchCache',
     'server',
   ]);
   return {
@@ -469,6 +501,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       headers: headerRules(await resolve(config['headers'], 'headers')),
       server: serverSettings(config['server']),
       kv: kvSettings(config['kv']),
+      fetchCache: fetchCacheSettings(config['fetchCache']),
     },
   };
 }

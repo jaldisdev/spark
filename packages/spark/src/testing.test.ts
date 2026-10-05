@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,11 +27,12 @@ import { defineConfig } from './config.js';
 import { getResponseFromConfig, REWRITE_HEADER } from './testing.js';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+// The most recently built one, so a stale build does not answer for new code.
 const binary =
   process.env['SPARK_BINARY'] ??
-  [path.join(repository, 'target/debug/spark'), path.join(repository, 'target/release/spark')].find(
-    (candidate) => existsSync(candidate),
-  );
+  [path.join(repository, 'target/debug/spark'), path.join(repository, 'target/release/spark')]
+    .filter((candidate) => existsSync(candidate))
+    .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0];
 
 const config = defineConfig({
   redirects: [

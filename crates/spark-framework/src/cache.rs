@@ -75,7 +75,7 @@ fn normalize(path: &str) -> String {
 }
 
 /// The versions of some tags at one moment, kept with cached data.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
     /// Increased whenever invalidations may have been missed, which makes
     /// everything stamped before stale.

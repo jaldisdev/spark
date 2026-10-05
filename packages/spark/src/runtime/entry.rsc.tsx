@@ -54,9 +54,12 @@ import {
   type PlanSlot,
   type ServerContext,
 } from './plan.js';
+import { installDataCache } from './fetch-cache.js';
 import { runMiddleware } from './middleware.js';
 import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
+
+installDataCache();
 
 const COMPONENT_TYPE = 'text/x-component';
 const ROUTER_STATE_HEADER = 'spark-router-state';

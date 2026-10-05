@@ -37,6 +37,8 @@ use crate::assets::StaticAssets;
 use crate::cache::Invalidations;
 use crate::config::{AppConfig, AppConfigError};
 use crate::dispatch::{Application, ErrorPages, Pipeline};
+use crate::fetch_cache::{FetchCache, FetchCacheError, FetchCacheSettings};
+use crate::fetch_commands;
 use crate::middleware::Middleware;
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
 use crate::rules::{MiddlewareMatchers, RuleError, Rules};
@@ -64,6 +66,8 @@ pub enum ServeError {
     Rules(#[from] RuleError),
     #[error(transparent)]
     Kv(#[from] KvError),
+    #[error(transparent)]
+    FetchCache(#[from] FetchCacheError),
     #[error("the converter {0:?} is registered in Rust and configured in spark.config")]
     ConverterTwice(String),
     #[error(transparent)]
@@ -108,7 +112,11 @@ pub struct Spark;
 struct RouteLookup(Arc<OnceLock<Arc<Resolver>>>);
 
 /// Commands the framework's JavaScript calls itself, as `spark:plugin/spark`.
-fn framework_plugin(routes: &RouteLookup, invalidations: &Arc<Invalidations>) -> Plugin {
+fn framework_plugin(
+    routes: &RouteLookup,
+    invalidations: &Arc<Invalidations>,
+    fetch_cache: &Arc<FetchCache>,
+) -> Plugin {
     let resolve = Command {
         name: "resolve",
         // Middleware that rewrites asks which route the new path leads to.
@@ -152,7 +160,9 @@ fn framework_plugin(routes: &RouteLookup, invalidations: &Arc<Invalidations>) ->
     Plugin::new("spark")
         .state(routes.clone())
         .state(Arc::clone(invalidations))
+        .state(Arc::clone(fetch_cache))
         .commands([resolve, invalidate])
+        .commands(fetch_commands::commands())
 }
 
 impl Spark {
@@ -175,6 +185,7 @@ pub struct SparkBuilder {
     converters: Converters,
     config: AppConfig,
     kv: Option<Kv>,
+    fetch_cache: FetchCacheSettings,
 }
 
 impl SparkBuilder {
@@ -228,6 +239,12 @@ impl SparkBuilder {
     /// `@jaldis/spark/kv`, and invalidations travel through it.
     pub fn kv(mut self, kv: Kv) -> Self {
         self.kv = Some(kv);
+        self
+    }
+
+    /// How `fetch` caches responses it is allowed to keep.
+    pub fn fetch_cache(mut self, settings: FetchCacheSettings) -> Self {
+        self.fetch_cache = settings;
         self
     }
 
@@ -309,7 +326,16 @@ impl SparkBuilder {
         let mut plugins = self.plugins;
         let kv = self.kv.unwrap_or_else(Kv::memory);
         let invalidations = Invalidations::start(kv.clone()).await?;
-        plugins.push(framework_plugin(&routes_lookup, &invalidations));
+        let fetch_cache = Arc::new(FetchCache::new(
+            self.fetch_cache,
+            kv.clone(),
+            Arc::clone(&invalidations),
+        )?);
+        plugins.push(framework_plugin(
+            &routes_lookup,
+            &invalidations,
+            &fetch_cache,
+        ));
         plugins.push(spark_kv::plugin(kv.clone()));
         let plugins = Plugins::new(plugins)?;
         if let Some(path) = &self.declarations {

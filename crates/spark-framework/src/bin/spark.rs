@@ -198,6 +198,7 @@ fn start(options: StartOptions) -> Result<(), String> {
     };
     let mut builder = Spark::builder()
         .server(server)
+        .fetch_cache(config.fetch_cache.settings())
         .kv(kv)
         .config(config)
         .bundle(&production, production.join("rsc/index.js"))

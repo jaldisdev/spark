@@ -27,6 +27,8 @@ pub mod cache;
 mod compression;
 pub mod config;
 mod dispatch;
+pub mod fetch_cache;
+mod fetch_commands;
 pub mod http;
 pub mod middleware;
 pub mod routes;

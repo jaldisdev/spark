@@ -71,6 +71,27 @@ pub struct AppConfig {
     pub server: ServerDefaults,
     #[serde(default)]
     pub kv: KvSettings,
+    #[serde(default)]
+    pub fetch_cache: FetchCacheConfig,
+}
+
+/// How `fetch` keeps the responses it may cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FetchCacheConfig {
+    /// `memory` (the default) or `kv`, which needs a shared store.
+    pub store: Option<crate::fetch_cache::Store>,
+    pub max_memory_bytes: Option<usize>,
+}
+
+impl FetchCacheConfig {
+    pub fn settings(&self) -> crate::fetch_cache::FetchCacheSettings {
+        let defaults = crate::fetch_cache::FetchCacheSettings::default();
+        crate::fetch_cache::FetchCacheSettings {
+            store: self.store.unwrap_or(defaults.store),
+            max_memory_bytes: self.max_memory_bytes.unwrap_or(defaults.max_memory_bytes),
+        }
+    }
 }
 
 /// How the application uses the key-value store. Where the store is comes

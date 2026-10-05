@@ -33,6 +33,10 @@
       "types": "./dist/kv.d.ts",
       "default": "./dist/kv.js"
     },
+    "./fetch": {
+      "types": "./dist/fetch.d.ts",
+      "default": "./dist/fetch.js"
+    },
     "./cache": {
       "types": "./dist/cache.d.ts",
       "default": "./dist/cache.js"

@@ -34,6 +34,7 @@ describe('resolveConfig', () => {
         headers: [],
         server: {},
         kv: {},
+        fetchCache: {},
       },
     });
   });

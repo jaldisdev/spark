@@ -19,6 +19,8 @@
 
 import { commands } from './runtime/commands.js';
 
+export type { FetchCacheOptions } from './fetch.js';
+
 function normalize(path: string): string {
   const trimmed = path.replace(/\/+$/, '');
   if (trimmed === '') return '/';
