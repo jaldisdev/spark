@@ -1,0 +1,34 @@
+[package]
+name = "spark-example-native"
+description = "An application with native routes, built the way Spark applications build them"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "spark_example_native"
+path = "src/native.rs"
+
+[[bin]]
+name = "spark-example-native"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+spark-framework = { path = "../spark-framework" }
+serde.workspace = true
+
+[build-dependencies]
+spark-build = { path = "../spark-build" }
+
+[dev-dependencies]
+reqwest.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

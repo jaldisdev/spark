@@ -1,0 +1,23 @@
+[package]
+name = "spark-build"
+description = "Build-time code generation for Spark applications with native Rust routes"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "spark_build"
+path = "src/spark_build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+syn.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

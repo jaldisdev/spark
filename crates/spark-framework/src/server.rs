@@ -17,6 +17,8 @@
 // limitations under the License.
 //
 
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -40,6 +42,7 @@ use crate::dispatch::{Application, ErrorPages, Pipeline};
 use crate::fetch_cache::{FetchCache, FetchCacheError, FetchCacheSettings};
 use crate::fetch_commands;
 use crate::middleware::Middleware;
+use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
 use crate::rules::{MiddlewareMatchers, RuleError, Rules};
 use http::Method;
@@ -195,6 +198,8 @@ pub struct SparkBuilder {
     config: AppConfig,
     kv: Option<Kv>,
     fetch_cache: FetchCacheSettings,
+    native: Native,
+    state: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
 }
 
 impl SparkBuilder {
@@ -241,8 +246,6 @@ impl SparkBuilder {
         self
     }
 
-    /// The application's `spark.config.ts`, as the build wrote it. Its
-    /// converters join those registered with [`Self::converter`].
     /// The key-value store: Redis shared by every instance, or by default
     /// memory for this one. Server JavaScript reaches it as
     /// `@jaldis/spark/kv`, and invalidations travel through it.
@@ -257,8 +260,25 @@ impl SparkBuilder {
         self
     }
 
+    /// The application's `spark.config.ts`, as the build wrote it. Its
+    /// converters join those registered with [`Self::converter`].
     pub fn config(mut self, config: AppConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// The application's `route.rs` handlers, as `spark::include_native!()`
+    /// provides them. They take their place in the route tree beside the
+    /// JavaScript routes and are answered without entering V8.
+    pub fn native(mut self, native: Native) -> Self {
+        self.native = native;
+        self
+    }
+
+    /// Application state for native handlers, read with
+    /// `RouteContext::state::<T>()`. One value per type.
+    pub fn state<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.state.insert(TypeId::of::<T>(), Arc::new(value));
         self
     }
 
@@ -357,9 +377,22 @@ impl SparkBuilder {
             .map_err(|error| ServeError::Startup(error.to_string()))??;
         tracing::info!(isolates = pool.size(), "the runtime pool is ready");
 
-        let resolver = match pool.route_files() {
+        // Native routes join the tree the bundle describes, so they are
+        // matched and ordered exactly like the JavaScript ones.
+        let route_files: Option<Vec<&str>> = match pool.route_files() {
+            Some(files) => Some(
+                files
+                    .iter()
+                    .map(String::as_str)
+                    .chain(self.native.paths())
+                    .collect(),
+            ),
+            None if !self.native.is_empty() => Some(self.native.paths().collect()),
+            None => None,
+        };
+        let resolver = match route_files {
             Some(files) => {
-                let manifest = discover(files.iter().map(String::as_str), &converters)?;
+                let manifest = discover(files, &converters)?;
                 let resolver = Arc::new(Resolver::new(&manifest)?);
                 if routes_lookup.0.set(Arc::clone(&resolver)).is_err() {
                     return Err(ServeError::Startup(
@@ -392,6 +425,12 @@ impl SparkBuilder {
                 resolver,
                 rules,
                 middleware_matchers,
+                native: self.native,
+                shared: Shared {
+                    state: Arc::new(self.state),
+                    kv: kv.clone(),
+                    invalidations: Arc::clone(&invalidations),
+                },
                 pool: Arc::new(pool),
             },
         );

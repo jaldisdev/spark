@@ -128,3 +128,10 @@ describe('host', () => {
     expect(() => host('Docs.example.com:8080', {}, [])).toThrow('is not a host name');
   });
 });
+
+describe('native routes in the registry', () => {
+  it('lists route.rs files like other route handlers', () => {
+    const source = routeRegistrySource(['api/sum/[a:int]/[b:int]/route.rs', 'page.tsx']);
+    expect(source).toContain('"/api/sum/[a:int]/[b:int]": { a: number; b: number };');
+  });
+});

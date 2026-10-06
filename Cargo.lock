@@ -4258,6 +4258,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-build"
+version = "0.0.0"
+dependencies = [
+ "syn 3.0.3",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "spark-example-native"
+version = "0.0.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "spark-build",
+ "spark-framework",
+ "tokio",
+]
+
+[[package]]
 name = "spark-framework"
 version = "0.0.0"
 dependencies = [

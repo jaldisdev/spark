@@ -1,0 +1,312 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+//! The `spark` command, as a library: an application with native code
+//! builds its own `spark` binary around [`run`], adding what it compiled in.
+
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use crate::config::AppConfig;
+use crate::{Spark, SparkBuilder};
+use spark_kv::Kv;
+use spark_transport::config::{BindAddress, HttpVersion, ServerConfig, TlsSettings};
+use spark_transport::lifecycle::init_tracing;
+
+const USAGE: &str = "\
+Usage: spark start [options]
+       spark rules
+
+spark start serves an application's production build.
+
+Options:
+  --build <directory>    Spark's build directory, whose production/ is served
+                         (default: .build)
+  --host <host>          The address to listen on (default: localhost)
+  --port <port>          The port to listen on (default: 3000)
+  --isolates <count>     V8 isolates rendering in parallel (default: one per CPU)
+  --tls <cert> <key>     Terminate TLS and offer HTTP/3 as well
+  --kv <url>             The Redis server the instances share (default:
+                         $SPARK_KV_URL, else memory for this instance only)
+
+--host, --port and --isolates default to the server settings in
+spark.config.ts when it has them.
+
+spark rules applies spark.config's headers, redirects and rewrites to one
+request, read as JSON from standard input, and writes the outcome as JSON.
+@jaldis/spark/testing uses it.
+";
+
+#[derive(Debug)]
+struct StartOptions {
+    build: PathBuf,
+    host: Option<String>,
+    port: Option<u16>,
+    isolates: Option<usize>,
+    tls: Option<(PathBuf, PathBuf)>,
+    kv: Option<String>,
+}
+
+/// Run the `spark` command with the arguments the process was started with.
+/// `configure` adds what the application brings in Rust, such as
+/// `builder.native(native())`, before the server starts.
+pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let options = match arguments.split_first() {
+        Some((command, _)) if command == "rules" => {
+            return match rules::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some((command, rest)) if command == "start" => match parse_start(rest) {
+            Ok(options) => options,
+            Err(message) => {
+                eprintln!("{message}\n\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        },
+        Some((flag, _)) if flag == "--help" || flag == "-h" => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprint!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match start(options, configure) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
+    let mut options = StartOptions {
+        build: PathBuf::from(".build"),
+        host: None,
+        port: None,
+        isolates: None,
+        tls: None,
+        kv: None,
+    };
+    let mut remaining = arguments.iter();
+    while let Some(flag) = remaining.next() {
+        let mut value = |name: &str| {
+            remaining
+                .next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match flag.as_str() {
+            "--build" => options.build = PathBuf::from(value("--build")?),
+            "--host" => options.host = Some(value("--host")?),
+            "--port" => {
+                options.port = Some(
+                    value("--port")?
+                        .parse()
+                        .map_err(|error| format!("--port: {error}"))?,
+                );
+            }
+            "--isolates" => {
+                options.isolates = Some(
+                    value("--isolates")?
+                        .parse()
+                        .map_err(|error| format!("--isolates: {error}"))?,
+                );
+            }
+            "--kv" => options.kv = Some(value("--kv")?),
+            "--tls" => {
+                let certificate = value("--tls")?;
+                let key = value("--tls")?;
+                options.tls = Some((PathBuf::from(certificate), PathBuf::from(key)));
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(options)
+}
+
+fn start(
+    options: StartOptions,
+    configure: impl FnOnce(SparkBuilder) -> SparkBuilder,
+) -> Result<(), String> {
+    let production = options.build.join("production");
+    let config = AppConfig::load(&production.join("config.json"))
+        .map_err(|error| format!("{error}\n(is {} a Spark build?)", production.display()))?;
+    let host = options
+        .host
+        .or_else(|| config.server.host.clone())
+        .unwrap_or_else(|| "localhost".to_owned());
+    let port = options.port.or(config.server.port).unwrap_or(3000);
+    let isolates = options.isolates.or(config.server.isolates);
+    let tls = options
+        .tls
+        .map(|(certificate, key)| TlsSettings::new(certificate, key));
+    let server = ServerConfig {
+        bind: BindAddress::tcp(host, port),
+        http: if tls.is_some() {
+            HttpVersion::Http3
+        } else {
+            HttpVersion::Http2
+        },
+        tls,
+        ..ServerConfig::default()
+    };
+    init_tracing(&server.logging).map_err(|error| error.to_string())?;
+
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let kv_url = options.kv.or_else(|| std::env::var("SPARK_KV_URL").ok());
+    let kv = match kv_url {
+        Some(url) => {
+            let kv = executor
+                .block_on(Kv::connect(&url))
+                .map_err(|error| error.to_string())?;
+            tracing::info!("using the shared key-value store");
+            kv
+        }
+        None => {
+            tracing::info!(
+                "no key-value store configured; keeping data in memory for this instance"
+            );
+            Kv::memory()
+        }
+    };
+    let kv = match &config.kv.prefix {
+        Some(prefix) => kv.with_prefix(prefix),
+        None => kv,
+    };
+    let mut builder = Spark::builder()
+        .server(server)
+        .fetch_cache(config.fetch_cache.settings())
+        .kv(kv)
+        .config(config)
+        .bundle(&production, production.join("rsc/index.js"))
+        .client_assets(production.join("client"))
+        .error_pages(production.join("errors"));
+    if let Some(isolates) = isolates {
+        builder = builder.isolates(isolates);
+    }
+    let builder = configure(builder);
+
+    executor
+        .block_on(builder.serve())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+mod rules {
+    use std::io::{Read, Write};
+
+    use crate::config::AppConfig;
+    use crate::rules::{Facts, Rules};
+    use serde::Deserialize;
+    use spark_router::Converters;
+    use spark_router::manifest::discover;
+    use spark_router::resolve::Resolver;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        config: AppConfig,
+        request: TestRequest,
+        /// The application's route files, as a routes directory lays them
+        /// out. Without them, no route is taken to answer.
+        routes: Option<Vec<String>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TestRequest {
+        url: String,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+    }
+
+    pub(super) fn run() -> Result<(), String> {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|error| format!("reading standard input: {error}"))?;
+        let input: Input = serde_json::from_str(&text)
+            .map_err(|error| format!("the input is invalid: {error}"))?;
+        input.config.validate().map_err(|error| error.to_string())?;
+
+        let mut converters = Converters::default();
+        for (name, converter) in input.config.converters() {
+            converters.insert(name, converter);
+        }
+        let rules = Rules::new(&input.config, &converters).map_err(|error| error.to_string())?;
+        let resolver = match &input.routes {
+            Some(files) => {
+                let manifest = discover(files.iter().map(String::as_str), &converters)
+                    .map_err(|error| error.to_string())?;
+                Some(Resolver::new(&manifest).map_err(|error| error.to_string())?)
+            }
+            None => None,
+        };
+
+        let uri: http::Uri = input
+            .request
+            .url
+            .parse()
+            .map_err(|error| format!("request.url: {error}"))?;
+        let mut request = http::Request::builder().uri(uri);
+        for (name, value) in &input.request.headers {
+            request = request.header(name, value);
+        }
+        let request = request
+            .body(())
+            .map_err(|error| format!("request.headers: {error}"))?;
+        let facts = Facts::of(&request);
+        let outcome = rules.evaluate(&facts, |path| {
+            resolver
+                .as_ref()
+                .and_then(|resolver| resolver.resolve_for(path, facts.host.as_deref()))
+                .map(|plan| plan.exact)
+        });
+
+        let headers: Vec<(String, String)> = outcome
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            })
+            .collect();
+        let output = serde_json::json!({
+            "status": outcome.redirect.as_ref().map_or(200, |redirect| redirect.status.as_u16()),
+            "headers": headers,
+            "location": outcome.redirect.map(|redirect| redirect.location),
+            "rewrite": outcome.rewrite,
+        });
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{output}").map_err(|error| format!("writing the outcome: {error}"))
+    }
+}

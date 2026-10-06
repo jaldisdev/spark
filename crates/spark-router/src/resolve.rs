@@ -115,6 +115,27 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The file of the page or route handler that answers.
+    pub fn leaf_file(&self) -> Option<&str> {
+        fn walk(node: &PlanNode) -> Option<&str> {
+            if let Some(leaf) = node.leaf {
+                let kind = match leaf {
+                    Leaf::Page => FileKind::Page,
+                    Leaf::Route => FileKind::Route,
+                };
+                return node.files.get(&kind).map(String::as_str);
+            }
+            let slots = node.children.iter().chain(node.slots.values());
+            slots
+                .filter_map(|slot| match slot {
+                    PlanSlot::Matched { node } => walk(node),
+                    PlanSlot::Unmatched { .. } => None,
+                })
+                .next()
+        }
+        walk(&self.root)
+    }
+
     /// Whether every unmatched slot has a `default`, which a full page load
     /// needs; otherwise the URL is not found on a hard navigation.
     pub fn renders_on_full_load(&self) -> bool {

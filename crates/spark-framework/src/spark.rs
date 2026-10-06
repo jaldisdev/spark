@@ -24,6 +24,7 @@
 
 mod assets;
 pub mod cache;
+pub mod cli;
 mod compression;
 pub mod config;
 mod dispatch;
@@ -31,6 +32,7 @@ pub mod fetch_cache;
 mod fetch_commands;
 pub mod http;
 pub mod middleware;
+pub mod route;
 pub mod routes;
 pub mod rules;
 mod server;
@@ -42,5 +44,15 @@ pub mod command {
 pub use server::{ServeError, Spark, SparkBuilder, SparkServer};
 pub use spark_kv as kv;
 pub use spark_macros::{command, commands};
+pub use spark_router as router;
 pub use spark_runtime as runtime;
 pub use spark_transport as transport;
+
+/// Pull in the native routes `spark-build` generated for this crate. Expands
+/// to a module defining `native()`, for [`SparkBuilder::native`].
+#[macro_export]
+macro_rules! include_native {
+    () => {
+        include!(concat!(env!("OUT_DIR"), "/spark_native.rs"));
+    };
+}

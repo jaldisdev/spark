@@ -34,6 +34,7 @@ use crate::assets::StaticAssets;
 use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
+use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, Routed};
 use crate::rules::{Facts, MiddlewareMatchers, Phase, Rules, host_of};
 use spark_router::resolve::Resolver;
@@ -124,6 +125,9 @@ pub(crate) struct Application {
     pub(crate) rules: Rules,
     /// The application's global JavaScript middleware, by position.
     pub(crate) middleware_matchers: MiddlewareMatchers,
+    /// The `route.rs` handlers compiled into the server.
+    pub(crate) native: Native,
+    pub(crate) shared: Shared,
     pub(crate) pool: Arc<RuntimePool>,
 }
 
@@ -255,6 +259,17 @@ impl Application {
 
     async fn render(&self, request: Request) -> Response {
         let path = request.uri().path().to_owned();
+        if !self.native.is_empty()
+            && let Some(resolver) = &self.resolver
+            && let Some(plan) = resolver.resolve_for(&path, host_of(&request).as_deref())
+            && let Some(file) = plan.leaf_file().filter(|file| file.ends_with(".rs"))
+        {
+            let file = file.to_owned();
+            return self
+                .native
+                .call(&file, request, plan.params, self.shared.clone())
+                .await;
+        }
         let mut bridged = describe(&request);
         let original = request.extensions().get::<Rewritten>();
         let mut context = serde_json::Map::new();

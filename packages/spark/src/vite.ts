@@ -281,6 +281,9 @@ function isHidden(name: string): boolean {
   return name.startsWith('_') || name.startsWith('.') || name === 'node_modules';
 }
 
+/** Native files; the server binary compiles them in, so the bundle never imports them. */
+const NATIVE_FILES = new Set(['route.rs', 'middleware.rs']);
+
 async function listRouteFiles(directory: string, prefix = ''): Promise<string[]> {
   let entries;
   try {
@@ -301,6 +304,7 @@ async function listRouteFiles(directory: string, prefix = ''): Promise<string[]>
     const base = entry.name.slice(0, dot);
     const extension = entry.name.slice(dot + 1);
     if (dot > 0 && CONVENTIONS.has(base) && EXTENSIONS.has(extension)) files.push(relative);
+    else if (NATIVE_FILES.has(entry.name)) files.push(relative);
   }
   return files.sort();
 }
@@ -368,10 +372,11 @@ function routesModule(loaded: LoadedConfig, buildDirectory: string): Plugin {
     },
     async load(id) {
       if (id !== RESOLVED_ROUTES_MODULE) return undefined;
-      const found = (await listRouteFiles(directory)).map((file) => ({
-        path: file,
-        module: path.join(directory, file),
-      }));
+      const listed = await listRouteFiles(directory);
+      const native = listed.filter((file) => file.endsWith('.rs'));
+      const found = listed
+        .filter((file) => !file.endsWith('.rs'))
+        .map((file) => ({ path: file, module: path.join(directory, file) }));
       const declared = await declaredRouteFiles(declarations);
       this.addWatchFile(declarations);
       const known = new Map(found.map((file) => [file.path, file.module]));
@@ -385,9 +390,10 @@ function routesModule(loaded: LoadedConfig, buildDirectory: string): Plugin {
         known.set(file.path, file.module);
       }
       const files = [...known.keys()].sort();
+      // Native routes are part of the tree the application links to.
       await writeIfChanged(
         path.resolve(root, buildDirectory, 'types/routes.d.ts'),
-        routeRegistrySource(files, integerConverters),
+        routeRegistrySource([...files, ...native].sort(), integerConverters),
       );
       const entries = files.map(
         (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(known.get(file))}),`,

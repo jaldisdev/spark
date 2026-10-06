@@ -1,0 +1,187 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+#![allow(clippy::expect_used)]
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use spark::transport::config::{BindAddress, HttpVersion, ServerConfig};
+use spark::{Spark, SparkServer};
+use spark_example_native::{Greeting, native};
+
+fn client() -> reqwest::Client {
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client")
+}
+
+async fn start() -> (SparkServer, String) {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixture");
+    let server = Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(&fixture, fixture.join("index.js"))
+        .native(native())
+        .state(Greeting("hello"))
+        .isolates(1)
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+    (server, base)
+}
+
+#[tokio::test]
+async fn native_routes_answer_with_typed_parameters() {
+    let (server, base) = start().await;
+
+    let echo: Value = client()
+        .get(format!("{base}/api/echo/ada%20l"))
+        .send()
+        .await
+        .expect("works")
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(
+        echo,
+        json!({ "name": "ada l", "method": "GET", "body": "" })
+    );
+
+    let posted: Value = client()
+        .post(format!("{base}/api/echo/grace"))
+        .body("a body")
+        .send()
+        .await
+        .expect("works")
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(posted["body"], "a body");
+
+    let sum = client()
+        .get(format!("{base}/api/sum/40/2"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(sum.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(sum.text().await.expect("a body"), "42");
+
+    // `int` only matches digits, so this is no route at all and the
+    // application answers.
+    let unmatched: Value = client()
+        .get(format!("{base}/api/sum/forty/2"))
+        .send()
+        .await
+        .expect("works")
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(unmatched["answeredBy"], "javascript");
+
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn methods_follow_http_rules() {
+    let (server, base) = start().await;
+    let url = format!("{base}/api/echo/x");
+
+    let head = client().head(&url).send().await.expect("works");
+    assert_eq!(head.status(), 200);
+
+    let put = client().put(&url).send().await.expect("works");
+    assert_eq!(put.status(), 405);
+    assert_eq!(put.headers()["allow"], "GET, HEAD, OPTIONS, POST");
+
+    let options = client()
+        .request(reqwest::Method::OPTIONS, &url)
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(options.status(), 204);
+    assert_eq!(options.headers()["allow"], "GET, HEAD, OPTIONS, POST");
+
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn state_kv_redirects_and_panics() {
+    let (server, base) = start().await;
+    let get = |path: &'static str| {
+        let base = base.clone();
+        async move {
+            client()
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .expect("works")
+        }
+    };
+
+    assert_eq!(
+        get("/api/state").await.text().await.expect("a body"),
+        "hello #1"
+    );
+    assert_eq!(
+        get("/api/state").await.text().await.expect("a body"),
+        "hello #2"
+    );
+
+    let moved = get("/api/moved").await;
+    assert_eq!(moved.status(), 308);
+    assert_eq!(moved.headers()["location"], "/api/echo/moved");
+
+    let panicked = get("/api/panic").await;
+    assert_eq!(panicked.status(), 500);
+    assert_eq!(
+        panicked.text().await.expect("a body"),
+        "Internal Server Error\n"
+    );
+    // The server is still there.
+    assert_eq!(get("/api/sum/1/1").await.text().await.expect("a body"), "2");
+
+    // JavaScript routes live in the same tree.
+    let javascript: Value = get("/api/js")
+        .await
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(
+        javascript,
+        json!({ "answeredBy": "javascript", "route": "route" })
+    );
+
+    server.shutdown().await.expect("the server must stop");
+}
