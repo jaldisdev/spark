@@ -34,6 +34,7 @@ use spark_transport::lifecycle::init_tracing;
 const USAGE: &str = "\
 Usage: spark start [options]
        spark rules
+       spark types [--out <file>]
 
 spark start serves an application's production build.
 
@@ -53,6 +54,9 @@ spark.config.ts when it has them.
 spark rules applies spark.config's headers, redirects and rewrites to one
 request, read as JSON from standard input, and writes the outcome as JSON.
 @jaldis/spark/testing uses it.
+
+spark types writes TypeScript declarations for the modules this binary's Rust
+code provides to server JavaScript (default: .build/types/native.d.ts).
 ";
 
 #[derive(Debug)]
@@ -71,6 +75,15 @@ struct StartOptions {
 pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let options = match arguments.split_first() {
+        Some((command, rest)) if command == "types" => {
+            return match write_types(rest, configure(Spark::builder())) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some((command, _)) if command == "rules" => {
             return match rules::run() {
                 Ok(()) => ExitCode::SUCCESS,
@@ -103,6 +116,24 @@ pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Write the declarations of the modules Rust provides to JavaScript.
+fn write_types(arguments: &[String], builder: SparkBuilder) -> Result<(), String> {
+    let path = match arguments {
+        [] => PathBuf::from(".build/types/native.d.ts"),
+        [flag, path] if flag == "--out" => PathBuf::from(path),
+        _ => return Err(format!("usage: spark types [--out <file>]\n\n{USAGE}")),
+    };
+    let declarations = builder
+        .typescript_declarations()
+        .map_err(|error| error.to_string())?;
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)
+            .map_err(|error| format!("creating {}: {error}", directory.display()))?;
+    }
+    std::fs::write(&path, declarations)
+        .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
 fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {

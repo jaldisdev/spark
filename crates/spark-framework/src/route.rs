@@ -51,7 +51,9 @@ use spark_router::resolve::ParamValue;
 
 use crate::cache::{Invalidations, revalidated_path_tag};
 pub use crate::http::{Body, Request, Response};
-use crate::middleware::BoxFuture;
+pub use crate::middleware::Next;
+use crate::middleware::{BoxFuture, Middleware};
+use spark_runtime::command::Plugin;
 
 /// What a handler may return.
 pub trait IntoResponse {
@@ -359,6 +361,27 @@ impl<P> RouteContext<P> {
     }
 }
 
+/// The route's converted parameters, deserialized into what the handler asks for.
+fn params_as<P: DeserializeOwned>(params: Vec<(String, ParamValue)>) -> Result<P> {
+    let object: serde_json::Map<String, serde_json::Value> = params
+        .into_iter()
+        .map(|(name, value)| {
+            let value = match value {
+                ParamValue::Text(text) => serde_json::Value::String(text),
+                ParamValue::Integer(number) => serde_json::Value::from(number),
+                ParamValue::List(parts) => serde_json::Value::from(parts),
+            };
+            (name, value)
+        })
+        .collect();
+    serde_json::from_value::<P>(serde_json::Value::Object(object)).map_err(|error| {
+        Error::new(
+            StatusCode::BAD_REQUEST,
+            format!("the route's parameters are not usable here: {error}"),
+        )
+    })
+}
+
 type Call = dyn Fn(Request, Vec<(String, ParamValue)>, Shared) -> BoxFuture<'static, Response>
     + Send
     + Sync;
@@ -392,26 +415,9 @@ where
     Handler(Arc::new(move |request, params, shared| {
         let handler = Arc::clone(&handler);
         Box::pin(async move {
-            let object: serde_json::Map<String, serde_json::Value> = params
-                .into_iter()
-                .map(|(name, value)| {
-                    let value = match value {
-                        ParamValue::Text(text) => serde_json::Value::String(text),
-                        ParamValue::Integer(number) => serde_json::Value::from(number),
-                        ParamValue::List(parts) => serde_json::Value::from(parts),
-                    };
-                    (name, value)
-                })
-                .collect();
-            let params = match serde_json::from_value::<P>(serde_json::Value::Object(object)) {
+            let params = match params_as::<P>(params) {
                 Ok(params) => params,
-                Err(error) => {
-                    return Error::new(
-                        StatusCode::BAD_REQUEST,
-                        format!("the route's parameters are not usable here: {error}"),
-                    )
-                    .into_response();
-                }
+                Err(error) => return error.into_response(),
             };
             handler(request, RouteContext { params, shared })
                 .await
@@ -451,10 +457,120 @@ impl RouteFile {
     }
 }
 
-/// An application's native routes, by their file in the route tree.
+type MiddlewareCall = dyn Fn(Request, Vec<(String, ParamValue)>, Shared, Next) -> BoxFuture<'static, Response>
+    + Send
+    + Sync;
+
+/// A `middleware.rs` function, adapted to how the server calls it.
+#[derive(Clone)]
+pub struct NativeMiddleware(Arc<MiddlewareCall>);
+
+/// Adapt `pub async fn middleware(request: Request, next: Next)`.
+pub fn middleware_without_context<F, Fut, R>(middleware: F) -> NativeMiddleware
+where
+    F: Fn(Request, Next) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = R> + Send + 'static,
+    R: IntoResponse,
+{
+    NativeMiddleware(Arc::new(move |request, _params, _shared, next| {
+        let pending = middleware(request, next);
+        Box::pin(async move { pending.await.into_response() })
+    }))
+}
+
+/// Adapt `pub async fn middleware(request: Request, context: RouteContext<P>, next: Next)`.
+pub fn middleware_with_context<F, Fut, P, R>(middleware: F) -> NativeMiddleware
+where
+    F: Fn(Request, RouteContext<P>, Next) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = R> + Send + 'static,
+    P: DeserializeOwned + Send + 'static,
+    R: IntoResponse,
+{
+    let middleware = Arc::new(middleware);
+    NativeMiddleware(Arc::new(move |request, params, shared, next| {
+        let middleware = Arc::clone(&middleware);
+        Box::pin(async move {
+            let params = match params_as::<P>(params) {
+                Ok(params) => params,
+                Err(error) => return error.into_response(),
+            };
+            middleware(request, RouteContext { params, shared }, next)
+                .await
+                .into_response()
+        })
+    }))
+}
+
+/// A middleware bound to one request's parameters, as the chain runs it.
+pub(crate) struct Bound {
+    pub(crate) middleware: NativeMiddleware,
+    pub(crate) params: Vec<(String, ParamValue)>,
+    pub(crate) shared: Shared,
+}
+
+impl Middleware for Bound {
+    fn handle(&self, request: Request, next: Next) -> BoxFuture<'_, Response> {
+        (self.middleware.0)(request, self.params.clone(), self.shared.clone(), next)
+    }
+}
+
+/// The global `src/middleware.rs` and the patterns it runs for.
+#[derive(Clone)]
+pub(crate) struct GlobalMiddleware {
+    pub(crate) middleware: NativeMiddleware,
+    pub(crate) matcher: Option<&'static [&'static str]>,
+}
+
+impl GlobalMiddleware {
+    /// The middleware as the chain runs it: only for requests its matcher
+    /// selects.
+    pub(crate) fn bind(
+        self,
+        converters: &spark_router::Converters,
+        shared: Shared,
+    ) -> std::result::Result<impl Middleware, crate::rules::RuleError> {
+        let matcher = self.matcher.map(|patterns| {
+            patterns
+                .iter()
+                .map(|source| serde_json::json!({ "source": source }))
+                .collect::<Vec<_>>()
+        });
+        let matchers = crate::rules::MiddlewareMatchers::new(
+            Some(&serde_json::json!([{ "matcher": matcher }])),
+            converters,
+        )?;
+        Ok(MatchedMiddleware {
+            middleware: self.middleware,
+            matchers,
+            shared,
+        })
+    }
+}
+
+struct MatchedMiddleware {
+    middleware: NativeMiddleware,
+    matchers: crate::rules::MiddlewareMatchers,
+    shared: Shared,
+}
+
+impl Middleware for MatchedMiddleware {
+    fn handle(&self, request: Request, next: Next) -> BoxFuture<'_, Response> {
+        let facts = crate::rules::Facts::of(&request);
+        if self.matchers.matching(&facts).is_empty() {
+            return Box::pin(next.run(request));
+        }
+        (self.middleware.0)(request, Vec::new(), self.shared.clone(), next)
+    }
+}
+
+/// An application's native code: its route handlers and middleware by their
+/// file in the route tree, and its command modules.
 #[derive(Clone, Default)]
 pub struct Native {
     files: BTreeMap<String, RouteFile>,
+    scoped: BTreeMap<String, NativeMiddleware>,
+    global: Option<GlobalMiddleware>,
+    plugins: Vec<Plugin>,
 }
 
 impl Native {
@@ -470,12 +586,62 @@ impl Native {
         self
     }
 
+    /// Register `src/middleware.rs`, which wraps every request it matches.
+    /// `matcher` lists route patterns; without one, it wraps all requests.
+    #[must_use]
+    pub fn global_middleware(
+        mut self,
+        middleware: NativeMiddleware,
+        matcher: Option<&'static [&'static str]>,
+    ) -> Self {
+        self.global = Some(GlobalMiddleware {
+            middleware,
+            matcher,
+        });
+        self
+    }
+
+    /// Register the `middleware.rs` at `path` in the route tree, which wraps
+    /// the routes at and below its directory.
+    #[must_use]
+    pub fn middleware(mut self, path: impl Into<String>, middleware: NativeMiddleware) -> Self {
+        self.scoped.insert(path.into(), middleware);
+        self
+    }
+
+    /// Register the commands of a `src/commands/*.rs` file.
+    #[must_use]
+    pub fn commands(mut self, plugin: Plugin) -> Self {
+        self.plugins.push(plugin);
+        self
+    }
+
+    /// The route tree's native files: handlers and route-scoped middleware.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
-        self.files.keys().map(String::as_str)
+        self.files
+            .keys()
+            .chain(self.scoped.keys())
+            .map(String::as_str)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.files.is_empty() && self.scoped.is_empty()
+    }
+
+    pub(crate) fn scoped(&self, path: &str) -> Option<&NativeMiddleware> {
+        self.scoped.get(path)
+    }
+
+    pub(crate) fn take_global(&mut self) -> Option<GlobalMiddleware> {
+        self.global.take()
+    }
+
+    pub(crate) fn plugins(&self) -> &[Plugin] {
+        &self.plugins
+    }
+
+    pub(crate) fn take_plugins(&mut self) -> Vec<Plugin> {
+        std::mem::take(&mut self.plugins)
     }
 
     /// Answer `request` with the handlers of `path`.

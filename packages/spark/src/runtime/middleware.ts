@@ -62,7 +62,7 @@ export const middlewareMatchers: { matcher: readonly MatcherShape[] | null }[] =
   ({ matcher }) => ({ matcher }),
 );
 
-/** Middleware files in the plan's directories, parents before children. */
+/** JavaScript middleware files in the plan's directories, parents before children. */
 export function scopedMiddleware(plan: Plan | null): string[] {
   if (plan === null) return [];
   const found: string[] = [];
@@ -71,7 +71,8 @@ export function scopedMiddleware(plan: Plan | null): string[] {
     const below: PlanNode[] = [];
     for (const node of level) {
       const file = node.files.middleware;
-      if (file !== undefined && !found.includes(file)) found.push(file);
+      // A `middleware.rs` is the server's: it already ran, in Rust.
+      if (file !== undefined && !file.endsWith('.rs') && !found.includes(file)) found.push(file);
       for (const slot of [node.children, ...Object.values(node.slots)]) {
         if (slot?.kind === 'matched') below.push(slot.node);
       }

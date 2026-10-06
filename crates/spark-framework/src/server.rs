@@ -296,6 +296,19 @@ impl SparkBuilder {
 
     /// Write TypeScript declarations for the plugins' modules to `path` at
     /// startup, so editors and `tsc` know the commands' signatures.
+    /// TypeScript declarations for the modules server JavaScript may import
+    /// from Rust: `spark:plugin/*` for the registered plugins and
+    /// `spark:native/*` for the application's command files.
+    pub fn typescript_declarations(&self) -> Result<String, PluginError> {
+        let plugins = self
+            .plugins
+            .iter()
+            .chain(self.native.plugins())
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok(Plugins::new(plugins)?.typescript_declarations())
+    }
+
     pub fn write_declarations(mut self, path: impl Into<PathBuf>) -> Self {
         self.declarations = Some(path.into());
         self
@@ -316,6 +329,9 @@ impl SparkBuilder {
 
     /// Start the isolates, bind the sockets and begin serving.
     pub async fn start(self) -> Result<SparkServer, ServeError> {
+        if let Some(path) = &self.declarations {
+            write_declarations(path, &self.typescript_declarations()?).await?;
+        }
         let (bundle_root, entry) = self.bundle.ok_or(ServeError::NoBundle)?;
         let assets = self
             .client_assets
@@ -352,7 +368,17 @@ impl SparkBuilder {
         let routes = NativeRoutes::new(self.routes, &converters)?;
         let rules = Rules::new(&self.config, &converters)?;
         let routes_lookup = RouteLookup::default();
+        let mut native = self.native;
+        let global_native = native.take_global();
         let mut plugins = self.plugins;
+        // Native command files see the application's state, as handlers do.
+        for plugin in native.take_plugins() {
+            let states = self
+                .state
+                .iter()
+                .map(|(type_id, value)| (*type_id, Arc::clone(value)));
+            plugins.push(plugin.with_states(states));
+        }
         let kv = self.kv.unwrap_or_else(Kv::memory);
         let invalidations = Invalidations::start(kv.clone()).await?;
         let fetch_cache = Arc::new(FetchCache::new(
@@ -367,9 +393,6 @@ impl SparkBuilder {
         ));
         plugins.push(spark_kv::plugin(kv.clone()));
         let plugins = Plugins::new(plugins)?;
-        if let Some(path) = &self.declarations {
-            write_declarations(path, &plugins).await?;
-        }
         let mut pool_config = PoolConfig::new(size, bundle_root, entry);
         pool_config.settings.plugins = plugins;
         let pool = tokio::task::spawn_blocking(move || RuntimePool::start(&pool_config))
@@ -384,10 +407,10 @@ impl SparkBuilder {
                 files
                     .iter()
                     .map(String::as_str)
-                    .chain(self.native.paths())
+                    .chain(native.paths())
                     .collect(),
             ),
-            None if !self.native.is_empty() => Some(self.native.paths().collect()),
+            None if !native.is_empty() => Some(native.paths().collect()),
             None => None,
         };
         let resolver = match route_files {
@@ -416,8 +439,21 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
+        let shared = Shared {
+            state: Arc::new(self.state),
+            kv: kv.clone(),
+            invalidations: Arc::clone(&invalidations),
+        };
+        let mut middleware = self.middleware;
+        if let Some(global) = global_native {
+            // After the builder's middleware: those are the outermost.
+            let bound = global
+                .bind(&converters, shared.clone())
+                .map_err(|error| ServeError::Startup(format!("src/middleware.rs: {error}")))?;
+            middleware.push(Arc::new(bound));
+        }
         let dispatch = Pipeline::new(
-            self.middleware,
+            middleware,
             Application {
                 errors,
                 assets,
@@ -425,12 +461,8 @@ impl SparkBuilder {
                 resolver,
                 rules,
                 middleware_matchers,
-                native: self.native,
-                shared: Shared {
-                    state: Arc::new(self.state),
-                    kv: kv.clone(),
-                    invalidations: Arc::clone(&invalidations),
-                },
+                native,
+                shared,
                 pool: Arc::new(pool),
             },
         );
@@ -487,7 +519,7 @@ impl SparkServer {
     }
 }
 
-async fn write_declarations(path: &std::path::Path, plugins: &Plugins) -> Result<(), ServeError> {
+async fn write_declarations(path: &std::path::Path, declarations: &str) -> Result<(), ServeError> {
     let failed = |source| ServeError::Declarations {
         path: path.display().to_string(),
         source,
@@ -495,7 +527,5 @@ async fn write_declarations(path: &std::path::Path, plugins: &Plugins) -> Result
     if let Some(directory) = path.parent() {
         tokio::fs::create_dir_all(directory).await.map_err(failed)?;
     }
-    tokio::fs::write(path, plugins.typescript_declarations())
-        .await
-        .map_err(failed)
+    tokio::fs::write(path, declarations).await.map_err(failed)
 }

@@ -34,10 +34,13 @@ use crate::assets::StaticAssets;
 use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
+use crate::route::Bound;
 use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, Routed};
 use crate::rules::{Facts, MiddlewareMatchers, Phase, Rules, host_of};
+use spark_router::manifest::FileKind;
 use spark_router::resolve::Resolver;
+use spark_router::resolve::{Plan, PlanNode, PlanSlot};
 
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
@@ -55,7 +58,7 @@ impl Pipeline {
     pub(crate) fn new(middleware: Vec<Arc<dyn Middleware>>, application: Application) -> Self {
         Self {
             middleware: middleware.into(),
-            terminal: Arc::new(application),
+            terminal: Arc::new(Entry(Arc::new(application))),
         }
     }
 }
@@ -138,26 +141,69 @@ struct Rewritten {
     original: http::Uri,
 }
 
-impl Terminal for Application {
+/// The application as the end of the Rust middleware chain. It is shared
+/// behind an `Arc` so a request's route-scoped middleware can end in it too.
+struct Entry(Arc<Application>);
+
+impl Terminal for Entry {
     fn respond(&self, request: Request) -> BoxFuture<'_, Response> {
-        Box::pin(async move {
-            if self.rules.is_empty() {
-                return self.answer(request).await;
-            }
-            let mut facts = Facts::of(&request);
-            let headers = self.rules.headers(&facts);
-            let mut response = self.answer_with_rules(request, &mut facts).await;
-            for (name, value) in headers {
-                response.headers_mut().insert(name, value);
-            }
-            response
-        })
+        Box::pin(self.0.respond(request))
     }
 }
 
+/// What answers a resolved route, after the route's own Rust middleware.
+struct Finish {
+    application: Arc<Application>,
+    plan: Option<Plan>,
+}
+
+impl Terminal for Finish {
+    fn respond(&self, request: Request) -> BoxFuture<'_, Response> {
+        Box::pin(self.application.finish(request, self.plan.clone()))
+    }
+}
+
+/// The `middleware.rs` files of the directories a plan passes through,
+/// parents before children.
+fn native_middleware_files(plan: &Plan) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut level: Vec<&PlanNode> = vec![&plan.root];
+    while !level.is_empty() {
+        let mut below = Vec::new();
+        for node in level {
+            if let Some(file) = node.files.get(&FileKind::Middleware)
+                && file.ends_with(".rs")
+                && !found.contains(file)
+            {
+                found.push(file.clone());
+            }
+            for slot in node.children.iter().chain(node.slots.values()) {
+                if let PlanSlot::Matched { node } = slot {
+                    below.push(&**node);
+                }
+            }
+        }
+        level = below;
+    }
+    found
+}
+
 impl Application {
+    async fn respond(self: &Arc<Self>, request: Request) -> Response {
+        if self.rules.is_empty() {
+            return self.answer(request).await;
+        }
+        let mut facts = Facts::of(&request);
+        let headers = self.rules.headers(&facts);
+        let mut response = self.answer_with_rules(request, &mut facts).await;
+        for (name, value) in headers {
+            response.headers_mut().insert(name, value);
+        }
+        response
+    }
+
     /// Static files, then native routes, then the application.
-    async fn answer(&self, request: Request) -> Response {
+    async fn answer(self: &Arc<Self>, request: Request) -> Response {
         if let Some(response) = self.static_file(&request).await {
             return response;
         }
@@ -167,7 +213,7 @@ impl Application {
         }
     }
 
-    async fn answer_with_rules(&self, request: Request, facts: &mut Facts) -> Response {
+    async fn answer_with_rules(self: &Arc<Self>, request: Request, facts: &mut Facts) -> Response {
         if let Some(redirect) = self.rules.redirect(facts) {
             let mut response = http::Response::new(Body::Empty);
             *response.status_mut() = redirect.status;
@@ -257,27 +303,58 @@ impl Application {
                 .is_some_and(|plan| plan.exact)
     }
 
-    async fn render(&self, request: Request) -> Response {
+    /// Resolve the route, then answer it through the Rust middleware of its
+    /// directories.
+    async fn render(self: &Arc<Self>, request: Request) -> Response {
+        let plan = self.resolver.as_ref().and_then(|resolver| {
+            resolver.resolve_for(request.uri().path(), host_of(&request).as_deref())
+        });
+        let scoped: Vec<Arc<dyn Middleware>> = plan
+            .as_ref()
+            .map(|plan| {
+                native_middleware_files(plan)
+                    .iter()
+                    .filter_map(|file| self.native.scoped(file))
+                    .map(|middleware| {
+                        Arc::new(Bound {
+                            middleware: middleware.clone(),
+                            params: plan.params.clone(),
+                            shared: self.shared.clone(),
+                        }) as Arc<dyn Middleware>
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if scoped.is_empty() {
+            return self.finish(request, plan).await;
+        }
+        let finish = Finish {
+            application: Arc::clone(self),
+            plan,
+        };
+        Next::start(scoped.into(), Arc::new(finish))
+            .run(request)
+            .await
+    }
+
+    /// Answer a resolved route: in Rust when its handler is a `route.rs`,
+    /// otherwise in JavaScript.
+    async fn finish(&self, request: Request, plan: Option<Plan>) -> Response {
         let path = request.uri().path().to_owned();
-        if !self.native.is_empty()
-            && let Some(resolver) = &self.resolver
-            && let Some(plan) = resolver.resolve_for(&path, host_of(&request).as_deref())
+        if let Some(plan) = &plan
             && let Some(file) = plan.leaf_file().filter(|file| file.ends_with(".rs"))
         {
             let file = file.to_owned();
             return self
                 .native
-                .call(&file, request, plan.params, self.shared.clone())
+                .call(&file, request, plan.params.clone(), self.shared.clone())
                 .await;
         }
         let mut bridged = describe(&request);
         let original = request.extensions().get::<Rewritten>();
         let mut context = serde_json::Map::new();
-        if let Some(resolver) = &self.resolver {
-            context.insert(
-                "route".to_owned(),
-                serde_json::json!(resolver.resolve_for(&path, host_of(&request).as_deref())),
-            );
+        if self.resolver.is_some() {
+            context.insert("route".to_owned(), serde_json::json!(plan));
         }
         if original.is_some() {
             let target = request

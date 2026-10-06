@@ -17,8 +17,13 @@
 // limitations under the License.
 //
 
-export const routeFiles = ['page.tsx', 'api/js/route.ts'];
+import { hello } from 'spark:native/greetings';
+
+export const routeFiles = ['page.tsx', 'api/js/route.ts', 'greet/route.ts'];
 
 export default async function handler(request, context) {
+  if (new URL(request.url).pathname === '/greet') {
+    return new Response(hello('ada'));
+  }
   return Response.json({ answeredBy: 'javascript', route: context?.route?.leaf ?? null });
 }

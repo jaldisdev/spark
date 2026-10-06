@@ -107,10 +107,13 @@ impl BundleModuleLoader {
         &self,
         specifier: &ModuleSpecifier,
     ) -> Result<ModuleSource, ModuleLoaderError> {
-        let source = specifier
-            .path()
-            .strip_prefix("plugin/")
-            .and_then(|name| self.plugins.module_source(name))
+        let path = specifier.path();
+        let key = match path.strip_prefix("plugin/") {
+            Some(name) => Some(name),
+            None => path.starts_with("native/").then_some(path),
+        };
+        let source = key
+            .and_then(|key| self.plugins.module_source(key))
             .ok_or_else(|| {
                 JsErrorBox::type_error(format!("'{specifier}' names no registered plugin"))
             })?;

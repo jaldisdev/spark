@@ -185,3 +185,46 @@ async fn state_kv_redirects_and_panics() {
 
     server.shutdown().await.expect("the server must stop");
 }
+
+#[tokio::test]
+async fn native_middleware_and_commands() {
+    let (server, base) = start().await;
+    let get = |path: &'static str, block: bool| {
+        let base = base.clone();
+        async move {
+            let mut request = client().get(format!("{base}{path}"));
+            if block {
+                request = request.header("x-block", "1");
+            }
+            request.send().await.expect("works")
+        }
+    };
+
+    let sum = get("/api/sum/40/2", false).await;
+    assert_eq!(sum.headers()["x-native-global"], "yes");
+    assert_eq!(sum.headers()["x-api-scope"], "yes");
+    assert_eq!(sum.headers()["x-param-a"], "40");
+
+    // Route middleware wraps the JavaScript routes of its directory too.
+    let javascript = get("/api/js", false).await;
+    assert_eq!(javascript.headers()["x-api-scope"], "yes");
+    assert_eq!(javascript.headers()["x-native-global"], "yes");
+
+    let blocked = get("/api/js", true).await;
+    assert_eq!(blocked.status(), 403);
+    assert_eq!(blocked.headers()["x-blocked"], "yes");
+    // The global middleware is outside it and still runs.
+    assert_eq!(blocked.headers()["x-native-global"], "yes");
+
+    // Outside its matcher and its directory, neither runs.
+    let page = get("/", false).await;
+    assert_eq!(page.headers().get("x-native-global"), None);
+    assert_eq!(page.headers().get("x-api-scope"), None);
+
+    // JavaScript calls the command module, which reads application state.
+    assert_eq!(
+        get("/greet", false).await.text().await.expect("a body"),
+        "hello, ada"
+    );
+    server.shutdown().await.expect("the server must stop");
+}

@@ -146,6 +146,9 @@ type StateMap = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
 #[derive(Clone)]
 pub struct Plugin {
     name: String,
+    /// Native command files are modules of their own, `spark:native/<name>`,
+    /// apart from the plugins of `spark:plugin/<name>`.
+    native: bool,
     commands: Vec<Command>,
     state: StateMap,
 }
@@ -154,9 +157,34 @@ impl Plugin {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            native: false,
             commands: Vec::new(),
             state: HashMap::new(),
         }
+    }
+
+    /// The commands of an application's `src/commands/<name>.rs`, which
+    /// JavaScript imports from `spark:native/<name>`.
+    pub fn native(name: impl Into<String>) -> Self {
+        Self {
+            native: true,
+            ..Self::new(name)
+        }
+    }
+
+    /// Add shared state values, keeping any of the same type already there.
+    pub fn with_states(
+        mut self,
+        states: impl IntoIterator<Item = (TypeId, Arc<dyn Any + Send + Sync>)>,
+    ) -> Self {
+        for (type_id, value) in states {
+            self.state.entry(type_id).or_insert(value);
+        }
+        self
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.native
     }
 
     pub fn name(&self) -> &str {
@@ -240,11 +268,17 @@ impl Plugins {
                 order.push(command.name);
                 commands.insert(command.name, command);
             }
-            if registered.contains_key(&plugin.name) {
-                return Err(PluginError::DuplicatePlugin(plugin.name));
+            // The key is also how JavaScript names the plugin when invoking it.
+            let key = if plugin.native {
+                format!("native/{}", plugin.name)
+            } else {
+                plugin.name
+            };
+            if registered.contains_key(&key) {
+                return Err(PluginError::DuplicatePlugin(key));
             }
             registered.insert(
-                plugin.name,
+                key,
                 RegisteredPlugin {
                     commands,
                     order,
@@ -272,7 +306,8 @@ impl Plugins {
         Ok((found, Arc::clone(&registered.state)))
     }
 
-    /// The source of `spark:plugin/<name>`, or `None` if there is no such plugin.
+    /// The source of `spark:plugin/<name>` (or `spark:native/<name>` for the
+    /// key `native/<name>`), or `None` if there is no such plugin.
     pub(crate) fn module_source(&self, plugin: &str) -> Option<String> {
         let registered = self.plugins.get(plugin)?;
         let plugin_literal = serde_json::to_string(plugin).ok()?;
@@ -302,7 +337,12 @@ impl Plugins {
             let Some(registered) = self.plugins.get(name) else {
                 continue;
             };
-            output.push_str(&format!("\ndeclare module 'spark:plugin/{name}' {{\n"));
+            let module = if name.starts_with("native/") {
+                format!("spark:{name}")
+            } else {
+                format!("spark:plugin/{name}")
+            };
+            output.push_str(&format!("\ndeclare module '{module}' {{\n"));
             for command_name in &registered.order {
                 let Some(command) = registered.commands.get(command_name) else {
                     continue;
