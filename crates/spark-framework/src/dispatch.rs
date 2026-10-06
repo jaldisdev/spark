@@ -35,7 +35,7 @@ use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::routes::{NativeRoutes, Routed};
-use crate::rules::{Facts, MiddlewareMatchers, Phase, Rules};
+use crate::rules::{Facts, MiddlewareMatchers, Phase, Rules, host_of};
 use spark_router::resolve::Resolver;
 
 /// How many request body chunks may wait for the handler to pull them.
@@ -210,10 +210,11 @@ impl Application {
             Routed::Answered(response) => return response,
             Routed::Unmatched(request) => request,
         };
-        let unrouted = self
-            .resolver
-            .as_ref()
-            .is_some_and(|resolver| resolver.resolve(request.uri().path()).is_none());
+        let unrouted = self.resolver.as_ref().is_some_and(|resolver| {
+            resolver
+                .resolve_for(request.uri().path(), host_of(&request).as_deref())
+                .is_none()
+        });
         if unrouted && let Some(target) = self.rules.rewrite(Phase::Fallback, facts) {
             let request = match rewrite(request, &target, facts) {
                 Ok(request) => request,
@@ -248,7 +249,7 @@ impl Application {
             || self
                 .resolver
                 .as_ref()
-                .and_then(|resolver| resolver.resolve(path))
+                .and_then(|resolver| resolver.resolve_for(path, host_of(request).as_deref()))
                 .is_some_and(|plan| plan.exact)
     }
 
@@ -260,7 +261,7 @@ impl Application {
         if let Some(resolver) = &self.resolver {
             context.insert(
                 "route".to_owned(),
-                serde_json::json!(resolver.resolve(&path)),
+                serde_json::json!(resolver.resolve_for(&path, host_of(&request).as_deref())),
             );
         }
         if original.is_some() {

@@ -64,6 +64,25 @@ export function group(
   return { kind: 'group', name, files, children };
 }
 
+/**
+ * Like a `(host=docs.example.com)` directory: routes that answer only
+ * requests for these hosts, ahead of every other route. Adds nothing to URLs.
+ */
+export function host(
+  names: string | readonly string[],
+  files: RouteFiles,
+  children: readonly RouteEntry[],
+): RouteEntry {
+  const list = typeof names === 'string' ? [names] : names;
+  const invalid = list.find((name) => !/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name));
+  if (list.length === 0 || invalid !== undefined) {
+    throw new Error(
+      `host(): ${JSON.stringify(invalid ?? '')} is not a host name; write it in lower case, without a port`,
+    );
+  }
+  return { kind: 'group', name: `host=${list.join(',')}`, files, children };
+}
+
 /** Like an `@name` directory: a parallel route passed to the enclosing layout as `name`. */
 export function slot(
   name: string,

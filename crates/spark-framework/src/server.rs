@@ -126,7 +126,16 @@ fn framework_plugin(
                 Some(serde_json::Value::String(path)) => path.clone(),
                 _ => return Err(CommandError::new("resolve takes a path")),
             };
-            let plan = lookup.0.get().and_then(|resolver| resolver.resolve(&path));
+            // The rewritten request is for the same host as the original.
+            let host = context.request().and_then(|request| {
+                http::Uri::try_from(request.url.as_str())
+                    .ok()
+                    .and_then(|url| url.host().map(str::to_ascii_lowercase))
+            });
+            let plan = lookup
+                .0
+                .get()
+                .and_then(|resolver| resolver.resolve_for(&path, host.as_deref()));
             serde_json::to_value(plan).map_err(|error| {
                 CommandError::new(format!("the plan could not be serialized: {error}"))
             })

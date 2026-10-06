@@ -23,6 +23,7 @@ import {
   defineRoutes,
   flattenRoutes,
   group,
+  host,
   href,
   route,
   routeRegistrySource,
@@ -104,5 +105,26 @@ describe('routeRegistrySource', () => {
     expect(source).toContain('    "/docs/[[...path]]": { path?: string[] };');
     expect(source).toContain('    "/api/things/[id]": { id: string };');
     expect(source).not.toContain('layout');
+  });
+});
+
+describe('host', () => {
+  it('lays routes out in a host group', () => {
+    const files = flattenRoutes(
+      [
+        host(['docs.example.com', 'docs.example.org'], { layout: './docs/layout.tsx' }, [
+          route('/', { page: './docs/home.tsx' }),
+        ]),
+      ],
+      (written) => written,
+    );
+    expect(files.map((file) => file.path)).toEqual([
+      '(host=docs.example.com,docs.example.org)/layout.tsx',
+      '(host=docs.example.com,docs.example.org)/page.tsx',
+    ]);
+  });
+
+  it('refuses what is not a host name', () => {
+    expect(() => host('Docs.example.com:8080', {}, [])).toThrow('is not a host name');
   });
 });

@@ -132,6 +132,11 @@ pub enum Segment {
     Group {
         name: String,
     },
+    /// `(host=docs.example.com,docs.example.org)`: a group whose routes
+    /// answer only requests for one of these hosts, ahead of the others.
+    Host {
+        hosts: Vec<String>,
+    },
     Slot {
         name: String,
     },
@@ -142,9 +147,11 @@ impl Segment {
     /// ordered by what they contain, so they sort with fixed text.
     fn rank(&self) -> SegmentRank {
         match self {
-            Self::Root | Self::Static { .. } | Self::Group { .. } | Self::Slot { .. } => {
-                SegmentRank(0)
-            }
+            Self::Root
+            | Self::Static { .. }
+            | Self::Group { .. }
+            | Self::Host { .. }
+            | Self::Slot { .. } => SegmentRank(0),
             Self::Dynamic { rank, .. } | Self::CatchAll { rank, .. } => SegmentRank(*rank),
         }
     }
@@ -214,6 +221,12 @@ pub enum ManifestError {
     RouteInSlot { directory: String, slot: String },
     #[error("{directory:?} has parallel routes ({slots}) but no layout to place them in")]
     SlotsWithoutLayout { directory: String, slots: String },
+    #[error(
+        "{directory:?}: {host:?} is not a host name; write lowercase names separated by commas, as in (host=docs.example.com)"
+    )]
+    HostName { directory: String, host: String },
+    #[error("{directory:?}: a host group cannot be inside another one or inside a slot")]
+    NestedHost { directory: String },
     #[error("{first:?} and {second:?} both answer {path:?}")]
     Ambiguous {
         path: String,
@@ -273,6 +286,7 @@ pub fn discover<'a>(
     let root = build(String::new(), Segment::Root, root, converters)?;
     let manifest = Manifest { root };
     validate(&manifest.root, None)?;
+    check_hosts(&manifest.root, false)?;
     check_ambiguity(&manifest.root)?;
     Ok(manifest)
 }
@@ -375,6 +389,16 @@ fn classify(
         .strip_prefix('(')
         .and_then(|rest| rest.strip_suffix(')'))
     {
+        if let Some(list) = group.strip_prefix("host=") {
+            let hosts: Vec<String> = list.split(',').map(str::to_owned).collect();
+            if let Some(bad) = hosts.iter().find(|host| !is_host_name(host)) {
+                return Err(ManifestError::HostName {
+                    directory: directory.to_owned(),
+                    host: bad.clone(),
+                });
+            }
+            return Ok(Segment::Host { hosts });
+        }
         return Ok(Segment::Group {
             name: group.to_owned(),
         });
@@ -475,6 +499,36 @@ fn validate(node: &RouteNode, slot: Option<&str>) -> Result<(), ManifestError> {
     Ok(())
 }
 
+fn is_host_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+                })
+        })
+}
+
+/// Host groups sit outside slots and each other: which host a request is for
+/// is decided once, for the whole page.
+fn check_hosts(node: &RouteNode, inside: bool) -> Result<(), ManifestError> {
+    let is_host = matches!(node.segment, Segment::Host { .. });
+    if is_host && inside {
+        return Err(ManifestError::NestedHost {
+            directory: node.directory.clone(),
+        });
+    }
+    for child in &node.children {
+        check_hosts(child, inside || is_host)?;
+    }
+    for slot in node.slots.values() {
+        check_hosts(slot, true)?;
+    }
+    Ok(())
+}
+
 /// Two leaves (pages or route handlers) that answer the same URL from the
 /// same place in the tree cannot be told apart, e.g. `(a)/about/page.tsx` and
 /// `(b)/about/page.tsx`. Slots are their own places: a slot page and a
@@ -525,6 +579,8 @@ fn collect_leaves(
     for child in &node.children {
         let child_shape = match &child.segment {
             Segment::Group { .. } | Segment::Root | Segment::Slot { .. } => shape.clone(),
+            // A host's routes only meet the routes of the same hosts.
+            Segment::Host { hosts } => format!("{}{shape}", hosts.join(",")),
             Segment::Static { text } => format!("{shape}/{text}"),
             Segment::Dynamic { expression, .. } | Segment::CatchAll { expression, .. } => {
                 format!("{shape}/{}", shape_of(expression))

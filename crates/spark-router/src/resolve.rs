@@ -133,6 +133,8 @@ impl Plan {
 
 enum Matcher {
     Transparent,
+    /// Transparent, for requests to one of these hosts only.
+    Host(Vec<String>),
     Static(String),
     Dynamic(Regex, Vec<Parameter>),
     CatchAll(Regex, String, bool),
@@ -171,12 +173,20 @@ impl Resolver {
         })
     }
 
+    /// The plan for `path` on no particular host: host groups never match.
     pub fn resolve(&self, path: &str) -> Option<Plan> {
+        self.resolve_for(path, None)
+    }
+
+    /// The plan for `path` requested from `host` (without its port). Routes
+    /// in a host group for that host are preferred to all others.
+    pub fn resolve_for(&self, path: &str, host: Option<&str>) -> Option<Plan> {
         let segments: Vec<&str> = path
             .split('/')
             .filter(|segment| !segment.is_empty())
             .collect();
-        let found = enter(&self.root, "", &[], &segments)?;
+        let host = host.map(str::to_ascii_lowercase);
+        let found = enter(&self.root, "", &[], &segments, host.as_deref())?;
         let leaf = if found.route { Leaf::Route } else { Leaf::Page };
         Some(Plan {
             leaf,
@@ -195,6 +205,11 @@ fn compile(node: &RouteNode) -> Result<Compiled, ResolverError> {
     let (matcher, group, rank) = match &node.segment {
         Segment::Root | Segment::Slot { .. } => (Matcher::Transparent, None, 0),
         Segment::Group { name } => (Matcher::Transparent, Some(name.clone()), 0),
+        Segment::Host { hosts } => (
+            Matcher::Host(hosts.clone()),
+            Some(format!("host={}", hosts.join(","))),
+            0,
+        ),
         Segment::Static { text } => (Matcher::Static(text.clone()), None, 0),
         Segment::Dynamic {
             expression,
@@ -255,19 +270,40 @@ fn enter(
     segment: &str,
     scope: &[(String, ParamValue)],
     rest: &[&str],
+    host: Option<&str>,
 ) -> Option<Found> {
     let mut params: Params = Vec::new();
     let mut score = Vec::new();
     let mut route = false;
 
-    let (leaf, children) = if rest.is_empty() && (node.page || node.route) {
+    // A host's own routes answer its requests before everything else at this
+    // level, the level's own page and more specific routes for all hosts
+    // included: that is what giving a host routes means.
+    let for_host = host.and_then(|_| {
+        node.children
+            .iter()
+            .filter(|child| matches!(child.matcher, Matcher::Host(_)))
+            .filter_map(|child| try_child(child, scope, rest, host))
+            .min_by(|left, right| left.score.cmp(&right.score))
+    });
+    let (leaf, children) = if let Some(found) = for_host {
+        params.extend(found.params);
+        score = found.score;
+        route = found.route;
+        (
+            None,
+            Some(PlanSlot::Matched {
+                node: Box::new(found.node),
+            }),
+        )
+    } else if rest.is_empty() && (node.page || node.route) {
         route = node.route;
         (
             Some(if node.route { Leaf::Route } else { Leaf::Page }),
             None,
         )
     } else {
-        match best_child(node, scope, rest) {
+        match best_child(node, scope, rest, host) {
             Some(found) => {
                 params.extend(found.params);
                 score = found.score;
@@ -292,7 +328,7 @@ fn enter(
     let mut slots = BTreeMap::new();
     let mut slot_matched = false;
     for (name, slot) in &node.slots {
-        let plan = match enter(slot, "", scope, rest) {
+        let plan = match enter(slot, "", scope, rest, host) {
             Some(found) => {
                 slot_matched = true;
                 if !children_matched && score.is_empty() {
@@ -336,10 +372,20 @@ fn enter(
     })
 }
 
-fn best_child(node: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) -> Option<Found> {
+/// The most specific child that answers `rest`. Host groups are not among
+/// them: [`enter`] tries those first, and gets here only when none matched.
+fn best_child(
+    node: &Compiled,
+    scope: &[(String, ParamValue)],
+    rest: &[&str],
+    host: Option<&str>,
+) -> Option<Found> {
     let mut best: Option<Found> = None;
     for child in &node.children {
-        let Some(found) = try_child(child, scope, rest) else {
+        if matches!(child.matcher, Matcher::Host(_)) {
+            continue;
+        }
+        let Some(found) = try_child(child, scope, rest, host) else {
             continue;
         };
         let better = best
@@ -356,22 +402,34 @@ fn with(scope: &[(String, ParamValue)], own: &[(String, ParamValue)]) -> Params 
     scope.iter().chain(own).cloned().collect()
 }
 
-fn try_child(child: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) -> Option<Found> {
+fn try_child(
+    child: &Compiled,
+    scope: &[(String, ParamValue)],
+    rest: &[&str],
+    host: Option<&str>,
+) -> Option<Found> {
+    let label = || {
+        child
+            .group
+            .as_ref()
+            .map(|name| format!("({name})"))
+            .unwrap_or_default()
+    };
     match &child.matcher {
-        Matcher::Transparent => {
-            let label = child
-                .group
-                .as_ref()
-                .map(|name| format!("({name})"))
-                .unwrap_or_default();
-            enter(child, &label, scope, rest)
+        Matcher::Transparent => enter(child, &label(), scope, rest, host),
+        Matcher::Host(hosts) => {
+            let host = host?;
+            if !hosts.iter().any(|candidate| candidate == host) {
+                return None;
+            }
+            enter(child, &label(), scope, rest, Some(host))
         }
         Matcher::Static(text) => {
             let (first, after) = rest.split_first()?;
             if first != text {
                 return None;
             }
-            let mut found = enter(child, first, scope, after)?;
+            let mut found = enter(child, first, scope, after, host)?;
             found.score.insert(0, child.rank);
             Some(found)
         }
@@ -391,7 +449,7 @@ fn try_child(child: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) ->
                     Some((parameter.name.clone(), value))
                 })
                 .collect();
-            let mut found = enter(child, &decode(first), &with(scope, &own), after)?;
+            let mut found = enter(child, &decode(first), &with(scope, &own), after, host)?;
             let mut params = own;
             params.append(&mut found.params);
             found.params = params;
@@ -403,7 +461,7 @@ fn try_child(child: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) ->
                 if !optional {
                     return None;
                 }
-                let mut found = enter(child, "", scope, rest)?;
+                let mut found = enter(child, "", scope, rest, host)?;
                 found.score.insert(0, child.rank);
                 return Some(found);
             }
@@ -413,7 +471,7 @@ fn try_child(child: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) ->
             }
             let parts: Vec<String> = rest.iter().map(|part| decode(part)).collect();
             let own = vec![(name.clone(), ParamValue::List(parts.clone()))];
-            let mut found = enter(child, &parts.join("/"), &with(scope, &own), &[])?;
+            let mut found = enter(child, &parts.join("/"), &with(scope, &own), &[], host)?;
             found
                 .params
                 .insert(0, (name.clone(), ParamValue::List(parts)));

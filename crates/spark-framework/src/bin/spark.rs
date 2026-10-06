@@ -281,7 +281,7 @@ mod rules {
         let outcome = rules.evaluate(&facts, |path| {
             resolver
                 .as_ref()
-                .and_then(|resolver| resolver.resolve(path))
+                .and_then(|resolver| resolver.resolve_for(path, facts.host.as_deref()))
                 .map(|plan| plan.exact)
         });
 

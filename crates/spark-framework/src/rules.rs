@@ -78,13 +78,7 @@ impl Facts {
                 None => headers.push((name.as_str().to_owned(), value.to_owned())),
             }
         }
-        let host = request.uri().host().map(str::to_owned).or_else(|| {
-            request
-                .headers()
-                .get(http::header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .map(|host| strip_port(host).to_owned())
-        });
+        let host = host_of(request);
         Self {
             path: request.uri().path().to_owned(),
             query: request.uri().query().map(str::to_owned),
@@ -115,6 +109,23 @@ impl Facts {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value)
     }
+}
+
+/// The host a request is for, without its port and in lower case: from the
+/// URI (HTTP/2 and HTTP/3) or the `Host` header (HTTP/1.1).
+pub fn host_of<B>(request: &http::Request<B>) -> Option<String> {
+    request
+        .uri()
+        .host()
+        .map(str::to_owned)
+        .or_else(|| {
+            request
+                .headers()
+                .get(http::header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .map(|host| strip_port(host).to_owned())
+        })
+        .map(|host| host.to_ascii_lowercase())
 }
 
 fn strip_port(host: &str) -> &str {

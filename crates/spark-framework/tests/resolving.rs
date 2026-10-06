@@ -108,3 +108,46 @@ async fn a_bundle_with_an_ambiguous_tree_fails_startup() {
         .expect("startup must fail");
     assert!(error.to_string().contains("both answer"), "{error}");
 }
+
+#[tokio::test]
+async fn a_host_group_answers_requests_for_its_host() {
+    let server = server("hosted")
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+    let leaf = |host: &'static str, path: &'static str| {
+        let base = base.clone();
+        async move {
+            let body = client()
+                .get(format!("{base}{path}"))
+                .header("host", host)
+                .send()
+                .await
+                .expect("works")
+                .text()
+                .await
+                .expect("a body");
+            let context: Value = serde_json::from_str(&body).expect("JSON");
+            let mut node = context["route"]["root"].clone();
+            while node["leaf"].is_null() {
+                node = node["children"]["node"].clone();
+            }
+            node["files"]["page"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }
+    };
+    assert_eq!(leaf("www.example.com", "/about").await, "about/page.tsx");
+    assert_eq!(leaf("www.example.com:8080", "/").await, "page.tsx");
+    assert_eq!(
+        leaf("docs.example.com:8080", "/").await,
+        "(host=docs.example.com)/page.tsx"
+    );
+    assert_eq!(
+        leaf("Docs.Example.com", "/about").await,
+        "(host=docs.example.com)/[...slug]/page.tsx"
+    );
+    server.shutdown().await.expect("the server must stop");
+}

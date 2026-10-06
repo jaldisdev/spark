@@ -379,3 +379,92 @@ fn each_level_sees_only_the_parameters_at_or_above_it() {
     );
     assert_eq!(plan.params, vec![shop, item]);
 }
+
+fn leaf_file(plan: &Plan) -> String {
+    fn walk(node: &PlanNode) -> Option<String> {
+        if let Some(leaf) = node.leaf {
+            let kind = match leaf {
+                spark_router::resolve::Leaf::Page => FileKind::Page,
+                spark_router::resolve::Leaf::Route => FileKind::Route,
+            };
+            return node.files.get(&kind).cloned();
+        }
+        match &node.children {
+            Some(PlanSlot::Matched { node }) => walk(node),
+            _ => None,
+        }
+    }
+    walk(&plan.root).unwrap_or_default()
+}
+
+#[test]
+fn a_host_group_answers_its_hosts_before_all_other_routes() {
+    let resolver = resolver(&[
+        "layout.tsx",
+        "page.tsx",
+        "about/page.tsx",
+        "(host=docs.example.com,docs.example.org)/layout.tsx",
+        "(host=docs.example.com,docs.example.org)/page.tsx",
+        "(host=docs.example.com,docs.example.org)/[...slug]/page.tsx",
+    ]);
+    let on = |host: Option<&str>, path: &str| {
+        resolver
+            .resolve_for(path, host)
+            .map(|plan| leaf_file(&plan))
+            .unwrap_or_default()
+    };
+    assert_eq!(on(None, "/"), "page.tsx");
+    assert_eq!(on(Some("www.example.com"), "/about"), "about/page.tsx");
+    assert_eq!(
+        on(Some("docs.example.com"), "/"),
+        "(host=docs.example.com,docs.example.org)/page.tsx"
+    );
+    // The host's catch-all wins over the more specific route for all hosts.
+    assert_eq!(
+        on(Some("DOCS.example.org"), "/about"),
+        "(host=docs.example.com,docs.example.org)/[...slug]/page.tsx"
+    );
+    let plan = resolver
+        .resolve_for("/guide/install", Some("docs.example.com"))
+        .expect("a plan");
+    assert_eq!(
+        plan.params,
+        vec![(
+            "slug".to_owned(),
+            spark_router::resolve::ParamValue::List(vec!["guide".to_owned(), "install".to_owned()])
+        )]
+    );
+}
+
+#[test]
+fn host_groups_are_checked_for_their_own_hosts() {
+    let refused = |files: &[&str]| {
+        discover(files.iter().copied(), &Converters::default())
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    assert!(
+        refused(&[
+            "(host=a.example.com)/page.tsx",
+            "(host=a.example.com)/(x)/page.tsx"
+        ])
+        .contains("both answer"),
+    );
+    assert!(refused(&["(host=Docs.example.com)/page.tsx"]).contains("is not a host name"));
+    assert!(
+        refused(&[
+            "layout.tsx",
+            "@panel/(host=a.example.com)/page.tsx",
+            "page.tsx"
+        ])
+        .contains("cannot be inside")
+    );
+    assert!(
+        discover(
+            ["page.tsx", "(host=a.example.com)/page.tsx"].into_iter(),
+            &Converters::default()
+        )
+        .is_ok()
+    );
+}
