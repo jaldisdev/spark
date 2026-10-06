@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// The `spark` command applications run. Building goes through Vite and, for
+// applications with native code, Cargo; serving is the Rust server's job, so
+// `start` and anything else not handled here goes to the server binary.
+
+import { spawn } from 'node:child_process';
+import { access, copyFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+
+import { createBuilder } from 'vite';
+
+const USAGE = `Usage: spark <command> [options]
+
+Commands:
+  build    Build the application into .build/production. With a Cargo.toml,
+           its native code is compiled into the server binary as well.
+  start    Serve the production build (see spark start --help).
+  rules    Apply spark.config's rules to a request (used by spark/testing).
+  types    Write declarations for the modules native code provides.
+`;
+
+/** Where `spark build` puts an application's own server binary. */
+const APPLICATION_SERVER = '.build/production/server';
+
+class CommandFailed extends Error {
+  override name = 'CommandFailed';
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/** Run a command with the terminal attached and resolve with its output if asked. */
+function run(
+  command: string,
+  arguments_: readonly string[],
+  options: { cwd: string; capture?: boolean },
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, arguments_, {
+      cwd: options.cwd,
+      stdio: ['inherit', options.capture === true ? 'pipe' : 'inherit', 'inherit'],
+    });
+    const output: Buffer[] = [];
+    child.stdout?.on('data', (chunk: Buffer) => output.push(chunk));
+    child.on('error', (error) => {
+      reject(new CommandFailed(`${command} could not be started`, { cause: error }));
+    });
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve(Buffer.concat(output).toString('utf8'));
+      else {
+        const how = signal === null ? `exit code ${String(code)}` : `signal ${signal}`;
+        reject(new CommandFailed(`${command} ${arguments_.join(' ')} failed with ${how}`));
+      }
+    });
+  });
+}
+
+/**
+ * The binary of the application's native code: the one binary target of the
+ * package in `Cargo.toml`, as Cargo will name it.
+ */
+async function nativeBinary(root: string): Promise<string> {
+  const metadata = JSON.parse(
+    await run('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
+      cwd: root,
+      capture: true,
+    }),
+  ) as {
+    target_directory: string;
+    packages: { manifest_path: string; targets: { name: string; kind: string[] }[] }[];
+  };
+  const manifest = path.join(root, 'Cargo.toml');
+  const own = metadata.packages.find((candidate) => candidate.manifest_path === manifest);
+  const binaries = own?.targets.filter((target) => target.kind.includes('bin')) ?? [];
+  const binary = binaries[0];
+  if (binary === undefined || binaries.length > 1) {
+    throw new CommandFailed(
+      `${manifest} must define exactly one binary, the server (found ${String(binaries.length)})`,
+    );
+  }
+  return path.join(metadata.target_directory, 'release', binary.name);
+}
+
+/**
+ * The server binary to run: the application's own when it has native code,
+ * otherwise the prebuilt one.
+ */
+async function serverBinary(root: string): Promise<string> {
+  const own = path.join(root, APPLICATION_SERVER);
+  if (await exists(own)) return own;
+  const configured = process.env['SPARK_BINARY'];
+  if (configured !== undefined) return configured;
+  throw new CommandFailed(
+    'no Spark server binary was found: build the application with `spark build`, or point SPARK_BINARY at a spark binary',
+  );
+}
+
+async function build(root: string): Promise<void> {
+  const builder = await createBuilder({ root });
+  await builder.buildApp();
+  if (!(await exists(path.join(root, 'Cargo.toml')))) return;
+
+  console.log('spark: compiling the native code');
+  await run('cargo', ['build', '--release'], { cwd: root });
+  const target = path.join(root, APPLICATION_SERVER);
+  await mkdir(path.dirname(target), { recursive: true });
+  await copyFile(await nativeBinary(root), target);
+  await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], { cwd: root });
+}
+
+/** Hand the command to the server binary, as if it had been run directly. */
+async function delegate(root: string, arguments_: readonly string[]): Promise<number> {
+  const binary = await serverBinary(root);
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, arguments_, { cwd: root, stdio: 'inherit' });
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => child.kill(signal));
+    }
+    child.on('error', (error) => {
+      reject(new CommandFailed(`${binary} could not be started`, { cause: error }));
+    });
+    child.on('close', (code) => {
+      resolve(code ?? 1);
+    });
+  });
+}
+
+async function main(arguments_: readonly string[]): Promise<number> {
+  const root = process.cwd();
+  const [command] = arguments_;
+  switch (command) {
+    case undefined:
+    case '--help':
+    case '-h':
+      console.log(USAGE);
+      return command === undefined ? 1 : 0;
+    case 'build':
+      await build(root);
+      return 0;
+    default:
+      return delegate(root, arguments_);
+  }
+}
+
+try {
+  process.exitCode = await main(process.argv.slice(2));
+} catch (error) {
+  if (error instanceof CommandFailed) {
+    console.error(`spark: ${error.message}`);
+  } else {
+    console.error(error);
+  }
+  process.exitCode = 1;
+}

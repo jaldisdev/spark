@@ -33,9 +33,7 @@
 //! ```ignore
 //! // build.rs
 //! fn main() {
-//!     if let Err(error) = spark_build::generate() {
-//!         panic!("{error}");
-//!     }
+//!     spark_build::main();
 //! }
 //! ```
 //!
@@ -130,6 +128,18 @@ pub struct Project {
     pub middleware: Vec<MiddlewareFile>,
     pub global_middleware: Option<MiddlewareFile>,
     pub commands: Vec<CommandFile>,
+}
+
+/// The whole build script: [`generate`], reporting a failure to Cargo as a
+/// build error that names the file at fault.
+pub fn main() {
+    if let Err(error) = generate() {
+        // Build scripts talk to Cargo through standard output.
+        #[allow(clippy::print_stdout)]
+        {
+            println!("cargo::error={error}");
+        }
+    }
 }
 
 /// Generate the registration code for the crate being built, reading

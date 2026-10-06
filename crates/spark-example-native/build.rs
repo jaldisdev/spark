@@ -17,11 +17,6 @@
 // limitations under the License.
 //
 
-// Build scripts report failure by panicking; Cargo shows the message.
-#![allow(clippy::panic)]
-
 fn main() {
-    if let Err(error) = spark_build::generate() {
-        panic!("{error}");
-    }
+    spark_build::main();
 }

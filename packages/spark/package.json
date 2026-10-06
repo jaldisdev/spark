@@ -9,6 +9,9 @@
     "directory": "packages/spark"
   },
   "type": "module",
+  "bin": {
+    "spark": "./dist/cli.js"
+  },
   "files": [
     "dist"
   ],
