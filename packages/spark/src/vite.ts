@@ -28,6 +28,7 @@ import { runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import { devProxy, devRunner } from './dev.js';
+import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 import {
   flattenRoutes,
   routeRegistrySource,
@@ -53,6 +54,10 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
   const rscEntry = path.join(runtimeDirectory, 'entry.rsc.js');
   const buildDirectory = options.buildDirectory ?? '.build';
   const loaded: LoadedConfig = { current: undefined };
+  // `spark build` names the release and publishes it once the native code is
+  // in it too; a plain `vite build` does both itself.
+  const assigned = process.env[RELEASE_VARIABLE];
+  const release: Release = { id: assigned ?? newReleaseId(), publish: assigned === undefined };
   return [
     rsc({
       entries: {
@@ -62,13 +67,13 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
       },
     }),
     configuration(loaded, options.configFile ?? 'spark.config.ts', buildDirectory),
-    outputLayout(buildDirectory),
+    outputLayout(buildDirectory, release),
     routesModule(loaded, buildDirectory),
     middlewareModule(loaded),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
-    buildOutput(loaded),
+    buildOutput(loaded, buildDirectory, release),
     devRunner({ runtimeDirectory, rscEntry, buildDirectory }),
     devProxy(),
   ];
@@ -138,12 +143,16 @@ function configuration(loaded: LoadedConfig, configFile: string, buildDirectory:
 
 // The Rust server finds the bundle by this layout, so Spark fixes it rather
 // than following the usual Vite output settings.
-function outputLayout(buildDirectory: string): Plugin {
-  const production = path.join(buildDirectory, 'production');
-  const environment = (name: string) => ({ build: { outDir: path.join(production, name) } });
+function outputLayout(buildDirectory: string, release: Release): Plugin {
   return {
     name: 'spark:output-layout',
-    config() {
+    config(_userConfig, { command }) {
+      // Each build is a release of its own; see `release.ts`.
+      const production =
+        command === 'build'
+          ? releaseDirectory(buildDirectory, release.id)
+          : path.join(buildDirectory, 'production');
+      const environment = (name: string) => ({ build: { outDir: path.join(production, name) } });
       return {
         build: { outDir: production },
         environments: {
@@ -488,7 +497,9 @@ const STATIC_ERROR_STATUSES = [500, 503];
 
 // Pages the server sends when the JavaScript runtime cannot answer at all are
 // rendered once at build time from the finished server bundle.
-function buildOutput(loaded: LoadedConfig): Plugin {
+type Release = { id: string; publish: boolean };
+
+function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Release): Plugin {
   return {
     name: 'spark:build-output',
     apply: 'build',
@@ -508,14 +519,18 @@ function buildOutput(loaded: LoadedConfig): Plugin {
         const bundle = (await import(pathToFileURL(entry).href)) as {
           renderStaticError?: (status: number) => Promise<string>;
         };
-        if (bundle.renderStaticError === undefined) return;
-        const directory = path.join(outputDirectory, 'errors');
-        await mkdir(directory, { recursive: true });
-        for (const status of STATIC_ERROR_STATUSES) {
-          await writeFile(
-            path.join(directory, `${String(status)}.html`),
-            await bundle.renderStaticError(status),
-          );
+        if (bundle.renderStaticError !== undefined) {
+          const directory = path.join(outputDirectory, 'errors');
+          await mkdir(directory, { recursive: true });
+          for (const status of STATIC_ERROR_STATUSES) {
+            await writeFile(
+              path.join(directory, `${String(status)}.html`),
+              await bundle.renderStaticError(status),
+            );
+          }
+        }
+        if (release.publish) {
+          await publishRelease(path.resolve(builder.config.root, buildDirectory), release.id);
         }
       },
     },

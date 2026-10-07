@@ -200,6 +200,19 @@ fn start(
     } else {
         "production"
     });
+    // `production` links to the current release. Resolving it once keeps this
+    // server on the release it started with: files it serves later, and
+    // isolates it replaces, come from that release whatever is built next.
+    let directory = if options.development {
+        directory
+    } else {
+        directory.canonicalize().map_err(|error| {
+            format!(
+                "{}: {error}\n(run `spark build` first)",
+                directory.display()
+            )
+        })?
+    };
     let config = AppConfig::load(&directory.join("config.json"))
         .map_err(|error| format!("{error}\n(is {} a Spark build?)", directory.display()))?;
     let host = options

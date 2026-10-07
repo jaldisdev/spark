@@ -31,6 +31,7 @@ import path from 'node:path';
 import { createBuilder, createServer } from 'vite';
 
 import { DEV_BACKEND_VARIABLE } from './dev.js';
+import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 
 const USAGE = `Usage: spark <command> [options]
 
@@ -44,8 +45,8 @@ Commands:
   types    Write declarations for the modules native code provides.
 `;
 
-/** Where `spark build` puts an application's own server binary. */
-const APPLICATION_SERVER = '.build/production/server';
+/** Where an application's own server binary is, in a release. */
+const APPLICATION_SERVER = 'server';
 
 class CommandFailed extends Error {
   override name = 'CommandFailed';
@@ -118,7 +119,7 @@ async function nativeBinary(root: string, profile: 'release' | 'debug'): Promise
  * otherwise the prebuilt one.
  */
 async function serverBinary(root: string): Promise<string> {
-  const own = path.join(root, APPLICATION_SERVER);
+  const own = path.join(root, '.build/production', APPLICATION_SERVER);
   if (await exists(own)) return own;
   const configured = process.env['SPARK_BINARY'];
   if (configured !== undefined) return configured;
@@ -128,16 +129,25 @@ async function serverBinary(root: string): Promise<string> {
 }
 
 async function build(root: string): Promise<void> {
+  // The release is published only when everything is in it, so a server
+  // starting meanwhile never finds a release without its binary.
+  const id = newReleaseId();
+  process.env[RELEASE_VARIABLE] = id;
   const builder = await createBuilder({ root });
   await builder.buildApp();
-  if (!(await exists(path.join(root, 'Cargo.toml')))) return;
-
-  console.log('spark: compiling the native code');
-  await run('cargo', ['build', '--release'], { cwd: root });
-  const target = path.join(root, APPLICATION_SERVER);
-  await mkdir(path.dirname(target), { recursive: true });
-  await copyFile(await nativeBinary(root, 'release'), target);
-  await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], { cwd: root });
+  const buildDirectory = path.join(root, '.build');
+  if (await exists(path.join(root, 'Cargo.toml'))) {
+    console.log('spark: compiling the native code');
+    await run('cargo', ['build', '--release'], { cwd: root });
+    const target = path.join(releaseDirectory(buildDirectory, id), APPLICATION_SERVER);
+    await mkdir(path.dirname(target), { recursive: true });
+    await copyFile(await nativeBinary(root, 'release'), target);
+    await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
+      cwd: root,
+    });
+  }
+  await publishRelease(buildDirectory, id);
+  console.log(`spark: release ${id} is current`);
 }
 
 /** A port nothing listens on yet, for the server behind Vite. */
