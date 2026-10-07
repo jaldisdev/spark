@@ -22,15 +22,21 @@
 // applications with native code, Cargo; serving is the Rust server's job, so
 // `start` and anything else not handled here goes to the server binary.
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { watch } from 'node:fs';
 import { access, copyFile, mkdir } from 'node:fs/promises';
+import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 
-import { createBuilder } from 'vite';
+import { createBuilder, createServer } from 'vite';
+
+import { DEV_BACKEND_VARIABLE } from './dev.js';
 
 const USAGE = `Usage: spark <command> [options]
 
 Commands:
+  dev      Develop: Vite on --port (default 3000) in front of the Spark server,
+           which restarts when routes or native code change.
   build    Build the application into .build/production. With a Cargo.toml,
            its native code is compiled into the server binary as well.
   start    Serve the production build (see spark start --help).
@@ -85,7 +91,7 @@ function run(
  * The binary of the application's native code: the one binary target of the
  * package in `Cargo.toml`, as Cargo will name it.
  */
-async function nativeBinary(root: string): Promise<string> {
+async function nativeBinary(root: string, profile: 'release' | 'debug'): Promise<string> {
   const metadata = JSON.parse(
     await run('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
       cwd: root,
@@ -104,7 +110,7 @@ async function nativeBinary(root: string): Promise<string> {
       `${manifest} must define exactly one binary, the server (found ${String(binaries.length)})`,
     );
   }
-  return path.join(metadata.target_directory, 'release', binary.name);
+  return path.join(metadata.target_directory, profile, binary.name);
 }
 
 /**
@@ -130,8 +136,152 @@ async function build(root: string): Promise<void> {
   await run('cargo', ['build', '--release'], { cwd: root });
   const target = path.join(root, APPLICATION_SERVER);
   await mkdir(path.dirname(target), { recursive: true });
-  await copyFile(await nativeBinary(root), target);
+  await copyFile(await nativeBinary(root, 'release'), target);
   await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], { cwd: root });
+}
+
+/** A port nothing listens on yet, for the server behind Vite. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => {
+        if (address === null || typeof address === 'string') {
+          reject(new CommandFailed('no free port could be found'));
+        } else {
+          resolve(address.port);
+        }
+      });
+    });
+  });
+}
+
+function portOption(arguments_: readonly string[]): number {
+  const index = arguments_.indexOf('--port');
+  if (index === -1) return 3000;
+  const port = Number(arguments_[index + 1]);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new CommandFailed('--port needs a port number');
+  }
+  return port;
+}
+
+/** Files whose appearance or disappearance changes the route tree. */
+function changesRouteTree(file: string, routes: string, root: string): boolean {
+  const name = path.basename(file);
+  return (
+    (file.startsWith(routes + path.sep) &&
+      /^(page|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|route|middleware)\.(tsx|ts|jsx|js|rs)$/.test(
+        name,
+      )) ||
+    /^src[\\/]middleware\.(ts|tsx|js|rs)$/.test(path.relative(root, file))
+  );
+}
+
+async function dev(root: string, arguments_: readonly string[]): Promise<void> {
+  const native = await exists(path.join(root, 'Cargo.toml'));
+  const backendPort = await freePort();
+  process.env[DEV_BACKEND_VARIABLE] = `http://127.0.0.1:${String(backendPort)}`;
+
+  const compile = async (): Promise<string> => {
+    console.log('spark: compiling the native code');
+    await run('cargo', ['build'], { cwd: root });
+    const binary = await nativeBinary(root, 'debug');
+    await run(binary, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
+      cwd: root,
+    });
+    return binary;
+  };
+  let binary = native ? await compile() : await serverBinary(root);
+
+  const vite = await createServer({
+    root,
+    server: { port: portOption(arguments_), strictPort: true },
+  });
+  await vite.listen();
+  vite.printUrls();
+
+  let server: ChildProcess | undefined;
+  const stop = (): Promise<void> =>
+    new Promise((resolve) => {
+      const running = server;
+      server = undefined;
+      if (running === undefined || running.exitCode !== null) {
+        resolve();
+        return;
+      }
+      running.once('exit', () => {
+        resolve();
+      });
+      running.kill('SIGTERM');
+    });
+  const start = async (): Promise<void> => {
+    await stop();
+    server = spawn(binary, ['dev', '--host', '127.0.0.1', '--port', String(backendPort)], {
+      cwd: root,
+      stdio: 'inherit',
+    });
+  };
+
+  // One restart for a burst of changes, never two at once.
+  let pending: NodeJS.Timeout | undefined;
+  let restarting = Promise.resolve();
+  let recompile = false;
+  const restart = (reason: string, compileFirst = false): void => {
+    recompile ||= compileFirst;
+    clearTimeout(pending);
+    pending = setTimeout(() => {
+      const compileNow = recompile;
+      recompile = false;
+      restarting = restarting.then(async () => {
+        try {
+          if (compileNow) binary = await compile();
+          console.log(`spark: ${reason}; restarting the server`);
+          await start();
+        } catch (error) {
+          // The old server keeps running until the code compiles again.
+          console.error(`spark: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
+    }, 100);
+  };
+
+  // The dev runner is rewritten whenever Vite (re)starts, with a new token.
+  const runnerDirectory = path.join(root, '.build/dev');
+  await mkdir(runnerDirectory, { recursive: true });
+  const runnerWatcher = watch(runnerDirectory, (_event, name) => {
+    if (name === 'ready') restart('the dev runner changed');
+  });
+
+  const routes = path.join(root, 'src/routes');
+  const changed = (file: string): void => {
+    if (changesRouteTree(file, routes, root)) restart('the route tree changed');
+  };
+  vite.watcher.on('add', changed);
+  vite.watcher.on('unlink', changed);
+  if (native) {
+    vite.watcher.add([path.join(root, 'Cargo.toml')]);
+    vite.watcher.on('change', (file) => {
+      if (file.endsWith('.rs') || path.basename(file) === 'Cargo.toml') {
+        restart(`${path.relative(root, file)} changed`, true);
+      }
+    });
+  }
+  await start();
+
+  await new Promise<void>((resolve) => {
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(signal, () => {
+        resolve();
+      });
+    }
+  });
+  clearTimeout(pending);
+  runnerWatcher.close();
+  await stop();
+  await vite.close();
 }
 
 /** Hand the command to the server binary, as if it had been run directly. */
@@ -162,6 +312,9 @@ async function main(arguments_: readonly string[]): Promise<number> {
       return command === undefined ? 1 : 0;
     case 'build':
       await build(root);
+      return 0;
+    case 'dev':
+      await dev(root, arguments_.slice(1));
       return 0;
     default:
       return delegate(root, arguments_);

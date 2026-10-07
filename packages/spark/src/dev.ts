@@ -18,8 +18,9 @@
 //
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
 
 import { build } from 'rolldown';
@@ -27,6 +28,7 @@ import {
   createServerHotChannel,
   DevEnvironment,
   type HotPayload,
+  searchForWorkspaceRoot,
   type Plugin,
   type ViteDevServer,
 } from 'vite';
@@ -55,11 +57,16 @@ export function devRunner(options: DevRunnerOptions): Plugin {
   return {
     name: 'spark:dev-runner',
     apply: 'serve',
-    config() {
+    config(userConfig) {
       const environment = {
-        // Spark's runtime cannot load Node packages as they are installed,
-        // so every dependency goes through Vite and its optimizer.
-        resolve: { noExternal: true as const },
+        resolve: {
+          // Spark's runtime cannot load Node packages as they are installed,
+          // so every dependency goes through Vite and its optimizer.
+          noExternal: true as const,
+          // What the isolate's own loader provides instead: `spark:` modules
+          // from Rust, and the Node built-ins it stands in for.
+          builtins: [...builtinModules, /^node:/, /^spark:/],
+        },
         dev: {
           createEnvironment: (
             name: string,
@@ -72,8 +79,15 @@ export function devRunner(options: DevRunnerOptions): Plugin {
             }),
         },
       };
+      const root = path.resolve(userConfig.root ?? process.cwd());
       return {
         environments: Object.fromEntries(SERVER_ENVIRONMENTS.map((name) => [name, environment])),
+        // The browser loads Spark's own client modules from wherever the
+        // package is, which may be outside the project when it is linked.
+        // Setting this replaces Vite's default, so the workspace stays in.
+        server: {
+          fs: { allow: [searchForWorkspaceRoot(root), path.dirname(options.runtimeDirectory)] },
+        },
       };
     },
     configureServer(server) {
@@ -164,4 +178,108 @@ async function writeRunner(
     output: { file: path.join(outputDirectory, 'runner.js'), format: 'esm' },
   });
   await writeFile(path.join(outputDirectory, 'ready'), new Date().toISOString());
+}
+
+/** Where `spark dev` runs the Spark server; set before Vite starts. */
+export const DEV_BACKEND_VARIABLE = 'SPARK_DEV_BACKEND';
+
+async function isFile(file: string): Promise<boolean> {
+  try {
+    return (await stat(file)).isFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/** Whether Vite answers this path itself: its own modules, source and public files. */
+async function servedByVite(server: ViteDevServer, pathname: string): Promise<boolean> {
+  if (
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/__') ||
+    pathname.startsWith('/node_modules/')
+  ) {
+    return true;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch (error) {
+    // Not a path a file could have; the server will answer it.
+    if (error instanceof URIError) return false;
+    throw error;
+  }
+  const { root, publicDir } = server.config;
+  return (
+    (await isFile(path.join(root, decoded))) ||
+    (publicDir !== '' && (await isFile(path.join(publicDir, decoded))))
+  );
+}
+
+const RESTARTING = `<!DOCTYPE html><html><head><meta http-equiv="refresh" content="1"><title>Starting</title></head>
+<body style="font-family: system-ui; padding: 2rem">The Spark server is starting; this page reloads by itself.</body></html>`;
+
+function proxy(backend: URL, request: IncomingMessage, response: ServerResponse): void {
+  const forwarded = httpRequest(
+    {
+      hostname: backend.hostname,
+      port: backend.port,
+      method: request.method,
+      path: request.url,
+      // The original Host stays, so host routing works as in production.
+      headers: {
+        ...request.headers,
+        'x-forwarded-proto': 'http',
+        'x-forwarded-for': request.socket.remoteAddress ?? '',
+      },
+    },
+    (answer) => {
+      response.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.headers);
+      answer.pipe(response);
+    },
+  );
+  forwarded.on('error', (error: NodeJS.ErrnoException) => {
+    if (response.headersSent) {
+      response.destroy(error);
+      return;
+    }
+    if (error.code === 'ECONNREFUSED') {
+      response.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'retry-after': '1' });
+      response.end(RESTARTING);
+      return;
+    }
+    response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end(`the Spark server could not be reached: ${error.message}\n`);
+  });
+  request.pipe(forwarded);
+}
+
+/**
+ * In `spark dev`, Vite faces the browser: it answers its own modules and the
+ * application's files, and hands everything else (pages, navigations,
+ * actions, route handlers) to the Spark server behind it.
+ */
+export function devProxy(): Plugin {
+  return {
+    name: 'spark:dev-proxy',
+    apply: 'serve',
+    // Ahead of the RSC plugin's own request handling, which needs Node.
+    enforce: 'pre',
+    configureServer(server) {
+      const configured = process.env[DEV_BACKEND_VARIABLE];
+      if (configured === undefined) return;
+      const backend = new URL(configured);
+      server.middlewares.use((request, response, next) => {
+        const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+        servedByVite(server, pathname)
+          .then((vite) => {
+            if (vite) next();
+            else proxy(backend, request, response);
+          })
+          .catch((error: unknown) => {
+            next(error);
+          });
+      });
+    },
+  };
 }

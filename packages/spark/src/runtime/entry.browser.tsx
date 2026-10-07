@@ -28,7 +28,7 @@ import type { ReactFormState } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 
 import type { Payload } from './payload.js';
-import { App, applyPayload, currentRouterState, initialize } from './router.js';
+import { App, applyPayload, currentRouterState, initialize, refresh } from './router.js';
 import { readRscPayload } from './rsc-payload.js';
 
 const COMPONENT_TYPE = 'text/x-component';
@@ -58,6 +58,14 @@ setServerCallback(async (id, args) => {
     throw Object.assign(new Error(result.message), { digest: result.digest });
   }
   return result.value;
+});
+
+// In development, a server module changed: render the page again with it,
+// keeping the client state.
+import.meta.hot?.on('rsc:update', () => {
+  refresh().catch((error: unknown) => {
+    console.error('refreshing after a server change failed:', error);
+  });
 });
 
 const payload = await createFromReadableStream<Payload>(readRscPayload());

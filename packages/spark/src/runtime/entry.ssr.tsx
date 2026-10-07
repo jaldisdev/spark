@@ -18,7 +18,7 @@
 //
 
 import { createFromReadableStream, getClientEntryUrl } from '@vitejs/plugin-rsc/ssr';
-import { use, type ReactNode } from 'react';
+import { Fragment, use, type ReactNode } from 'react';
 import type { ReactFormState } from 'react-dom/client';
 import { renderToReadableStream, renderToString } from 'react-dom/server.edge';
 
@@ -48,7 +48,13 @@ export async function renderHtml(
   }
   const inserted = (): string => {
     if (callbacks.size === 0) return '';
-    return renderToString(<>{[...callbacks].map((callback) => callback())}</>);
+    return renderToString(
+      <>
+        {[...callbacks].map((callback, index) => (
+          <Fragment key={index}>{callback()}</Fragment>
+        ))}
+      </>,
+    );
   };
   const html = await renderToReadableStream(<Root />, {
     bootstrapModules: [getClientEntryUrl()],

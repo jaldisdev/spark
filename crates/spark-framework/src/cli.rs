@@ -33,10 +33,13 @@ use spark_transport::lifecycle::init_tracing;
 
 const USAGE: &str = "\
 Usage: spark start [options]
+       spark dev [options]
        spark rules
        spark types [--out <file>]
 
-spark start serves an application's production build.
+spark start serves an application's production build. spark dev serves the
+development build from .build/dev, whose modules the Vite dev server provides;
+the npm `spark dev` runs it behind Vite.
 
 Options:
   --build <directory>    Spark's build directory, whose production/ is served
@@ -61,6 +64,9 @@ code provides to server JavaScript (default: .build/types/native.d.ts).
 
 #[derive(Debug)]
 struct StartOptions {
+    /// `spark dev`: serve the development build, whose modules come from the
+    /// Vite dev server, instead of the production one.
+    development: bool,
     build: PathBuf,
     host: Option<String>,
     port: Option<u16>,
@@ -93,13 +99,15 @@ pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
                 }
             };
         }
-        Some((command, rest)) if command == "start" => match parse_start(rest) {
-            Ok(options) => options,
-            Err(message) => {
-                eprintln!("{message}\n\n{USAGE}");
-                return ExitCode::FAILURE;
+        Some((command, rest)) if command == "start" || command == "dev" => {
+            match parse_start(rest, command == "dev") {
+                Ok(options) => options,
+                Err(message) => {
+                    eprintln!("{message}\n\n{USAGE}");
+                    return ExitCode::FAILURE;
+                }
             }
-        },
+        }
         Some((flag, _)) if flag == "--help" || flag == "-h" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -136,8 +144,9 @@ fn write_types(arguments: &[String], builder: SparkBuilder) -> Result<(), String
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
-fn parse_start(arguments: &[String]) -> Result<StartOptions, String> {
+fn parse_start(arguments: &[String], development: bool) -> Result<StartOptions, String> {
     let mut options = StartOptions {
+        development,
         build: PathBuf::from(".build"),
         host: None,
         port: None,
@@ -186,9 +195,13 @@ fn start(
     options: StartOptions,
     configure: impl FnOnce(SparkBuilder) -> SparkBuilder,
 ) -> Result<(), String> {
-    let production = options.build.join("production");
-    let config = AppConfig::load(&production.join("config.json"))
-        .map_err(|error| format!("{error}\n(is {} a Spark build?)", production.display()))?;
+    let directory = options.build.join(if options.development {
+        "dev"
+    } else {
+        "production"
+    });
+    let config = AppConfig::load(&directory.join("config.json"))
+        .map_err(|error| format!("{error}\n(is {} a Spark build?)", directory.display()))?;
     let host = options
         .host
         .or_else(|| config.server.host.clone())
@@ -234,17 +247,25 @@ fn start(
         Some(prefix) => kv.with_prefix(prefix),
         None => kv,
     };
-    let mut builder = Spark::builder()
-        .server(server)
-        .fetch_cache(config.fetch_cache.settings())
-        .kv(kv)
-        .config(config)
-        .bundle(&production, production.join("rsc/index.js"))
-        .client_assets(production.join("client"))
-        .error_pages(production.join("errors"));
-    if let Some(isolates) = isolates {
-        builder = builder.isolates(isolates);
+    let mut fetch_cache = config.fetch_cache.settings();
+    let mut builder = Spark::builder().server(server).kv(kv);
+    if options.development {
+        // Code changes all the time in development; cached data would hide
+        // what the code now does.
+        fetch_cache.enabled = false;
+        builder = builder
+            .bundle(&directory, directory.join("runner.js"))
+            .isolates(isolates.unwrap_or(1));
+    } else {
+        builder = builder
+            .bundle(&directory, directory.join("rsc/index.js"))
+            .client_assets(directory.join("client"))
+            .error_pages(directory.join("errors"));
+        if let Some(isolates) = isolates {
+            builder = builder.isolates(isolates);
+        }
     }
+    let builder = builder.fetch_cache(fetch_cache).config(config);
     let builder = configure(builder);
 
     executor

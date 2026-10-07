@@ -88,6 +88,7 @@ impl FetchCacheConfig {
     pub fn settings(&self) -> crate::fetch_cache::FetchCacheSettings {
         let defaults = crate::fetch_cache::FetchCacheSettings::default();
         crate::fetch_cache::FetchCacheSettings {
+            enabled: defaults.enabled,
             store: self.store.unwrap_or(defaults.store),
             max_memory_bytes: self.max_memory_bytes.unwrap_or(defaults.max_memory_bytes),
         }

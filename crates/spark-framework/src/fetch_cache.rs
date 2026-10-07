@@ -52,6 +52,8 @@ pub enum Store {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchCacheSettings {
+    /// Without it, every fetch goes to the network, cacheable or not.
+    pub enabled: bool,
     /// Where a fetch's response is kept unless it asks otherwise.
     pub store: Store,
     /// The most memory the in-memory store may take for response bodies.
@@ -61,6 +63,7 @@ pub struct FetchCacheSettings {
 impl Default for FetchCacheSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             store: Store::Memory,
             max_memory_bytes: 64 * 1024 * 1024,
         }
@@ -260,6 +263,9 @@ impl FetchCache {
     /// What to do about one fetch. Waits while another caller fetches the
     /// same response for the cache.
     pub async fn lookup(&self, request: &Request) -> Result<Lookup, FetchCacheError> {
+        if !self.settings.enabled {
+            return Ok(Lookup::Miss { lease: false });
+        }
         let store = self.store_for(request.store)?;
         let slot = (store, request.key.clone());
         loop {

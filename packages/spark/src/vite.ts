@@ -27,7 +27,7 @@ import rsc from '@vitejs/plugin-rsc';
 import { runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { resolveConfig, type ResolvedConfig } from './config.js';
-import { devRunner } from './dev.js';
+import { devProxy, devRunner } from './dev.js';
 import {
   flattenRoutes,
   routeRegistrySource,
@@ -70,6 +70,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     serverOnlyModules(),
     buildOutput(loaded),
     devRunner({ runtimeDirectory, rscEntry, buildDirectory }),
+    devProxy(),
   ];
 }
 
@@ -152,7 +153,8 @@ function outputLayout(buildDirectory: string): Plugin {
         },
         // A production build running beside the dev server must not count as
         // a source change and throw away the isolates' loaded modules.
-        server: { watch: { ignored: [`**/${buildDirectory}/**`] } },
+        // Cargo's output too: it is large and changes with every native build.
+        server: { watch: { ignored: [`**/${buildDirectory}/**`, '**/target/**'] } },
       };
     },
   };
