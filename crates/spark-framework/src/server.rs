@@ -47,7 +47,7 @@ use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrati
 use crate::rules::{MiddlewareMatchers, RuleError, Rules};
 use http::Method;
 use spark_kv::{Kv, KvError};
-use spark_router::manifest::{ManifestError, discover};
+use spark_router::manifest::{Manifest, ManifestError, discover};
 use spark_router::resolve::{Resolver, ResolverError};
 use spark_router::{Converter, Converters};
 
@@ -296,6 +296,32 @@ impl SparkBuilder {
 
     /// Write TypeScript declarations for the plugins' modules to `path` at
     /// startup, so editors and `tsc` know the commands' signatures.
+    /// The converters routes may use: built-in, registered in Rust, and
+    /// configured in `spark.config.ts`.
+    fn all_converters(&self) -> Result<Converters, ServeError> {
+        let mut converters = self.converters.clone();
+        for (name, converter) in self.config.converters() {
+            if converters.get(name).is_some() {
+                return Err(ServeError::ConverterTwice(name.to_owned()));
+            }
+            converters.insert(name, converter);
+        }
+        Ok(converters)
+    }
+
+    /// The route tree the server would build from `bundle_files` (the
+    /// bundle's route files) and the native files compiled in, checked as at
+    /// startup.
+    pub fn route_tree(&self, bundle_files: &[String]) -> Result<Manifest, ServeError> {
+        self.config.validate()?;
+        let converters = self.all_converters()?;
+        let files = bundle_files
+            .iter()
+            .map(String::as_str)
+            .chain(self.native.paths());
+        Ok(discover(files, &converters)?)
+    }
+
     /// TypeScript declarations for the modules server JavaScript may import
     /// from Rust: `spark:plugin/*` for the registered plugins and
     /// `spark:native/*` for the application's command files.
@@ -332,6 +358,8 @@ impl SparkBuilder {
         if let Some(path) = &self.declarations {
             write_declarations(path, &self.typescript_declarations()?).await?;
         }
+        self.config.validate()?;
+        let converters = self.all_converters()?;
         let (bundle_root, entry) = self.bundle.ok_or(ServeError::NoBundle)?;
         let assets = self
             .client_assets
@@ -357,14 +385,6 @@ impl SparkBuilder {
         let size = self.isolates.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
         });
-        self.config.validate()?;
-        let mut converters = self.converters;
-        for (name, converter) in self.config.converters() {
-            if converters.get(name).is_some() {
-                return Err(ServeError::ConverterTwice(name.to_owned()));
-            }
-            converters.insert(name, converter);
-        }
         let routes = NativeRoutes::new(self.routes, &converters)?;
         let rules = Rules::new(&self.config, &converters)?;
         let routes_lookup = RouteLookup::default();

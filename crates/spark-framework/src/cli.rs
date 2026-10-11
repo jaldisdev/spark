@@ -34,6 +34,7 @@ use spark_transport::lifecycle::init_tracing;
 const USAGE: &str = "\
 Usage: spark start [options]
        spark dev [options]
+       spark routes [--directory <release>] [--check]
        spark rules
        spark types [--out <file>]
 
@@ -58,6 +59,9 @@ spark rules applies spark.config's headers, redirects and rewrites to one
 request, read as JSON from standard input, and writes the outcome as JSON.
 @jaldis/spark/testing uses it.
 
+spark routes lists the routes of the production build in the order they
+are matched, JavaScript and Rust alike; with --check it only validates them.
+
 spark types writes TypeScript declarations for the modules this binary's Rust
 code provides to server JavaScript (default: .build/types/native.d.ts).
 ";
@@ -81,6 +85,15 @@ struct StartOptions {
 pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let options = match arguments.split_first() {
+        Some((command, rest)) if command == "routes" => {
+            return match routes(rest, configure(Spark::builder())) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some((command, rest)) if command == "types" => {
             return match write_types(rest, configure(Spark::builder())) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -124,6 +137,121 @@ pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Print the route tree of a build in the order routes are matched, or with
+/// `--check` only report whether it is valid.
+fn routes(arguments: &[String], builder: SparkBuilder) -> Result<(), String> {
+    let mut directory = PathBuf::from(".build/production");
+    let mut check = false;
+    let mut remaining = arguments.iter();
+    while let Some(flag) = remaining.next() {
+        match flag.as_str() {
+            "--check" => check = true,
+            "--directory" => {
+                directory = PathBuf::from(
+                    remaining
+                        .next()
+                        .ok_or("--directory needs a release directory")?,
+                );
+            }
+            other => {
+                return Err(format!(
+                    "unknown option {other}\nusage: spark routes [--directory <release>] [--check]"
+                ));
+            }
+        }
+    }
+    let config =
+        AppConfig::load(&directory.join("config.json")).map_err(|error| error.to_string())?;
+    let listing = directory.join("routes.json");
+    let files: Vec<String> = serde_json::from_str(
+        &std::fs::read_to_string(&listing)
+            .map_err(|error| format!("reading {}: {error}", listing.display()))?,
+    )
+    .map_err(|error| format!("{}: {error}", listing.display()))?;
+    let tree = builder
+        .config(config)
+        .route_tree(&files)
+        .map_err(|error| error.to_string())?;
+    if !check {
+        print!("{}", route_table(&tree));
+    }
+    Ok(())
+}
+
+/// The routes of `tree`, one per line, most specific first at every level.
+fn route_table(tree: &spark_router::manifest::Manifest) -> String {
+    use spark_router::manifest::{FileKind, RouteNode, Segment};
+
+    fn walk(node: &RouteNode, url: &str, host: &str, lines: &mut Vec<[String; 4]>) {
+        let name = node.directory.rsplit('/').next().unwrap_or("");
+        let (url, host) = match &node.segment {
+            Segment::Root | Segment::Group { .. } | Segment::Slot { .. } => {
+                (url.to_owned(), host.to_owned())
+            }
+            Segment::Host { hosts } => (url.to_owned(), hosts.join(",")),
+            Segment::Static { .. } | Segment::Dynamic { .. } | Segment::CatchAll { .. } => {
+                (format!("{url}/{name}"), host.to_owned())
+            }
+        };
+        let shown = if url.is_empty() {
+            "/".to_owned()
+        } else {
+            url.clone()
+        };
+        for (kind, label) in [
+            (FileKind::Page, "page"),
+            (FileKind::Route, "route"),
+            (FileKind::Middleware, "middleware"),
+        ] {
+            if let Some(file) = node.file(kind) {
+                let label = if file.ends_with(".rs") {
+                    format!("{label} (rust)")
+                } else {
+                    label.to_owned()
+                };
+                lines.push([host.clone(), shown.clone(), label, file.to_owned()]);
+            }
+        }
+        for child in &node.children {
+            walk(child, &url, &host, lines);
+        }
+        for slot in node.slots.values() {
+            walk(slot, &url, &host, lines);
+        }
+    }
+
+    let mut lines = vec![[
+        "HOST".to_owned(),
+        "URL".to_owned(),
+        "ANSWERED BY".to_owned(),
+        "FILE".to_owned(),
+    ]];
+    walk(&tree.root, "", "*", &mut lines);
+    let widths: Vec<usize> = (0..3)
+        .map(|column| {
+            lines
+                .iter()
+                .map(|line| line.get(column).map_or(0, String::len))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut table = String::new();
+    for [host, url, kind, file] in &lines {
+        let pad = |text: &str, column: usize| {
+            let width = widths.get(column).copied().unwrap_or(0);
+            format!("{text:<width$}")
+        };
+        table.push_str(&format!(
+            "{}  {}  {}  {file}\n",
+            pad(host, 0),
+            pad(url, 1),
+            pad(kind, 2)
+        ));
+    }
+    table
 }
 
 /// Write the declarations of the modules Rust provides to JavaScript.

@@ -24,7 +24,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { watch } from 'node:fs';
-import { access, copyFile, mkdir } from 'node:fs/promises';
+import { access, copyFile, mkdir, rm } from 'node:fs/promises';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 
@@ -133,18 +133,32 @@ async function build(root: string): Promise<void> {
   // starting meanwhile never finds a release without its binary.
   const id = newReleaseId();
   process.env[RELEASE_VARIABLE] = id;
-  const builder = await createBuilder({ root });
-  await builder.buildApp();
   const buildDirectory = path.join(root, '.build');
-  if (await exists(path.join(root, 'Cargo.toml'))) {
-    console.log('spark: compiling the native code');
-    await run('cargo', ['build', '--release'], { cwd: root });
-    const target = path.join(releaseDirectory(buildDirectory, id), APPLICATION_SERVER);
-    await mkdir(path.dirname(target), { recursive: true });
-    await copyFile(await nativeBinary(root, 'release'), target);
-    await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
-      cwd: root,
-    });
+  const release = releaseDirectory(buildDirectory, id);
+  try {
+    const builder = await createBuilder({ root });
+    await builder.buildApp();
+    if (await exists(path.join(root, 'Cargo.toml'))) {
+      console.log('spark: compiling the native code');
+      await run('cargo', ['build', '--release'], { cwd: root });
+      const target = path.join(release, APPLICATION_SERVER);
+      await mkdir(path.dirname(target), { recursive: true });
+      await copyFile(await nativeBinary(root, 'release'), target);
+      await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
+        cwd: root,
+      });
+    }
+    // A tree the server would refuse never becomes the current release.
+    const ownServer = path.join(release, APPLICATION_SERVER);
+    const checker = (await exists(ownServer)) ? ownServer : process.env['SPARK_BINARY'];
+    if (checker === undefined) {
+      console.log('spark: no server binary to check the route tree with (set SPARK_BINARY)');
+    } else {
+      await run(checker, ['routes', '--check', '--directory', release], { cwd: root });
+    }
+  } catch (error) {
+    await rm(release, { recursive: true, force: true });
+    throw error;
   }
   await publishRelease(buildDirectory, id);
   console.log(`spark: release ${id} is current`);

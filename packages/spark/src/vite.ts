@@ -518,7 +518,13 @@ function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Rele
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {
           renderStaticError?: (status: number) => Promise<string>;
+          routeFiles?: string[];
         };
+        // `spark routes` reads the tree without starting the application.
+        await writeFile(
+          path.join(outputDirectory, 'routes.json'),
+          `${JSON.stringify(bundle.routeFiles ?? [], null, 2)}\n`,
+        );
         if (bundle.renderStaticError !== undefined) {
           const directory = path.join(outputDirectory, 'errors');
           await mkdir(directory, { recursive: true });
