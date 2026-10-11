@@ -56,6 +56,7 @@ import {
 } from './plan.js';
 import { installDataCache } from './fetch-cache.js';
 import { runMiddleware } from './middleware.js';
+import { reportServerError, withDevErrors } from './report.js';
 import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
 
@@ -430,7 +431,7 @@ async function rootHead(root: PlanNode): Promise<ReactNode> {
       await metadataLevels({ ...root, children: null }, Promise.resolve({}), false),
     );
   } catch (error) {
-    console.error('the root metadata failed while rendering an error page:', error);
+    reportServerError(error, 'the root metadata failed while rendering an error page');
     return null;
   }
 }
@@ -488,7 +489,7 @@ function renderPayload(
   return renderToReadableStream(located, {
     temporaryReferences,
     onError(error: unknown) {
-      if (interruptOf(error) === undefined) console.error(error);
+      if (interruptOf(error) === undefined) reportServerError(error);
       const digest = (error as { digest?: unknown } | null)?.digest;
       return typeof digest === 'string' ? digest : undefined;
     },
@@ -517,7 +518,9 @@ function markLateFailures(
 
 async function renderHtml(payload: Payload): Promise<ReadableStream<Uint8Array>> {
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
-  return ssr.renderHtml(renderPayload(payload), { formState: payload.formState });
+  const html = await ssr.renderHtml(renderPayload(payload), { formState: payload.formState });
+  const store = requestStorage.getStore();
+  return import.meta.env.DEV && store !== undefined ? withDevErrors(html, store.errors) : html;
 }
 
 function htmlResponse(body: ReadableStream<Uint8Array> | string, status: number): Response {
@@ -559,7 +562,7 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
   try {
     return htmlResponse(await renderHtml(payload), status);
   } catch (error) {
-    console.error('rendering the error boundary failed too:', error);
+    reportServerError(error, 'rendering the error boundary failed too');
     return htmlResponse(
       `<!DOCTYPE html><html><body><h1>${String(status)}</h1></body></html>`,
       status,
@@ -631,7 +634,7 @@ async function runAction(
         const interrupt = interruptOf(error);
         if (interrupt?.kind === 'redirect')
           return { result: { redirect: interrupt.location }, references };
-        if (interrupt === undefined) console.error(error);
+        if (interrupt === undefined) reportServerError(error);
         const digest = (error as { digest?: unknown } | null)?.digest;
         const message =
           interrupt?.kind === 'http'

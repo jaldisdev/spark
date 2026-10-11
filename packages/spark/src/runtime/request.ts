@@ -40,6 +40,8 @@ export type RequestStore = {
   locals: Record<string, unknown>;
   /** Where the request's page is, for the navigation hooks. */
   location?: PageLocation;
+  /** Unexpected server errors of this request, for the development overlay. */
+  errors: { message: string; stack: string }[];
 };
 
 export const requestStorage = new AsyncLocalStorage<RequestStore>();
@@ -51,6 +53,7 @@ export function createRequestStore(request: Request): RequestStore {
     setCookies: new Map(),
     cookieValues: new Map(),
     locals: {},
+    errors: [],
   };
 }
 

@@ -27,6 +27,7 @@ import { build } from 'rolldown';
 import {
   createServerHotChannel,
   DevEnvironment,
+  type ErrorPayload,
   type HotPayload,
   searchForWorkspaceRoot,
   type Plugin,
@@ -36,6 +37,24 @@ import {
 const SERVER_ENVIRONMENTS = ['rsc', 'ssr'] as const;
 const INVOKE_PREFIX = '/__spark/environments/';
 const VERSION_PATH = '/__spark/version';
+const ERROR_PATH = '/__spark/error';
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
+/** A reported server error as Vite's overlay shows it. */
+function overlayError(reported: unknown): ErrorPayload {
+  const fields = (typeof reported === 'object' && reported !== null ? reported : {}) as Record<
+    string,
+    unknown
+  >;
+  const message = typeof fields['message'] === 'string' ? fields['message'] : 'Server error';
+  const stack = typeof fields['stack'] === 'string' ? fields['stack'] : message;
+  return { type: 'error', err: { message, stack, plugin: 'spark (server)' } };
+}
 
 export type DevRunnerOptions = {
   runtimeDirectory: string;
@@ -100,6 +119,29 @@ export function devRunner(options: DevRunnerOptions): Plugin {
       server.watcher.on('unlink', bump);
 
       server.middlewares.use((request, response, next) => {
+        if (request.url === ERROR_PATH && request.method === 'POST') {
+          if (request.headers.authorization !== `Bearer ${token}`) {
+            response.statusCode = 403;
+            response.end();
+            return;
+          }
+          readJson(request)
+            .then((reported) => {
+              // Pages already open, such as one navigating on the client.
+              // A page still loading gets the error in its HTML instead.
+              server.ws.send(overlayError(reported));
+              response.statusCode = 204;
+              response.end();
+            })
+            .catch((error: unknown) => {
+              server.config.logger.error(
+                `spark: a server error report was unreadable: ${String(error)}`,
+              );
+              response.statusCode = 400;
+              response.end();
+            });
+          return;
+        }
         if (request.url === VERSION_PATH) {
           const authorized = request.headers.authorization === `Bearer ${token}`;
           response.statusCode = authorized ? 200 : 403;

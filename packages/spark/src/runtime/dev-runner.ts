@@ -24,6 +24,8 @@
 
 import { ESModulesEvaluator, ModuleRunner } from 'vite/module-runner';
 
+import { DEV_ERROR_REPORT } from './report.js';
+
 declare const __SPARK_DEV_SERVER__: string;
 declare const __SPARK_DEV_TOKEN__: string;
 declare const __SPARK_RSC_ENTRY__: string;
@@ -77,6 +79,27 @@ function runnerFor(environment: string): ModuleRunner {
 // The RSC plugin reaches across environments through this hook.
 Object.defineProperty(globalThis, '__VITE_ENVIRONMENT_RUNNER_IMPORT__', {
   value: (environment: string, id: string): Promise<unknown> => runnerFor(environment).import(id),
+  configurable: true,
+});
+
+// Server errors show in the browser's overlay, through the dev server.
+Object.defineProperty(globalThis, DEV_ERROR_REPORT, {
+  value: (error: unknown): void => {
+    const described =
+      error instanceof Error
+        ? { message: error.message, stack: error.stack ?? error.message }
+        : { message: String(error), stack: String(error) };
+    fetch(`${__SPARK_DEV_SERVER__}/__spark/error`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${__SPARK_DEV_TOKEN__}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(described),
+    }).catch((failure: unknown) => {
+      console.error('showing a server error in the browser failed:', failure);
+    });
+  },
   configurable: true,
 });
 
