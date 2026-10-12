@@ -68,8 +68,29 @@ import.meta.hot?.on('rsc:update', () => {
   });
 });
 
+// The development overlay; production bundles leave it out entirely.
+const overlay = import.meta.env.DEV ? await import('./dev-overlay.js') : undefined;
+overlay?.installDevOverlay();
+
 const payload = await createFromReadableStream<Payload>(readRscPayload());
 initialize(payload);
 hydrateRoot(document, <App initial={payload} />, {
   formState: (payload.formState ?? null) as ReactFormState | null,
+  ...(overlay === undefined
+    ? {}
+    : {
+        // React logs these itself only when no callback is given.
+        onUncaughtError(error: unknown, info: { componentStack?: string | undefined }) {
+          console.error(error);
+          overlay.reportClientError(error, 'runtime', info.componentStack);
+        },
+        onCaughtError(error: unknown, info: { componentStack?: string | undefined }) {
+          console.error(error);
+          overlay.reportClientError(error, 'caught', info.componentStack);
+        },
+        onRecoverableError(error: unknown, info: { componentStack?: string | undefined }) {
+          console.warn(error);
+          overlay.reportClientError(error, 'recoverable', info.componentStack);
+        },
+      }),
 });

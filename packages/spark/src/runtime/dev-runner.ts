@@ -24,7 +24,7 @@
 
 import { ESModulesEvaluator, ModuleRunner } from 'vite/module-runner';
 
-import { DEV_ERROR_REPORT } from './report.js';
+import { DEV_ERROR_REPORT, type ServerErrorReport } from './report.js';
 
 declare const __SPARK_DEV_SERVER__: string;
 declare const __SPARK_DEV_TOKEN__: string;
@@ -84,18 +84,14 @@ Object.defineProperty(globalThis, '__VITE_ENVIRONMENT_RUNNER_IMPORT__', {
 
 // Server errors show in the browser's overlay, through the dev server.
 Object.defineProperty(globalThis, DEV_ERROR_REPORT, {
-  value: (error: unknown): void => {
-    const described =
-      error instanceof Error
-        ? { message: error.message, stack: error.stack ?? error.message }
-        : { message: String(error), stack: String(error) };
+  value: (report: ServerErrorReport): void => {
     fetch(`${__SPARK_DEV_SERVER__}/__spark/error`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${__SPARK_DEV_TOKEN__}`,
         'content-type': 'application/json',
       },
-      body: JSON.stringify(described),
+      body: JSON.stringify(report),
     }).catch((failure: unknown) => {
       console.error('showing a server error in the browser failed:', failure);
     });

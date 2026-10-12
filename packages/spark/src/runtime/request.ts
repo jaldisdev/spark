@@ -23,6 +23,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { PageLocation } from './payload.js';
+import type { ServerErrorReport } from './report.js';
 
 /**
  * What may happen at this point of the request: only middleware, actions and
@@ -41,7 +42,7 @@ export type RequestStore = {
   /** Where the request's page is, for the navigation hooks. */
   location?: PageLocation;
   /** Unexpected server errors of this request, for the development overlay. */
-  errors: { message: string; stack: string }[];
+  errors: ServerErrorReport[];
 };
 
 export const requestStorage = new AsyncLocalStorage<RequestStore>();

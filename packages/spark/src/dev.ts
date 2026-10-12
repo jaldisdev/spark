@@ -18,7 +18,7 @@
 //
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
@@ -27,8 +27,8 @@ import { build } from 'rolldown';
 import {
   createServerHotChannel,
   DevEnvironment,
-  type ErrorPayload,
   type HotPayload,
+  isFileServingAllowed,
   searchForWorkspaceRoot,
   type Plugin,
   type ViteDevServer,
@@ -45,16 +45,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
-/** A reported server error as Vite's overlay shows it. */
-function overlayError(reported: unknown): ErrorPayload {
-  const fields = (typeof reported === 'object' && reported !== null ? reported : {}) as Record<
-    string,
-    unknown
-  >;
-  const message = typeof fields['message'] === 'string' ? fields['message'] : 'Server error';
-  const stack = typeof fields['stack'] === 'string' ? fields['stack'] : message;
-  return { type: 'error', err: { message, stack, plugin: 'spark (server)' } };
-}
+const SOURCE_PATH = '/__spark/source';
 
 export type DevRunnerOptions = {
   runtimeDirectory: string;
@@ -101,11 +92,15 @@ export function devRunner(options: DevRunnerOptions): Plugin {
       const root = path.resolve(userConfig.root ?? process.cwd());
       return {
         environments: Object.fromEntries(SERVER_ENVIRONMENTS.map((name) => [name, environment])),
-        // The browser loads Spark's own client modules from wherever the
-        // package is, which may be outside the project when it is linked.
-        // Setting this replaces Vite's default, so the workspace stays in.
+        // The development overlay shows files relative to the project.
+        define: { __SPARK_DEV_ROOT__: JSON.stringify(root) },
         server: {
+          // The browser loads Spark's own client modules from wherever the
+          // package is, which may be outside the project when it is linked.
+          // Setting this replaces Vite's default, so the workspace stays in.
           fs: { allow: [searchForWorkspaceRoot(root), path.dirname(options.runtimeDirectory)] },
+          // Spark's overlay shows build errors along with the others.
+          hmr: { overlay: false },
         },
       };
     },
@@ -129,7 +124,7 @@ export function devRunner(options: DevRunnerOptions): Plugin {
             .then((reported) => {
               // Pages already open, such as one navigating on the client.
               // A page still loading gets the error in its HTML instead.
-              server.ws.send(overlayError(reported));
+              server.ws.send({ type: 'custom', event: 'spark:server-error', data: reported });
               response.statusCode = 204;
               response.end();
             })
@@ -140,6 +135,12 @@ export function devRunner(options: DevRunnerOptions): Plugin {
               response.statusCode = 400;
               response.end();
             });
+          return;
+        }
+        if (request.url?.startsWith(`${SOURCE_PATH}?`) === true) {
+          serveSource(server, request, response).catch((error: unknown) => {
+            next(error);
+          });
           return;
         }
         if (request.url === VERSION_PATH) {
@@ -220,6 +221,29 @@ async function writeRunner(
     output: { file: path.join(outputDirectory, 'runner.js'), format: 'esm' },
   });
   await writeFile(path.join(outputDirectory, 'ready'), new Date().toISOString());
+}
+
+/**
+ * The original text of a source file, for the overlay's code frames: an
+ * absolute path, a path under the project (`/src/…`) or a `/@fs/` path. Only
+ * what Vite itself would serve.
+ */
+async function serveSource(
+  server: ViteDevServer,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const asked = new URL(request.url ?? '', 'http://localhost').searchParams.get('file') ?? '';
+  const relative = asked.startsWith('/@fs/') ? asked.slice('/@fs'.length) : asked;
+  const candidates = [path.join(server.config.root, relative), relative];
+  for (const file of candidates) {
+    if (!(await isFile(file)) || !isFileServingAllowed(file, server)) continue;
+    response.setHeader('content-type', 'text/plain; charset=utf-8');
+    response.end(await readFile(file, 'utf8'));
+    return;
+  }
+  response.statusCode = 404;
+  response.end();
 }
 
 /** Where `spark dev` runs the Spark server; set before Vite starts. */

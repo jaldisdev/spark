@@ -574,10 +574,21 @@ export default function handler(request: Request, context: ServerContext = {}): 
   const store = createRequestStore(request);
   return requestStorage.run(store, () =>
     failures.run([], async () => {
-      const response = await runMiddleware(request, context, store, load, (routed, routedContext) =>
-        respond(routed, routedContext, store),
-      );
-      return withCookies(response, store);
+      try {
+        const response = await runMiddleware(
+          request,
+          context,
+          store,
+          load,
+          (routed, routedContext) => respond(routed, routedContext, store),
+        );
+        return withCookies(response, store);
+      } catch (error) {
+        // Route handlers and middleware: the server turns this into a 500,
+        // and in development the overlay shows why.
+        if (interruptOf(error) === undefined) reportServerError(error);
+        throw error;
+      }
     }),
   );
 }
