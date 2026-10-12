@@ -107,6 +107,8 @@ pub(crate) struct NativeRoutes {
     handlers: Vec<Arc<dyn RouteHandler>>,
     /// Per route, whether its pattern is only fixed text.
     fixed: Vec<bool>,
+    /// Per route, the pattern as it was registered, for metrics.
+    patterns: Vec<String>,
 }
 
 pub(crate) enum Routed {
@@ -165,8 +167,10 @@ impl NativeRoutes {
             .iter()
             .map(|pattern| pattern.parameters.is_empty())
             .collect();
+        let patterns = routes.iter().map(|route| route.pattern.clone()).collect();
         let handlers = routes.into_iter().map(|route| route.handler).collect();
         Ok(Self {
+            patterns,
             table,
             handlers,
             fixed,
@@ -203,7 +207,14 @@ impl NativeRoutes {
                 match handler {
                     Some(handler) => {
                         request.extensions_mut().insert(Params(parameters));
-                        Routed::Answered(handler.call(request).await)
+                        let mut response = handler.call(request).await;
+                        if let Some(pattern) = usize::try_from(route_id)
+                            .ok()
+                            .and_then(|index| self.patterns.get(index))
+                        {
+                            spark_http::label(&mut response, pattern.clone());
+                        }
+                        Routed::Answered(response)
                     }
                     None => Routed::Unmatched(request),
                 }

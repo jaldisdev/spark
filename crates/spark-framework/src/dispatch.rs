@@ -29,10 +29,12 @@ use spark_runtime::{BridgeRequest, HandlerError, PendingResponse, RuntimePool};
 use spark_transport::streaming;
 use spark_transport::transport::{Dispatch, HttpRequest, HttpResponse};
 use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 use crate::assets::StaticAssets;
 use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
+use crate::metrics;
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::route::Bound;
 use crate::route::{Native, Shared};
@@ -66,10 +68,29 @@ impl Pipeline {
 impl Dispatch for Pipeline {
     async fn handle_http(&self, request: HttpRequest) -> HttpResponse {
         let request = spark_http::from_transport(request);
+        let span = tracing::info_span!(
+            "request",
+            method = %request.method(),
+            path = request.uri().path(),
+            route = tracing::field::Empty,
+            status = tracing::field::Empty,
+            trace_id = tracing::field::Empty,
+        );
+        // A caller's W3C trace context ties this request's logs to its trace.
+        if let Some(trace_id) = request
+            .headers()
+            .get("traceparent")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split('-').nth(1))
+        {
+            span.record("trace_id", trace_id);
+        }
         let method = request.method().clone();
         let encodings = compression::accepted(request.headers());
         let next = Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal));
-        let response = compression::compress(&method, &encodings, next.run(request).await);
+        let response = next.run(request).instrument(span.clone()).await;
+        span.record("status", response.status().as_u16());
+        let response = compression::compress(&method, &encodings, response);
         spark_http::into_transport(response)
     }
 }
@@ -163,6 +184,24 @@ impl Terminal for Finish {
     }
 }
 
+/// The URL pattern a route file answers: its directories without groups,
+/// host groups and slots. `(shop)/@cart/items/[id:int]/page.tsx` answers
+/// `/items/[id:int]`.
+fn route_pattern(file: &str) -> String {
+    let directories = file
+        .rsplit_once('/')
+        .map_or("", |(directories, _)| directories);
+    let segments: Vec<&str> = directories
+        .split('/')
+        .filter(|segment| {
+            !segment.is_empty()
+                && !segment.starts_with('@')
+                && !(segment.starts_with('(') && segment.ends_with(')'))
+        })
+        .collect();
+    format!("/{}", segments.join("/"))
+}
+
 /// The `middleware.rs` files of the directories a plan passes through,
 /// parents before children.
 fn native_middleware_files(plan: &Plan) -> Vec<String> {
@@ -228,6 +267,7 @@ impl Application {
                     return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             }
+            spark_http::label(&mut response, "redirect");
             return response;
         }
 
@@ -325,16 +365,23 @@ impl Application {
                     .collect()
             })
             .unwrap_or_default();
-        if scoped.is_empty() {
-            return self.finish(request, plan).await;
-        }
-        let finish = Finish {
-            application: Arc::clone(self),
-            plan,
+        let pattern = plan.as_ref().and_then(Plan::leaf_file).map(route_pattern);
+        let mut response = if scoped.is_empty() {
+            self.finish(request, plan).await
+        } else {
+            let finish = Finish {
+                application: Arc::clone(self),
+                plan,
+            };
+            Next::start(scoped.into(), Arc::new(finish))
+                .run(request)
+                .await
         };
-        Next::start(scoped.into(), Arc::new(finish))
-            .run(request)
-            .await
+        if let Some(pattern) = pattern {
+            tracing::Span::current().record("route", pattern.as_str());
+            spark_http::label(&mut response, pattern);
+        }
+        response
     }
 
     /// Answer a resolved route: in Rust when its handler is a `route.rs`,
@@ -345,11 +392,17 @@ impl Application {
             && let Some(file) = plan.leaf_file().filter(|file| file.ends_with(".rs"))
         {
             let file = file.to_owned();
+            let span = tracing::debug_span!("native", file = file.as_str());
             return self
                 .native
                 .call(&file, request, plan.params.clone(), self.shared.clone())
+                .instrument(span)
                 .await;
         }
+        let route = plan
+            .as_ref()
+            .and_then(Plan::leaf_file)
+            .map_or_else(|| "unmatched".to_owned(), route_pattern);
         let mut bridged = describe(&request);
         let original = request.extensions().get::<Rewritten>();
         let mut context = serde_json::Map::new();
@@ -387,14 +440,22 @@ impl Application {
         let carries_body = carries_body(&request);
         let body = carries_body.then(|| forward_request_body(request.into_body()));
 
-        let pending = match self.pool.dispatch(bridged, body).await {
-            Ok(pending) => pending,
-            Err(error) => {
-                tracing::error!(%error, path, "no isolate could take the request");
-                return self.errors.response(StatusCode::SERVICE_UNAVAILABLE);
-            }
+        let started = std::time::Instant::now();
+        let rendering = async {
+            let pending = match self.pool.dispatch(bridged, body).await {
+                Ok(pending) => pending,
+                Err(error) => {
+                    tracing::error!(%error, path, "no isolate could take the request");
+                    return self.errors.response(StatusCode::SERVICE_UNAVAILABLE);
+                }
+            };
+            respond(pending, &path, &self.errors).await
         };
-        respond(pending, &path, &self.errors).await
+        let response = rendering
+            .instrument(tracing::debug_span!("render", route = route.as_str()))
+            .await;
+        metrics::rendered(&route, started.elapsed());
+        response
     }
 }
 

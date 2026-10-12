@@ -69,9 +69,22 @@ pub(crate) fn from_transport(request: HttpRequest) -> Request {
     converted
 }
 
+/// What answered a request, for metrics: a route pattern such as
+/// `/blog/[id:int]`, never the concrete path, so each route is one series.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RouteLabel(pub(crate) String);
+
+pub(crate) fn label(response: &mut Response, route: impl Into<String>) {
+    response.extensions_mut().insert(RouteLabel(route.into()));
+}
+
 pub(crate) fn into_transport(response: Response) -> HttpResponse {
     let (parts, body) = response.into_parts();
-    let mut converted = HttpResponse::new(parts.status, body);
+    let route = parts
+        .extensions
+        .get::<RouteLabel>()
+        .map(|label| label.0.clone());
+    let mut converted = HttpResponse::new(parts.status, body).from_route(route);
     converted.headers = parts.headers.into();
     converted
 }

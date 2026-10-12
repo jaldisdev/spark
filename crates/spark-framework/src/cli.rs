@@ -30,6 +30,7 @@ use crate::{Spark, SparkBuilder};
 use spark_kv::Kv;
 use spark_transport::config::{BindAddress, HttpVersion, ServerConfig, TlsSettings};
 use spark_transport::lifecycle::init_tracing;
+use spark_transport::observability::ExporterConfig;
 
 const USAGE: &str = "\
 Usage: spark start [options]
@@ -51,6 +52,7 @@ Options:
   --tls <cert> <key>     Terminate TLS and offer HTTP/3 as well
   --kv <url>             The Redis server the instances share (default:
                          $SPARK_KV_URL, else memory for this instance only)
+  --metrics <host:port>  Serve Prometheus metrics there (default: off)
 
 --host, --port and --isolates default to the server settings in
 spark.config.ts when it has them.
@@ -77,6 +79,8 @@ struct StartOptions {
     isolates: Option<usize>,
     tls: Option<(PathBuf, PathBuf)>,
     kv: Option<String>,
+    /// Where to serve Prometheus metrics, as `host:port`.
+    metrics: Option<(String, u16)>,
 }
 
 /// Run the `spark` command with the arguments the process was started with.
@@ -281,6 +285,7 @@ fn parse_start(arguments: &[String], development: bool) -> Result<StartOptions, 
         isolates: None,
         tls: None,
         kv: None,
+        metrics: None,
     };
     let mut remaining = arguments.iter();
     while let Some(flag) = remaining.next() {
@@ -308,6 +313,16 @@ fn parse_start(arguments: &[String], development: bool) -> Result<StartOptions, 
                 );
             }
             "--kv" => options.kv = Some(value("--kv")?),
+            "--metrics" => {
+                let address = value("--metrics")?;
+                let (host, port) = address
+                    .rsplit_once(':')
+                    .ok_or_else(|| format!("--metrics takes host:port, not {address:?}"))?;
+                let port = port
+                    .parse()
+                    .map_err(|error| format!("--metrics: {error}"))?;
+                options.metrics = Some((host.trim_matches(['[', ']']).to_owned(), port));
+            }
             "--tls" => {
                 let certificate = value("--tls")?;
                 let key = value("--tls")?;
@@ -360,6 +375,14 @@ fn start(
             HttpVersion::Http2
         },
         tls,
+        observability: match options.metrics {
+            Some((host, port)) => ExporterConfig {
+                enabled: true,
+                host,
+                port,
+            },
+            None => ExporterConfig::default(),
+        },
         ..ServerConfig::default()
     };
     init_tracing(&server.logging).map_err(|error| error.to_string())?;

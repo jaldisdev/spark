@@ -459,6 +459,8 @@ impl SparkBuilder {
         let controller = ShutdownController::new();
         let shutdown = controller.subscribe();
         let drain = DrainCoordinator::new(server.drain_timeout);
+        let pool = Arc::new(pool);
+        crate::metrics::track_pool(&pool);
         let shared = Shared {
             state: Arc::new(self.state),
             kv: kv.clone(),
@@ -483,7 +485,7 @@ impl SparkBuilder {
                 middleware_matchers,
                 native,
                 shared,
-                pool: Arc::new(pool),
+                pool,
             },
         );
         let serving = tokio::spawn(accept::serve(

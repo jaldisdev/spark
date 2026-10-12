@@ -31,6 +31,7 @@ mod dispatch;
 pub mod fetch_cache;
 mod fetch_commands;
 pub mod http;
+mod metrics;
 pub mod middleware;
 pub mod route;
 pub mod routes;

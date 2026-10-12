@@ -178,6 +178,14 @@ impl RuntimePool {
         self.workers.len()
     }
 
+    /// Requests the isolates are handling right now.
+    pub fn in_flight(&self) -> usize {
+        self.workers
+            .iter()
+            .map(|worker| worker.health.in_flight.load(Ordering::Relaxed))
+            .sum()
+    }
+
     /// How often the isolates have been replaced since the pool started.
     pub fn replacements(&self) -> u64 {
         self.workers

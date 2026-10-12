@@ -160,6 +160,12 @@ pub(crate) fn commands() -> [Command; 3] {
                     })
                     .await
                     .map_err(failed)?;
+                crate::metrics::fetch_cache_lookup(match &lookup {
+                    Lookup::Fresh(_) => "fresh",
+                    Lookup::Stale { .. } => "stale",
+                    Lookup::Miss { lease: true } => "miss",
+                    Lookup::Miss { lease: false } => "bypass",
+                });
                 let answer = match lookup {
                     Lookup::Fresh(response) => serde_json::json!({
                         "kind": "fresh",

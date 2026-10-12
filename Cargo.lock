@@ -4291,6 +4291,7 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "percent-encoding",
+ "prometheus",
  "regex",
  "reqwest",
  "rustls",
@@ -4306,6 +4307,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

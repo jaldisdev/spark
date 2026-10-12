@@ -132,6 +132,7 @@ impl StaticAssets {
         {
             headers.insert(http::header::LAST_MODIFIED, last_modified);
         }
+        spark_http::label(&mut response, "static");
         Some(response)
     }
 

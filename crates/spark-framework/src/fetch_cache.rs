@@ -443,6 +443,7 @@ impl Memory {
         self.used += size;
         self.order.insert(tick, key.clone());
         self.entries.insert(key, (entry, tick));
+        crate::metrics::fetch_cache_memory(self.used);
     }
 
     fn remove(&mut self, key: &str) {
