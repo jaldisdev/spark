@@ -34,6 +34,34 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
-      - run: pnpm lint
-      - run: pnpm typecheck
+      # The showcase is checked in the e2e job: its types come from its build.
+      - run: pnpm eslint packages eslint.config.ts
+      - run: pnpm tsc -p tsconfig.json
+      - run: pnpm --filter @jaldis/spark typecheck
       - run: pnpm test
+
+  e2e:
+    name: End to end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @jaldis/spark build
+      # Builds the showcase's server binary with Cargo, and its types.
+      - run: pnpm --filter @jaldis/spark-showcase build
+      - run: pnpm --filter @jaldis/spark-showcase typecheck
+      - run: pnpm eslint examples
+      - run: pnpm --filter @jaldis/spark-showcase exec playwright install --with-deps chromium
+      - run: pnpm --filter @jaldis/spark-showcase test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: playwright-traces
+          path: examples/showcase/test-results/

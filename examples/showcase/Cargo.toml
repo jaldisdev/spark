@@ -1,0 +1,24 @@
+[package]
+name = "spark-example-showcase"
+description = "The Spark showcase application, built and served like any Spark application"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "spark-example-showcase"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+spark-framework = { path = "../../crates/spark-framework" }
+serde.workspace = true
+
+[build-dependencies]
+spark-build = { path = "../../crates/spark-build" }

@@ -1,0 +1,26 @@
+{
+  "name": "@jaldis/spark-showcase",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "spark dev",
+    "build": "spark build",
+    "start": "spark start",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@jaldis/spark": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.2",
+    "@playwright/test": "^1.66.0"
+  }
+}

@@ -63,7 +63,10 @@ export async function renderHtml(
       // An interrupt (notFound(), redirect() …) reaches HTML rendering as the
       // error of the component that threw it, and the server component
       // render has already decided the response it leads to.
-      if (interruptOf(error) === undefined) console.error(error);
+      // An error from the server component render arrives here again, with
+      // a digest; it was logged there with its stack, so once is enough.
+      const digest = (error as { digest?: unknown } | null)?.digest;
+      if (interruptOf(error) === undefined && typeof digest !== 'string') console.error(error);
     },
   });
   return html.pipeThrough(injectRscPayload(forBrowser, inserted));

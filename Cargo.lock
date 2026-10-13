@@ -4280,6 +4280,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-example-showcase"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "spark-build",
+ "spark-framework",
+]
+
+[[package]]
 name = "spark-framework"
 version = "0.0.0"
 dependencies = [

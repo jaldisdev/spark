@@ -1,6 +1,6 @@
 target/
 dist/
-.spark/
+.build/
 pnpm-lock.yaml
 CHANGELOG.md
 IMPLEMENTATION_PLAN.md
