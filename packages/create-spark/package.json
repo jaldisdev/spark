@@ -1,0 +1,30 @@
+{
+  "name": "@jaldis/create-spark",
+  "version": "0.0.0",
+  "description": "Create a Spark application: pnpm create @jaldis/spark",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jaldisdev/spark.git",
+    "directory": "packages/create-spark"
+  },
+  "type": "module",
+  "bin": {
+    "create-spark": "./dist/create-spark.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "vitest": "^5.1.2"
+  }
+}
