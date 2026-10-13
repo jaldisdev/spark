@@ -1,0 +1,122 @@
+# Actions
+
+## Server actions
+
+Functions marked `'use server'` run on the server and are called from the
+browser like ordinary functions. Forms post to them directly.
+
+```ts
+// src/routes/guestbook/actions.ts
+'use server';
+
+import { revalidatePath } from '@jaldis/spark/cache';
+import { cookies } from '@jaldis/spark/headers';
+
+export async function rememberName(formData: FormData): Promise<void> {
+  const name = formData.get('name');
+  if (typeof name !== 'string') return;
+  (await cookies()).set('name', name, { httpOnly: true, sameSite: 'lax' });
+  await revalidatePath('/guestbook');
+}
+
+export async function like(previous: number): Promise<number> {
+  return previous + 1;
+}
+```
+
+```tsx
+// a server component
+<form action={rememberName}>
+  <input name="name" />
+  <button type="submit">Remember me</button>
+</form>
+```
+
+```tsx
+// a client component
+'use client';
+
+import { useActionState } from 'react';
+
+import { like } from './actions';
+
+export function LikeButton({ initial }: { initial: number }) {
+  const [likes, action, pending] = useActionState(like, initial);
+  return (
+    <form action={action}>
+      <button disabled={pending}>Like ({likes})</button>
+    </form>
+  );
+}
+```
+
+After an action, the page renders again on the server and updates in place.
+A `redirect()` inside an action navigates the browser.
+
+Forms keep working without JavaScript: the browser posts them, the action
+runs, and the page comes back rendered with the action's result
+(`useActionState` included).
+
+Actions accept only requests from the site's own pages: the server compares
+`Origin` with the host (and `Sec-Fetch-Site` when there is no `Origin`).
+
+## Cookies and headers
+
+```ts
+import { cookies, headers } from '@jaldis/spark/headers';
+
+const jar = await cookies();
+jar.get('session')?.value;
+jar.getAll();
+jar.has('session');
+jar.set('session', token, { httpOnly: true, secure: true, sameSite: 'lax', maxAge: 3600 });
+jar.delete('session');
+
+const requestHeaders = await headers();
+requestHeaders.get('accept-language');
+```
+
+Cookies can be set in server actions, route handlers and middleware. While a
+page renders, its headers are already on their way, so setting one there is
+an error.
+
+## Request locals
+
+`locals()` is an object that lives for one request: middleware fills it,
+pages, actions and route handlers read it.
+
+```ts
+// src/middleware.ts
+import { locals } from '@jaldis/spark/server';
+
+export default async function middleware(request: Request, next: Next) {
+  locals().user = await loadUser(request);
+  return next();
+}
+```
+
+```ts
+// src/server.d.ts: what the application keeps there
+import '@jaldis/spark/server';
+
+declare module '@jaldis/spark/server' {
+  interface Locals {
+    user?: { id: string; name: string };
+  }
+}
+```
+
+## Route handlers
+
+`route.ts` answers a URL with a function per method, returning a `Response`:
+
+```ts
+// src/routes/api/hello/[name]/route.ts
+export async function GET(_request: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params;
+  return Response.json({ greeting: `Hello, ${name}!` });
+}
+```
+
+Route handlers are not limited to `/api`; they can live anywhere in the tree.
+For handlers in Rust, see [native code](native.md).

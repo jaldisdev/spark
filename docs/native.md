@@ -1,0 +1,211 @@
+# Native code
+
+An application can add Rust: route handlers, middleware, and commands that
+server components call. They are compiled into the application's own server
+binary, run on the server's async runtime beside HTTP and routing, and never
+enter V8.
+
+Applications without Rust need no Rust toolchain: they use the prebuilt
+`spark` binary.
+
+## Setting up
+
+```
+my-app/
+├─ Cargo.toml
+├─ build.rs
+└─ src/
+   ├─ main.rs
+   ├─ middleware.rs              # optional: global Rust middleware
+   ├─ commands/text.rs           # optional: spark:native/text
+   └─ routes/
+      └─ api/stats/route.rs
+```
+
+```toml
+# Cargo.toml
+[package]
+name = "my-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+spark-framework = "0.1"
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+spark-build = "0.1"
+```
+
+```rust
+// build.rs
+fn main() {
+    spark_build::main();
+}
+```
+
+```rust
+// src/main.rs
+spark::include_native!();
+
+fn main() -> std::process::ExitCode {
+    spark::cli::run(|builder| builder.native(native()))
+}
+```
+
+The application's binary is the `spark` command with its native code added:
+`spark build` compiles it into the release, `spark start` runs it, and
+`spark dev` rebuilds and restarts it when a `.rs` file changes. Mistakes in
+the conventions below fail the build with a message naming the file.
+
+## Route handlers
+
+`route.rs` answers a URL, with one lowercase `pub async fn` per method:
+
+```rust
+// src/routes/api/users/[id:int]/route.rs
+use spark::route::{Error, Json, Request, Result, RouteContext, StatusCode};
+
+#[derive(serde::Deserialize)]
+pub struct Params {
+    id: i64,
+}
+
+#[derive(serde::Serialize)]
+pub struct User {
+    id: i64,
+    name: String,
+}
+
+pub async fn get(_request: Request, context: RouteContext<Params>) -> Result<Json<User>> {
+    let stored = context.kv().get(&format!("user:{}", context.params.id)).await?;
+    let Some(name) = stored else {
+        return Err(Error::new(StatusCode::NOT_FOUND, "no such user"));
+    };
+    Ok(Json(User { id: context.params.id, name: String::from_utf8_lossy(&name).into_owned() }))
+}
+
+pub async fn delete(_request: Request, context: RouteContext<Params>) -> Result<StatusCode> {
+    context.kv().delete(&format!("user:{}", context.params.id)).await?;
+    context.revalidate_tag("users").await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+```
+
+- Handlers are `get`, `post`, `put`, `patch`, `delete`, `head` and `options`;
+  each takes the request, and optionally a `RouteContext`.
+- `RouteContext<P>` deserializes the route's parameters into `P`, already
+  converted (`[id:int]` is a number, a catch-all a list). Without a type,
+  `context.params.get::<T>("id")` reads one.
+- The context also gives `state::<T>()` (application state), `kv()`,
+  `revalidate_tag` and `revalidate_path`.
+- Handlers return anything `IntoResponse`: `Response`, `String`, `&str`,
+  `Bytes`, `StatusCode`, `()`, `(StatusCode, T)`, `Json<T>`, `Redirect`, and
+  `Result` of those.
+- `?` turns any error into a 500 whose cause is logged but not sent;
+  `Error::new(status, message)` sends its message.
+- `HEAD` falls back to `get`, `OPTIONS` answers with `Allow`, other methods
+  get 405.
+- A handler that panics answers 500; the server keeps running.
+- `request.into_body().collect().await` reads the body.
+
+Native routes are part of the same route tree as the JavaScript ones: they
+match and are ordered by the same rules, and redirects, rewrites and Rust
+middleware apply to them.
+
+## Middleware
+
+`src/middleware.rs` wraps every request, outside all JavaScript middleware:
+
+```rust
+use spark::route::{Next, Request, Response, header};
+
+/// Optional: without it, every request.
+pub const MATCHER: &[&str] = &["/api/[[...rest]]"];
+
+pub async fn middleware(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert("x-served-by", header::HeaderValue::from_static("spark"));
+    response
+}
+```
+
+A `middleware.rs` in a route directory wraps the routes at and below it,
+JavaScript and Rust alike, and may take a `RouteContext` with the route's
+parameters: `middleware(request, context, next)`. A directory holds either a
+`middleware.ts` or a `middleware.rs`.
+
+## Commands
+
+Each `src/commands/<name>.rs` becomes a module server JavaScript imports from
+`spark:native/<name>`:
+
+```rust
+// src/commands/text.rs
+use spark::command::CommandContext;
+
+#[spark::command]
+pub fn shout(text: String) -> String {
+    format!("{}!", text.to_uppercase())
+}
+
+#[spark::command]
+pub async fn greeting(context: CommandContext) -> Result<String, std::io::Error> {
+    let name = context.request().and_then(|request| request.cookie("name")).unwrap_or("you");
+    Ok(format!("Hello, {name}"))
+}
+```
+
+```tsx
+import { greeting, shout } from 'spark:native/text';
+
+export default async function Page() {
+  return (
+    <h1>
+      {shout('hello')} · {await greeting()}
+    </h1>
+  );
+}
+```
+
+Arguments and results cross as JSON. Synchronous commands return their value,
+asynchronous ones a promise. A `CommandContext` parameter is filled in by the
+server: the calling request and the application state. The build writes the
+TypeScript declarations to `.build/types/native.d.ts`.
+
+Importing `spark:` modules from client components is a build error.
+
+## Application state
+
+```rust
+spark::cli::run(|builder| builder.native(native()).state(Catalog::open("catalog.db")))
+```
+
+Handlers read it with `context.state::<Catalog>()`, commands with
+`context.state::<Catalog>()` on their `CommandContext`.
+
+## Plugins
+
+Reusable Rust published as a crate offers commands as a plugin, imported from
+`spark:plugin/<name>`:
+
+```rust
+use spark::command::Plugin;
+
+pub fn plugin() -> Plugin {
+    Plugin::new("localization").commands(spark::commands![lookup, tree]).state(Store::open())
+}
+
+// main.rs
+spark::cli::run(|builder| builder.native(native()).plugin(localization::plugin()))
+```
+
+## Without the CLI
+
+`spark::Spark::builder()` builds a server directly: `.server(…)`,
+`.bundle(…)`, `.client_assets(…)`, `.native(…)`, `.route(…)` for handlers
+registered in code, `.middleware(…)`, `.converter(…)`, `.kv(…)`, `.plugin(…)`,
+`.state(…)`, then `.serve().await`.

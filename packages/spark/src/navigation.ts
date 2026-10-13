@@ -40,3 +40,4 @@ export {
   type Router,
 } from './runtime/hooks.js';
 export { useServerInsertedHTML, type InsertedHTML } from './runtime/inserted-html.js';
+export type { ErrorProps } from './runtime/segments.js';

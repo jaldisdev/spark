@@ -1,0 +1,100 @@
+# CLI
+
+The `spark` command comes with `@jaldis/spark`.
+
+## `spark dev`
+
+```sh
+spark dev [--port 3000]
+```
+
+Develops the application. Vite answers on the port and serves the browser's
+modules with hot replacement; pages, navigations, actions and route handlers go
+to a Spark server running behind it, which loads the application's modules
+from Vite.
+
+- Editing a server component updates the open page in place; client state
+  stays.
+- Editing a client component replaces it with Fast Refresh.
+- Adding or removing a route or middleware file restarts the server.
+- Changing `spark.config.ts` restarts both.
+- With a `Cargo.toml`, changing a `.rs` file runs `cargo build` and restarts
+  the server; while the code does not compile, the previous server keeps
+  running.
+- Errors appear in the [development overlay](errors.md#the-development-overlay).
+- The data cache is off.
+
+## `spark build`
+
+Builds a release into `.build/releases/<id>/`:
+
+|                |                                                                  |
+| -------------- | ---------------------------------------------------------------- |
+| `client/`      | the browser's files, with `.br` and `.gz` versions of text files |
+| `rsc/`, `ssr/` | the server bundle                                                |
+| `errors/`      | `500.html` and `503.html`                                        |
+| `config.json`  | what the server applies from `spark.config.ts`                   |
+| `routes.json`  | the route files of the bundle                                    |
+| `server`       | the application's own binary, when it has native code            |
+
+With a `Cargo.toml`, the build runs `cargo build --release` and writes the
+declarations for `spark:native/*` to `.build/types/native.d.ts`. It then
+checks the route tree as the server would. Only a complete, valid release
+becomes current: `.build/production` is switched to it atomically, and a
+failed build is removed. The five newest releases are kept.
+
+`.build/types/routes.d.ts` (the typed routes) and `.build/dev/` belong to
+development; `.build/` as a whole is not committed.
+
+## `spark start`
+
+```sh
+spark start [--host localhost] [--port 3000] [--isolates N] [--kv redis://…]
+            [--tls cert.pem key.pem] [--metrics 127.0.0.1:9464] [--build .build]
+```
+
+Serves the current release. It resolves `.build/production` once at startup
+and keeps that release until restarted, so building again while it runs does
+not disturb it.
+
+| Option             |                                                                              |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `--host`, `--port` | Where to listen; default `localhost:3000`, or `server` in `spark.config.ts`. |
+| `--isolates`       | V8 isolates rendering in parallel; default one per CPU.                      |
+| `--kv`             | The Redis server instances share; default `$SPARK_KV_URL`, else memory.      |
+| `--tls`            | Certificate and key: HTTPS, and HTTP/3 alongside.                            |
+| `--metrics`        | Serve Prometheus metrics there; see [observability](observability.md).       |
+| `--build`          | The build directory; default `.build`.                                       |
+
+The command runs the application's own binary when the release has one, else
+the prebuilt one.
+
+## `spark routes`
+
+```sh
+spark routes [--directory <release>] [--check]
+```
+
+Lists the routes of the current release in the order they are matched:
+
+```
+HOST            URL                       ANSWERED BY   FILE
+*               /                         page          page.tsx
+docs.localhost  /                         page          (host=docs.localhost)/page.tsx
+*               /api/stats                route (rust)  api/stats/route.rs
+*               /blog/[id:int]            page          blog/[id:int]/page.tsx
+*               /blog/[slug:slug]         page          blog/[slug:slug]/page.tsx
+```
+
+`--check` only validates the tree; `spark build` runs it before publishing a
+release.
+
+## `spark types`
+
+Writes the TypeScript declarations for the modules the binary's Rust code
+provides. `spark build` and `spark dev` run it.
+
+## `spark rules`
+
+Applies the configuration's headers, redirects and rewrites to one request.
+`@jaldis/spark/testing` uses it; see [testing](testing.md).

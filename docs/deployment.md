@@ -1,0 +1,78 @@
+# Deployment
+
+A release is a directory: `spark build` writes it, `spark start` serves it.
+What a server needs is `.build/` (or just its current release) and, for
+applications without native code, the `spark` binary of `@jaldis/spark`.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm start --host 0.0.0.0 --port 8080
+```
+
+## Releases on one machine
+
+Each build is a release of its own; `.build/production` points at the
+current one and is switched atomically once a build is complete and valid. A
+running server keeps the release it started with: its pages, its hashed
+assets, and the bundle a replaced isolate loads. Restart the server to serve
+the new release; the five newest releases stay on disk for that.
+
+## Containers
+
+Build inside an image of the target platform: the server links V8, which
+makes cross-compiling impractical. A typical multi-stage build installs
+dependencies, runs `pnpm build`, and copies the release into a small runtime
+image:
+
+```dockerfile
+FROM node:24-bookworm AS build
+RUN corepack enable
+# With native code: install a Rust toolchain here as well.
+WORKDIR /app
+COPY . .
+RUN pnpm install --frozen-lockfile && pnpm build
+
+FROM debian:bookworm-slim
+WORKDIR /app
+# The current release, followed through the `production` link.
+COPY --from=build /app/.build/production/ /app/.build/production/
+# This is the application's own binary; without native code, copy the
+# prebuilt one from node_modules instead.
+CMD ["/app/.build/production/server", "start", "--host", "0.0.0.0"]
+```
+
+## Clusters
+
+Instances of the same application share data through a key-value store:
+
+```sh
+SPARK_KV_URL=redis://cache.internal:6379 spark start
+```
+
+With it, the `fetch` cache can be shared (`fetchCache.store: 'kv'`), and
+`revalidateTag` / `revalidatePath` reach every instance. `kv.prefix` keeps
+applications on one Redis server apart. Without it, each instance caches for
+itself.
+
+## HTTPS and HTTP/3
+
+```sh
+spark start --tls cert.pem key.pem
+```
+
+terminates TLS and offers HTTP/2 and HTTP/3 (over QUIC, advertised with
+`Alt-Svc`). Without `--tls`, the server speaks HTTP/1.1 and cleartext HTTP/2,
+for running behind a proxy or load balancer.
+
+## Shutting down
+
+On `SIGTERM` or `SIGINT` the server stops accepting connections, lets the
+requests in progress finish, and exits.
+
+## Sizing
+
+One isolate per CPU is the default (`--isolates`). Each isolate handles many
+requests at once while they wait for I/O; the count matters for rendering
+work. An isolate that blocks for too long, or runs out of memory, is replaced
+without stopping the server.
