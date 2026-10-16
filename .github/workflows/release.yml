@@ -1,0 +1,175 @@
+name: Release
+
+# Every package and crate is released together from a tag; see RELEASING.md.
+# Run by hand, the workflow builds and checks everything but publishes
+# nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/release.ts check "$GITHUB_REF_NAME"
+
+  binaries:
+    name: Server for ${{ matrix.platform.name }}
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - name: darwin-arm64
+            runner: macos-latest
+          - name: darwin-x64
+            runner: macos-13
+          # The oldest supported Ubuntu, so the binaries need an older glibc
+          # and run on more distributions.
+          - name: linux-x64-gnu
+            runner: ubuntu-22.04
+          - name: linux-arm64-gnu
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform.name }}
+      - run: cargo build --release --locked -p spark-framework --bin spark
+      - name: Check the binary runs here
+        run: target/release/spark --help
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spark-${{ matrix.platform.name }}
+          path: target/release/spark
+          if-no-files-found: error
+
+  crates:
+    name: Crates package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # Only the crates without unpublished siblings can be packaged before
+      # their siblings are on the index; the others are packaged as they are
+      # published, in order.
+      - run: |
+          for crate in spark-macros spark-router spark-transport; do
+            cargo package --locked -p "$crate" --no-verify
+            tar -tzf target/package/"$crate"-*.crate | grep -q LICENSE-MIT \
+              || { echo "$crate has no licence text"; exit 1; }
+          done
+
+  packages:
+    name: npm packages build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @jaldis/spark --filter @jaldis/create-spark build
+      - run: pnpm --filter @jaldis/spark --filter @jaldis/create-spark test
+
+  publish-npm:
+    name: Publish to npm
+    needs: [check, binaries, crates, packages]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      # Trusted publishing and provenance: npm verifies this workflow instead
+      # of a token somebody has to store and rotate.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs a recent npm.
+      - run: npm install --global npm@latest
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @jaldis/spark --filter @jaldis/create-spark build
+      - uses: actions/download-artifact@v8
+        with:
+          path: binaries
+      - name: Make the platform packages
+        run: |
+          for platform in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu; do
+            node scripts/release.ts platform "$platform" "binaries/spark-$platform/spark"
+          done
+          node scripts/release.ts attach-platforms
+      # The platform packages first: @jaldis/spark depends on them.
+      - name: Publish
+        run: |
+          for directory in packages/spark-*/ packages/spark packages/create-spark; do
+            (cd "$directory" && npm publish --access public --provenance)
+          done
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [check, binaries, crates, packages]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # In dependency order; cargo waits for each to reach the index.
+      - run: |
+          for crate in spark-macros spark-router spark-transport spark-runtime spark-kv spark-build spark-framework; do
+            cargo publish --locked -p "$crate"
+          done
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  github-release:
+    name: GitHub release
+    needs: [publish-npm, publish-crates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          path: binaries
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/release.ts notes "$version" > notes.md
+          for platform in binaries/spark-*; do
+            name="$(basename "$platform")"
+            chmod +x "$platform/spark"
+            tar -czf "$name-$version.tar.gz" -C "$platform" spark
+          done
+          gh release create "$GITHUB_REF_NAME" --title "Spark $version" --notes-file notes.md spark-*-"$version".tar.gz

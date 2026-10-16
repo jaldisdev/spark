@@ -25,6 +25,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { watch } from 'node:fs';
 import { access, copyFile, mkdir, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 
@@ -123,9 +124,31 @@ async function serverBinary(root: string): Promise<string> {
   if (await exists(own)) return own;
   const configured = process.env['SPARK_BINARY'];
   if (configured !== undefined) return configured;
+  const prebuilt = prebuiltBinary();
+  if (prebuilt !== undefined && (await exists(prebuilt))) return prebuilt;
   throw new CommandFailed(
-    'no Spark server binary was found: build the application with `spark build`, or point SPARK_BINARY at a spark binary',
+    `no Spark server binary was found: there is no prebuilt one for ${platformName()}, so build the application with a Cargo.toml (see docs/native.md), or point SPARK_BINARY at a spark binary`,
   );
+}
+
+/** This machine as the prebuilt binary packages name platforms. */
+function platformName(): string {
+  // Only glibc builds are published for Linux.
+  const suffix = process.platform === 'linux' ? '-gnu' : '';
+  return `${process.platform}-${process.arch}${suffix}`;
+}
+
+/** The binary of `@jaldis/spark-<platform>`, which npm installs only on that platform. */
+function prebuiltBinary(): string | undefined {
+  const name = `@jaldis/spark-${platformName()}`;
+  try {
+    const manifest = createRequire(import.meta.url).resolve(`${name}/package.json`);
+    return path.join(path.dirname(manifest), 'bin', 'spark');
+  } catch (error) {
+    // Not installed: this platform has no prebuilt binary.
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return undefined;
+    throw error;
+  }
 }
 
 async function build(root: string): Promise<void> {

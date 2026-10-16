@@ -8,3 +8,36 @@ pre-1.0 caveat that minor versions may still break things.
 [semver]: https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
+
+The first release.
+
+### Added
+
+- Rendering: React Server Components rendered in a pool of V8 isolates inside
+  a Rust server (HTTP/1.1, HTTP/2, HTTP/3), streaming with Suspense and
+  `loading.tsx`, layouts, templates, metadata, fonts, scripts, client-only
+  components.
+- Routing: a route tree from `src/routes` and `src/routes.ts`, typed
+  converters (`[id:int]`, custom ones), groups, parallel routes, host groups,
+  typed routes and `href()`.
+- Navigation: `<Link>` and the client router keeping layouts and parallel
+  routes, navigation hooks, prefetching.
+- Errors: `notFound()`, `forbidden()`, `unauthorized()`, `httpError()`,
+  `redirect()` and their boundaries, `global-error.tsx`, prerendered 500 and
+  503 pages, and a development error overlay.
+- Server actions with progressive enhancement, `cookies()`, `headers()`,
+  request `locals()`, `route.ts` handlers.
+- `spark.config.ts`: redirects, rewrites (three phases) and headers with
+  `has` / `missing` conditions, applied in Rust; `@jaldis/spark/testing`.
+- Middleware: a global stack and route-scoped middleware in JavaScript, with
+  matchers evaluated in Rust.
+- Data: `fetch` memoization, cross-isolate deduplication and a data cache
+  with stale-while-revalidate, tags and paths; a key-value store in memory or
+  Redis, shared by a cluster.
+- Native code: `route.rs` handlers, `middleware.rs`, commands imported from
+  `spark:native/*`, plugins; `spark-build` and `include_native!()`.
+- The `spark` command: `dev` (Vite in front of a restarting Spark server, with
+  Rust rebuilds), `build` (atomic releases), `start`, `routes`, `types`.
+- Compression (brotli and gzip, streamed), precompressed static files.
+- Metrics per route, isolate pool and data cache metrics, request tracing.
+- `@jaldis/create-spark`.

@@ -1,0 +1,49 @@
+# Releasing
+
+Every package and crate of Spark is released together, at one version, from a
+tag. Nothing is published by hand.
+
+1. Make sure `main` is green, including the end-to-end job.
+2. Set the version and date the changelog:
+
+   ```sh
+   node scripts/release.ts version 0.1.0
+   cargo check --workspace   # updates Cargo.lock
+   ```
+
+3. Review the `[0.1.0]` section of `CHANGELOG.md`, commit ("Release 0.1.0"),
+   and push.
+4. Tag and push the tag:
+
+   ```sh
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+The `Release` workflow then:
+
+- checks that the tag, every `package.json`, `Cargo.toml` and the changelog
+  agree (`node scripts/release.ts check v0.1.0`);
+- builds the `spark` server for each platform (macOS arm64 and x64, Linux x64
+  and arm64 with glibc) and checks each binary starts;
+- checks that the crates package;
+- waits for approval of the `release` environment, then publishes:
+  - the platform packages `@jaldis/spark-<platform>`, then `@jaldis/spark`
+    (which depends on them) and `@jaldis/create-spark` to npm, with
+    provenance;
+  - the crates to crates.io in dependency order: `spark-macros`,
+    `spark-router`, `spark-transport`, `spark-runtime`, `spark-kv`,
+    `spark-build`, `spark-framework`;
+  - a GitHub release with the changelog section and the binaries.
+
+Publishing uses trusted publishing on both registries: the workflow proves
+who it is with GitHub's OIDC token, so no registry token is stored. Each
+registry needs the trusted publisher set up once (repository
+`jaldisdev/spark`, workflow `release.yml`, environment `release`), and the
+`release` environment should require a reviewer.
+
+`workflow_dispatch` runs everything but the publishing, to try a release
+without making one.
+
+A version cannot be published twice. If a release fails halfway, fix the cause
+and release the next patch version.
