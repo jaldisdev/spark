@@ -29,22 +29,28 @@ pub struct Echo {
     name: String,
     method: String,
     body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
 }
 
 pub async fn get(request: Request, context: RouteContext<Params>) -> Json<Echo> {
+    let language = context.dimension("language").map(str::to_owned);
     Json(Echo {
         name: context.params.name,
         method: request.method().to_string(),
         body: String::new(),
+        language,
     })
 }
 
 pub async fn post(request: Request, context: RouteContext<Params>) -> Result<Json<Echo>> {
     let method = request.method().to_string();
+    let language = context.dimension("language").map(str::to_owned);
     let body = request.into_body().collect().await?;
     Ok(Json(Echo {
         name: context.params.name,
         method,
         body: String::from_utf8_lossy(&body).into_owned(),
+        language,
     }))
 }

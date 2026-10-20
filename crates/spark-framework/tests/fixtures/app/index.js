@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-export default async function handler(request) {
+export default async function handler(request, context) {
   const url = new URL(request.url);
   switch (url.pathname) {
     case '/':
@@ -48,6 +48,10 @@ export default async function handler(request) {
       return new Response('spark '.repeat(1000), { headers: { 'content-type': 'image/png' } });
     case '/echo':
       return new Response(`${request.method}:${await request.text()}`);
+    case '/context':
+      return new Response(JSON.stringify(context ?? null), {
+        headers: { 'content-type': 'application/json' },
+      });
     case '/missing':
       return new Response('not here', { status: 404, headers: { 'x-reason': 'gone' } });
     default:

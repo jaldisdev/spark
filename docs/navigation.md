@@ -69,4 +69,6 @@ client state; use it after changing data from the client.
 ## Scroll and history
 
 Back and forward restore the page from the history entry without asking the
-server again, and restore the scroll position.
+server again, and restore the scroll position. When the request
+[dimensions](middleware.md#request-dimensions) have changed since, the
+entries are fetched again instead.

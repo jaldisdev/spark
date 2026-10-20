@@ -409,6 +409,10 @@ impl Application {
         if self.resolver.is_some() {
             context.insert("route".to_owned(), serde_json::json!(plan));
         }
+        let dimensions = crate::dimensions::of(&request);
+        if !dimensions.is_empty() {
+            context.insert("dimensions".to_owned(), dimensions.to_json());
+        }
         if original.is_some() {
             let target = request
                 .uri()

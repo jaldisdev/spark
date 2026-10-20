@@ -22,7 +22,15 @@ use spark::route::{Next, Request, Response, header};
 /// Only API requests pass through this middleware.
 pub const MATCHER: &[&str] = &["/api/[[...rest]]"];
 
-pub async fn middleware(request: Request, next: Next) -> Response {
+pub async fn middleware(mut request: Request, next: Next) -> Response {
+    let language = request
+        .headers()
+        .get("x-language")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    if let Some(language) = language {
+        spark::dimensions::set(&mut request, "language", language);
+    }
     let mut response = next.run(request).await;
     response
         .headers_mut()

@@ -20,6 +20,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { policyFor } from './fetch-cache.js';
+import { dimensionsFingerprint } from './payload.js';
 
 const url = 'https://api.example.com/catalog';
 
@@ -50,5 +51,24 @@ describe('policyFor', () => {
         ?.key;
     expect(key('en')).not.toBe(key('de'));
     expect(key('en')).toBe(key('en'));
+  });
+
+  it('tells responses apart by the request dimensions', () => {
+    const key = (dimensions: Record<string, string>) =>
+      policyFor(new Request(url), { revalidate: 60 }, dimensions)?.key;
+    expect(key({ language: 'de', region: 'at' })).not.toBe(key({ language: 'de', region: 'ch' }));
+    expect(key({ language: 'de', region: 'at' })).toBe(key({ region: 'at', language: 'de' }));
+    expect(key({})).not.toBe(key({ language: 'de' }));
+  });
+});
+
+describe('dimensionsFingerprint', () => {
+  it('is empty without dimensions and ignores their order', () => {
+    expect(dimensionsFingerprint({})).toBe('');
+    expect(dimensionsFingerprint({ a: '1', b: '2' })).toBe(
+      dimensionsFingerprint({ b: '2', a: '1' }),
+    );
+    expect(dimensionsFingerprint({ a: '1' })).not.toBe(dimensionsFingerprint({ a: '2' }));
+    expect(dimensionsFingerprint({ a: '1' })).toMatch(/^[0-9a-f]{8}$/);
   });
 });

@@ -19,6 +19,7 @@
 
 import type { FetchCacheOptions } from '../fetch.js';
 import { commands } from './commands.js';
+import { requestStorage } from './request.js';
 
 type Upstream = (request: Request) => Promise<Response>;
 
@@ -47,6 +48,7 @@ type Policy = { key: string; revalidate: number | null; options: FetchCacheOptio
 export function policyFor(
   request: Request,
   options: FetchCacheOptions | undefined,
+  dimensions: Readonly<Record<string, string>> = {},
 ): Policy | undefined {
   if (request.method !== 'GET' && request.method !== 'HEAD') return undefined;
   if (request.cache === 'no-store' || options?.revalidate === 0) return undefined;
@@ -62,8 +64,13 @@ export function policyFor(
     return undefined;
   }
   const varying = VARYING_HEADERS.map((name) => `${name}:${request.headers.get(name) ?? ''}`);
+  // Dimensions such as the locale shape responses without showing in the
+  // URL or headers, so entries are kept apart by them as well.
+  const dimensioned = Object.entries(dimensions)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([name, value]) => `dimension ${JSON.stringify(name)}:${JSON.stringify(value)}`);
   return {
-    key: [`${request.method} ${request.url}`, ...varying].join('\n'),
+    key: [`${request.method} ${request.url}`, ...varying, ...dimensioned].join('\n'),
     revalidate,
     options: options ?? {},
   };
@@ -140,7 +147,7 @@ async function cachedFetch(
   options: FetchCacheOptions | undefined,
   upstream: Upstream,
 ): Promise<Response> {
-  const policy = policyFor(request, options);
+  const policy = policyFor(request, options, requestStorage.getStore()?.dimensions);
   if (policy === undefined) return upstream(request);
 
   let lookup: Lookup;

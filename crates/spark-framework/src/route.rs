@@ -50,6 +50,7 @@ use spark_kv::{Kv, KvError};
 use spark_router::resolve::ParamValue;
 
 use crate::cache::{Invalidations, revalidated_path_tag};
+use crate::dimensions::Dimensions;
 pub use crate::http::{Body, Request, Response};
 pub use crate::middleware::Next;
 use crate::middleware::{BoxFuture, Middleware};
@@ -316,10 +317,16 @@ pub struct RouteContext<P = Params> {
     /// The route's parameters, converted by the route's converters and then
     /// deserialized into `P`.
     pub params: P,
+    dimensions: Dimensions,
     shared: Shared,
 }
 
 impl<P> RouteContext<P> {
+    /// A dimension middleware set for this request, such as the locale.
+    pub fn dimension(&self, name: &str) -> Option<&str> {
+        self.dimensions.get(name)
+    }
+
     /// Application state registered with `SparkBuilder::state`.
     pub fn state<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         self.shared
@@ -419,9 +426,17 @@ where
                 Ok(params) => params,
                 Err(error) => return error.into_response(),
             };
-            handler(request, RouteContext { params, shared })
-                .await
-                .into_response()
+            let dimensions = crate::dimensions::of(&request);
+            handler(
+                request,
+                RouteContext {
+                    params,
+                    dimensions,
+                    shared,
+                },
+            )
+            .await
+            .into_response()
         })
     }))
 }
@@ -494,9 +509,18 @@ where
                 Ok(params) => params,
                 Err(error) => return error.into_response(),
             };
-            middleware(request, RouteContext { params, shared }, next)
-                .await
-                .into_response()
+            let dimensions = crate::dimensions::of(&request);
+            middleware(
+                request,
+                RouteContext {
+                    params,
+                    dimensions,
+                    shared,
+                },
+                next,
+            )
+            .await
+            .into_response()
         })
     }))
 }

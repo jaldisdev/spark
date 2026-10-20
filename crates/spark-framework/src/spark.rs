@@ -27,6 +27,7 @@ pub mod cache;
 pub mod cli;
 mod compression;
 pub mod config;
+pub mod dimensions;
 mod dispatch;
 pub mod fetch_cache;
 mod fetch_commands;

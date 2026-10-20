@@ -39,6 +39,8 @@ export type RequestStore = {
   /** Cookie values as the rest of the request should see them. */
   cookieValues: Map<string, string | undefined>;
   locals: Record<string, unknown>;
+  /** The request dimensions Rust middleware set, by name. */
+  dimensions: Readonly<Record<string, string>>;
   /** Where the request's page is, for the navigation hooks. */
   location?: PageLocation;
   /** Unexpected server errors of this request, for the development overlay. */
@@ -47,13 +49,17 @@ export type RequestStore = {
 
 export const requestStorage = new AsyncLocalStorage<RequestStore>();
 
-export function createRequestStore(request: Request): RequestStore {
+export function createRequestStore(
+  request: Request,
+  dimensions: Readonly<Record<string, string>> = {},
+): RequestStore {
   return {
     request,
     phase: 'render',
     setCookies: new Map(),
     cookieValues: new Map(),
     locals: {},
+    dimensions,
     errors: [],
   };
 }

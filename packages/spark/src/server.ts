@@ -42,3 +42,26 @@ export interface Locals {
 export function locals(): Locals {
   return currentRequest('locals()').locals;
 }
+
+/**
+ * The shape of `dimensions()`. Applications name theirs by declaration
+ * merging:
+ *
+ * ```ts
+ * declare module '@jaldis/spark/server' {
+ *   interface Dimensions { language?: string; region?: string }
+ * }
+ * ```
+ */
+export interface Dimensions {
+  [name: string]: string | undefined;
+}
+
+/**
+ * The request dimensions Rust middleware set for this request, such as the
+ * locale. Cached `fetch` responses are kept apart by them, and the browser
+ * drops the pages it kept when they change.
+ */
+export function dimensions(): Readonly<Dimensions> {
+  return currentRequest('dimensions()').dimensions;
+}

@@ -23,6 +23,7 @@ import { createFromFetch } from '@vitejs/plugin-rsc/browser';
 import { createContext, startTransition, useEffect, useState, type ReactNode } from 'react';
 
 import {
+  DIMENSIONS_HEADER,
   mergePayload,
   routerState,
   type PageLocation,
@@ -55,9 +56,13 @@ type Shown = { root: SegmentPayload; location: PageLocation | undefined };
 let current: SegmentPayload | undefined;
 let currentPage: PageLocation | undefined;
 let currentUrl = '';
+let currentDimensions = '';
 let entryCounter = 0;
 const visited = new Map<number, Location>();
-const prefetched = new Map<string, { state: string; at: number; payload: Promise<Payload> }>();
+const prefetched = new Map<
+  string,
+  { state: string; dimensions: string; at: number; payload: Promise<Payload> }
+>();
 let show: ((shown: Shown) => void) | undefined;
 const listeners = new Set<() => void>();
 
@@ -67,6 +72,7 @@ export function initialize(payload: Payload): void {
   current = root;
   currentPage = payload.location;
   currentUrl = window.location.href;
+  currentDimensions = payload.dimensions ?? '';
   const entry = (entryCounter += 1);
   window.history.replaceState({ ...(window.history.state as object | null), spark: entry }, '');
   visited.set(entry, { url: currentUrl, root, location: currentPage });
@@ -106,8 +112,34 @@ function display(root: SegmentPayload, url: string, location: PageLocation | und
   for (const listener of listeners) listener();
 }
 
+/**
+ * Note the dimensions a payload was rendered for. When they changed (another
+ * locale, say), the pages kept for history and prefetching show the old ones
+ * and are dropped.
+ */
+function adoptDimensions(payload: Payload): void {
+  const dimensions = payload.dimensions ?? '';
+  if (dimensions === currentDimensions) return;
+  currentDimensions = dimensions;
+  visited.clear();
+  prefetched.clear();
+}
+
+function isFresh(
+  cached: { state: string; dimensions: string; at: number } | undefined,
+  state: string,
+): boolean {
+  return (
+    cached !== undefined &&
+    cached.state === state &&
+    cached.dimensions === currentDimensions &&
+    Date.now() - cached.at < PREFETCH_LIFETIME
+  );
+}
+
 /** Show a new payload from the server, reusing what it left out. */
 export function applyPayload(payload: Payload): void {
+  adoptDimensions(payload);
   display(mergePayload(current, payload.root), currentUrl, payload.location ?? currentPage);
   const entry = entryOf(window.history.state);
   if (entry !== undefined && current !== undefined) {
@@ -133,6 +165,7 @@ async function requestPayload(
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
   if (state !== '') headers['spark-router-state'] = state;
   if (refresh) headers['spark-refresh'] = '1';
+  if (currentDimensions !== '') headers[DIMENSIONS_HEADER] = currentDimensions;
   const response = await fetch(url, { headers, credentials: 'same-origin' });
   // React's result is a thenable whose `then` does not chain, so it is
   // awaited rather than chained.
@@ -159,14 +192,13 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
   }
   const state = encodedState();
   const cached = prefetched.get(target.href);
-  const fresh =
-    cached !== undefined && cached.state === state && Date.now() - cached.at < PREFETCH_LIFETIME;
   prefetched.delete(target.href);
   let result: { payload: Payload; url: string };
   try {
-    result = fresh
-      ? { payload: await cached.payload, url: target.href }
-      : await requestPayload(target.href, state);
+    result =
+      cached !== undefined && isFresh(cached, state)
+        ? { payload: await cached.payload, url: target.href }
+        : await requestPayload(target.href, state);
   } catch (error) {
     // Whatever went wrong, a normal page load shows it properly.
     console.error('client navigation failed, loading the page instead:', error);
@@ -179,6 +211,7 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
       : (entryCounter += 1);
   if (options.replace === true) window.history.replaceState({ spark: entry }, '', result.url);
   else window.history.pushState({ spark: entry }, '', result.url);
+  adoptDimensions(result.payload);
   display(mergePayload(current, result.payload.root), result.url, result.payload.location);
   if (current !== undefined) {
     visited.set(entry, { url: result.url, root: current, location: currentPage });
@@ -197,6 +230,7 @@ async function restore(state: unknown): Promise<void> {
   const url = window.location.href;
   try {
     const { payload } = await requestPayload(url, encodedState());
+    adoptDimensions(payload);
     display(mergePayload(current, payload.root), url, payload.location);
   } catch {
     window.location.reload();
@@ -208,18 +242,18 @@ export function prefetch(href: string): void {
   const target = new URL(href, window.location.href);
   if (target.origin !== window.location.origin || target.href === currentUrl) return;
   const state = encodedState();
-  const cached = prefetched.get(target.href);
-  if (cached !== undefined && cached.state === state && Date.now() - cached.at < PREFETCH_LIFETIME)
-    return;
+  if (isFresh(prefetched.get(target.href), state)) return;
+  const dimensions = currentDimensions;
   const payload = requestPayload(target.href, state).then((result) => result.payload);
   // A failed prefetch is simply not used; the navigation fetches again.
   payload.catch(() => prefetched.delete(target.href));
-  prefetched.set(target.href, { state, at: Date.now(), payload });
+  prefetched.set(target.href, { state, dimensions, at: Date.now(), payload });
 }
 
 /** Render every server component of the current page again. */
 export async function refresh(): Promise<void> {
   const { payload } = await requestPayload(currentUrl, encodedState(), true);
+  adoptDimensions(payload);
   display(mergePayload(current, payload.root), currentUrl, payload.location ?? currentPage);
 }
 

@@ -157,3 +157,43 @@ async fn middleware_wraps_assets_and_the_application_in_order() {
 
     server.shutdown().await.expect("the server must stop");
 }
+
+#[tokio::test]
+async fn middleware_sets_dimensions_the_application_receives() {
+    let server = Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixtures().join("app"), fixtures().join("app/index.js"))
+        .middleware(from_fn(|mut request, next| async move {
+            spark::dimensions::set(&mut request, "language", "de");
+            spark::dimensions::set(&mut request, "region", "at");
+            spark::dimensions::set(&mut request, "language", "fr");
+            next.run(request).await
+        }))
+        .isolates(1)
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+
+    let context: serde_json::Value = serde_json::from_str(
+        &client()
+            .get(format!("{base}/context"))
+            .send()
+            .await
+            .expect("works")
+            .text()
+            .await
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        context["dimensions"],
+        serde_json::json!({ "language": "fr", "region": "at" }),
+        "a later value replaces an earlier one"
+    );
+    server.shutdown().await.expect("the server must stop");
+}

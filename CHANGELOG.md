@@ -31,6 +31,9 @@ The first release.
   `has` / `missing` conditions, applied in Rust; `@jaldis/spark/testing`.
 - Middleware: a global stack and route-scoped middleware in JavaScript, with
   matchers evaluated in Rust.
+- Request dimensions: values Rust middleware sets per request (such as the
+  locale), read with `dimensions()`, kept apart in the data cache and by the
+  client router.
 - Data: `fetch` memoization, cross-isolate deduplication and a data cache
   with stale-while-revalidate, tags and paths; a key-value store in memory or
   Redis, shared by a cluster.

@@ -46,6 +46,7 @@ import type {
   RouterState,
   SegmentPayload,
 } from './payload.js';
+import { DIMENSIONS_HEADER, dimensionsFingerprint } from './payload.js';
 import {
   leafFile,
   rendersOnFullLoad,
@@ -483,9 +484,14 @@ function renderPayload(
 ): ReadableStream<Uint8Array> {
   // Every payload says where it was rendered for, so the navigation hooks
   // answer the same during server rendering and in the browser.
-  const location = requestStorage.getStore()?.location;
-  const located: Payload =
-    payload.location === undefined && location !== undefined ? { ...payload, location } : payload;
+  const store = requestStorage.getStore();
+  const location = store?.location;
+  const dimensions = dimensionsFingerprint(store?.dimensions ?? {});
+  const located: Payload = {
+    ...payload,
+    ...(payload.location === undefined && location !== undefined ? { location } : {}),
+    ...(dimensions === '' ? {} : { dimensions }),
+  };
   return renderToReadableStream(located, {
     temporaryReferences,
     onError(error: unknown) {
@@ -571,7 +577,7 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
 }
 
 export default function handler(request: Request, context: ServerContext = {}): Promise<Response> {
-  const store = createRequestStore(request);
+  const store = createRequestStore(request, context.dimensions);
   return requestStorage.run(store, () =>
     failures.run([], async () => {
       try {
@@ -734,7 +740,12 @@ async function respond(
     searchParams: Promise.resolve(searchParamsOf(target)),
     head: null,
     client: wantsComponents ? readRouterState(request) : undefined,
-    refresh: wantsComponents && request.headers.get('spark-refresh') === '1',
+    // Pages the browser kept for other dimensions (another locale, say) are
+    // no use to it: everything is rendered again, as for a refresh.
+    refresh:
+      wantsComponents &&
+      (request.headers.get('spark-refresh') === '1' ||
+        (request.headers.get(DIMENSIONS_HEADER) ?? '') !== dimensionsFingerprint(store.dimensions)),
     replacement: undefined,
   };
   const root = plan?.root ?? rootOnly();
@@ -764,7 +775,7 @@ async function respond(
         status: statusOf(failure),
         headers: {
           'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-          vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh`,
+          vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}`,
         },
       });
     }
@@ -796,7 +807,7 @@ async function respond(
       status: found ? 200 : 404,
       headers: {
         'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-        vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh`,
+        vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}`,
       },
     });
   }

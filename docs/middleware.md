@@ -96,6 +96,56 @@ cookies with `cookies()` and fill [`locals()`](actions.md#request-locals).
 Rust middleware runs outside all JavaScript middleware and wraps every
 request, static files included. See [native code](native.md#middleware).
 
+## Request dimensions
+
+Some values shape every page without showing in the URL: the visitor's
+language and region, say, read from a cookie with `Accept-Language` as the
+fallback. Rust middleware works them out once per request and sets them as
+_request dimensions_:
+
+```rust
+// src/middleware.rs
+use spark::route::{Next, Request, Response};
+
+pub async fn middleware(mut request: Request, next: Next) -> Response {
+    let language = language_of(&request); // from the cookie, the query, Accept-Language
+    spark::dimensions::set(&mut request, "language", language);
+    next.run(request).await
+}
+```
+
+Server components, actions and route handlers read them with `dimensions()`:
+
+```ts
+import { dimensions } from '@jaldis/spark/server';
+
+declare module '@jaldis/spark/server' {
+  interface Dimensions {
+    language?: string;
+  }
+}
+
+const { language = 'en' } = dimensions();
+```
+
+`route.rs` handlers and route middleware read them with
+`context.dimension("language")`.
+
+Dimensions keep apart what would otherwise be mixed up:
+
+- **The data cache** keeps a cached `fetch` response per combination of
+  dimensions, so a response fetched for one language is never served for
+  another. Every dimension counts, including ones no page uses yet.
+- **The client router** notices when the dimensions change (the visitor picked
+  another language, and the cookie changed). The next navigation renders every
+  layout again instead of keeping the ones on screen, and pages remembered for
+  back, forward and prefetching are dropped.
+
+Only Rust middleware sets dimensions: JavaScript middleware runs after them.
+A server action that changes what they come from, such as the cookie, still
+renders with the old values; the next navigation, or `router.refresh()`,
+shows the new ones.
+
 ## Streaming
 
 A page streams: when middleware gets the response from `next`, the head is

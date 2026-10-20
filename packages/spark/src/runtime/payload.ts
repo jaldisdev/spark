@@ -66,7 +66,30 @@ export type Payload = {
   action?: ActionResult | undefined;
   /** The state of a form action that ran without JavaScript, for `useActionState`. */
   formState?: unknown;
+  /** The fingerprint of the request dimensions the payload was rendered for. */
+  dimensions?: string;
 };
+
+/** The header that carries the dimensions fingerprint the browser's pages have. */
+export const DIMENSIONS_HEADER = 'spark-dimensions';
+
+/**
+ * A short, header-safe digest of a request's dimensions; empty without any.
+ * The browser compares it to tell when the pages it keeps no longer apply.
+ */
+export function dimensionsFingerprint(dimensions: Readonly<Record<string, string>>): string {
+  const entries = Object.entries(dimensions).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  if (entries.length === 0) return '';
+  // 32-bit FNV-1a over the JSON: stable, synchronous, and enough to tell
+  // a handful of combinations apart.
+  let hash = 0x811c9dc5;
+  for (const unit of new TextEncoder().encode(JSON.stringify(entries))) {
+    hash = Math.imul(hash ^ unit, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
 
 /** The segment keys the client shows, sent with navigations. */
 export type RouterState = { key: string; outlets: Record<string, RouterState> };

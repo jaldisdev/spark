@@ -76,6 +76,19 @@ async fn native_routes_answer_with_typed_parameters() {
         json!({ "name": "ada l", "method": "GET", "body": "" })
     );
 
+    // The global middleware sets a request dimension the route reads.
+    let localized: Value = client()
+        .get(format!("{base}/api/echo/ada"))
+        .header("x-language", "de")
+        .send()
+        .await
+        .expect("works")
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(localized["language"], "de");
+
     let posted: Value = client()
         .post(format!("{base}/api/echo/grace"))
         .body("a body")

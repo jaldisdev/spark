@@ -64,6 +64,8 @@ export type ServerContext = {
   rewrite?: string;
   /** The global middleware this request goes through, by position in the stack. */
   middleware?: number[];
+  /** The request dimensions Rust middleware set, by name. */
+  dimensions?: Record<string, string>;
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

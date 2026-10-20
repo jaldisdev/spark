@@ -30,8 +30,9 @@ await fetch(url, { cache: 'no-store' }); // never cached
 Only `GET` and `HEAD` requests are cached, and only successful responses
 without `Cache-Control: no-store` or `private`. Requests with `Authorization`
 or `Cookie` are not cached unless marked `shared`, because their responses are
-usually personal. A response is identified by method, URL, `Accept` and
-`Accept-Language`. Responses over 2 MiB are fetched but not kept.
+usually personal. A response is identified by method, URL, `Accept`,
+`Accept-Language` and the request's
+[dimensions](middleware.md#request-dimensions). Responses over 2 MiB are fetched but not kept.
 
 When a response expires, the next request still gets it while one request,
 across all isolates, fetches a new one in the background. While a response is

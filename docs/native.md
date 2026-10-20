@@ -99,7 +99,8 @@ pub async fn delete(_request: Request, context: RouteContext<Params>) -> Result<
   converted (`[id:int]` is a number, a catch-all a list). Without a type,
   `context.params.get::<T>("id")` reads one.
 - The context also gives `state::<T>()` (application state), `kv()`,
-  `revalidate_tag` and `revalidate_path`.
+  `revalidate_tag`, `revalidate_path`, and `dimension(name)` for the
+  [request dimensions](middleware.md#request-dimensions) middleware set.
 - Handlers return anything `IntoResponse`: `Response`, `String`, `&str`,
   `Bytes`, `StatusCode`, `()`, `(StatusCode, T)`, `Json<T>`, `Redirect`, and
   `Result` of those.
@@ -135,7 +136,11 @@ pub async fn middleware(request: Request, next: Next) -> Response {
 
 A `middleware.rs` in a route directory wraps the routes at and below it,
 JavaScript and Rust alike, and may take a `RouteContext` with the route's
-parameters: `middleware(request, context, next)`. A directory holds either a
+parameters: `middleware(request, context, next)`.
+
+Middleware sets [request dimensions](middleware.md#request-dimensions) with
+`spark::dimensions::set(&mut request, name, value)` and reads those set so far
+with `spark::dimensions::of(&request)`. A directory holds either a
 `middleware.ts` or a `middleware.rs`.
 
 ## Commands
