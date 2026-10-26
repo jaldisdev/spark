@@ -70,27 +70,44 @@ export function injectRscPayload(
     scripts.push(script(null));
   })();
 
+  // React writes one flush as several chunks, split wherever its buffer
+  // fills: inside a tag, or inside a long `<style>`. Scripts placed between
+  // those chunks would become part of them, so a flush is collected and the
+  // scripts follow it once React has finished writing it.
+  let pending = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const emit = (controller: TransformStreamDefaultController<Uint8Array>): void => {
+    timer = undefined;
+    let text = pending;
+    pending = '';
+    if (text.endsWith(CLOSING)) {
+      text = text.slice(0, -CLOSING.length);
+      closing = CLOSING;
+    }
+    const extra = inserted();
+    if (extra !== '') {
+      // Until the head has gone out, inserted HTML belongs in it.
+      const headEnd = headPassed ? -1 : text.indexOf('</head>');
+      if (headEnd >= 0) text = text.slice(0, headEnd) + extra + text.slice(headEnd);
+      else text = extra + text;
+    }
+    if (text.includes('</head>')) headPassed = true;
+    controller.enqueue(encoder.encode(text + scripts.splice(0).join('')));
+  };
+
   return new TransformStream({
     transform(chunk, controller) {
-      let text = decoder.decode(chunk, { stream: true });
-      if (text.endsWith(CLOSING)) {
-        text = text.slice(0, -CLOSING.length);
-        closing = CLOSING;
-      }
-      const extra = inserted();
-      if (extra !== '') {
-        // Until the head has gone out, inserted HTML belongs in it.
-        const headEnd = headPassed ? -1 : text.indexOf('</head>');
-        if (headEnd >= 0) text = text.slice(0, headEnd) + extra + text.slice(headEnd);
-        else text = extra + text;
-      }
-      if (text.includes('</head>')) headPassed = true;
-      controller.enqueue(encoder.encode(text + scripts.splice(0).join('')));
+      pending += decoder.decode(chunk, { stream: true });
+      timer ??= setTimeout(() => {
+        emit(controller);
+      }, 0);
     },
     async flush(controller) {
+      if (timer !== undefined) clearTimeout(timer);
       await collected;
-      const rest = decoder.decode() + inserted() + scripts.splice(0).join('') + closing;
-      controller.enqueue(encoder.encode(rest));
+      pending += decoder.decode();
+      emit(controller);
+      if (closing !== '') controller.enqueue(encoder.encode(closing));
     },
   });
 }
