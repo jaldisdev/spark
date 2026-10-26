@@ -17,6 +17,9 @@ The first release.
   a Rust server (HTTP/1.1, HTTP/2, HTTP/3), streaming with Suspense and
   `loading.tsx`, layouts, templates, metadata, fonts, scripts, client-only
   components.
+- Fonts: `localFont` with paths relative to the calling file and
+  `googleFont`, downloaded while building and served by the application; both
+  with a fallback face sized from the font's metrics.
 - Routing: a route tree from `src/routes` and `src/routes.ts`, typed
   converters (`[id:int]`, custom ones), groups, parallel routes, host groups,
   typed routes and `href()`.

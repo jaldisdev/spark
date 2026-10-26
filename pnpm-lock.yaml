@@ -258,6 +258,9 @@ importers:
       '@vitejs/plugin-rsc':
         specifier: ^0.5.41
         version: 0.5.41(react-dom@19.3.1(react@19.3.1))(react-server-dom-webpack@19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(lightningcss@1.33.0)(postcss@8.5.34)))(react@19.3.1)(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)(terser@5.51.4))
+      magic-string:
+        specifier: ^1.4.5
+        version: 1.4.5
       rolldown:
         specifier: ~1.4.0
         version: 1.4.0

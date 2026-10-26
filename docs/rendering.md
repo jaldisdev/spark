@@ -101,22 +101,74 @@ Supported: `title`, `description`, `keywords`, `applicationName`, `authors`,
 
 ## Fonts
 
-```tsx
-import { localFont } from '@jaldis/spark/font';
+Fonts are served by the application itself, with a fallback sized to match
+so text does not jump when the font arrives.
 
-const mona = localFont({ src: './fonts/mona.woff2', variable: '--font-mona', display: 'swap' });
+```tsx
+// src/fonts.ts
+import { googleFont, localFont } from '@jaldis/spark/font';
+
+export const mona = localFont({
+  src: [
+    { path: './fonts/mona-regular.woff2', weight: '400' },
+    { path: './fonts/mona-bold.woff2', weight: '700' },
+  ],
+  variable: '--font-mona',
+});
+
+export const inter = googleFont('Inter', { subsets: ['latin'], variable: '--font-inter' });
+```
+
+```tsx
+// src/routes/layout.tsx
+import { inter, mona } from '../fonts';
 
 export default function Root({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={mona.variable}>
-      <body style={{ fontFamily: mona.style.fontFamily }}>{children}</body>
+    <html lang="en" className={`${mona.variable} ${inter.variable}`}>
+      <body className={inter.className}>{children}</body>
     </html>
   );
 }
 ```
 
-`localFont` writes the `@font-face` rules, preloads the first file, and gives
-a class name and a CSS variable.
+Each font gives `className` (sets `font-family`, and the weight and style
+when there is only one), `variable` (a class defining the CSS custom
+property), and `style` for inline use. Fonts defined in server modules are
+added to every page's head; a client module renders `font.styles` itself.
+
+The build reads the calls, so their options must be written out as literals.
+
+### `localFont`
+
+| Option               |                                                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src`                | A file, or `{ path, weight?, style? }` per file. Paths are relative to the calling file, a leading `/` too; an imported file works as well. |
+| `variable`           | The custom property `variable` defines, such as `--font-mona`.                                                                              |
+| `weight`, `style`    | For every file that does not say.                                                                                                           |
+| `display`            | `font-display`; default `swap`.                                                                                                             |
+| `preload`            | Preload the files; default `true`.                                                                                                          |
+| `fallback`           | Families after the font and its sized fallback, such as `['system-ui']`.                                                                    |
+| `adjustFontFallback` | `'Arial'` (default), `'Times New Roman'` or `false`: the local font sized as fallback.                                                      |
+| `declarations`       | Further `@font-face` descriptors: `[{ prop: 'font-feature-settings', value: '"liga" 1' }]`.                                                 |
+
+### `googleFont`
+
+`googleFont(family, options)` downloads the family from Google Fonts while
+building, keeps it in `.build/cache/fonts` for later builds, and serves the
+files like any other asset: browsers never contact Google.
+
+| Option                                       |                                                                                                                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `weight`                                     | `400`, `[400, 700]`, or `'variable'`, the default for variable fonts.                                                                                         |
+| `style`                                      | `'normal'` (default), `'italic'`, or both.                                                                                                                    |
+| `subsets`                                    | The subsets to preload, such as `['latin']`; needed unless `preload` is `false`. Every subset is served, and browsers fetch only those the page's text needs. |
+| `axes`                                       | Further axes of a variable font, such as `['opsz']`.                                                                                                          |
+| `variable`, `display`, `preload`, `fallback` | As for `localFont`.                                                                                                                                           |
+| `adjustFontFallback`                         | Size a fallback (Times New Roman for serif families, Arial otherwise); default `true`.                                                                        |
+
+Unknown families, weights, styles, subsets and axes are build errors that
+list what the family offers.
 
 ## Scripts
 

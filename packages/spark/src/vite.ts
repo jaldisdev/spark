@@ -28,6 +28,7 @@ import { runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import { devProxy, devRunner } from './dev.js';
+import { fonts } from './font-loader.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 import {
   flattenRoutes,
@@ -70,6 +71,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     outputLayout(buildDirectory, release),
     routesModule(loaded, buildDirectory),
     middlewareModule(loaded),
+    fonts({ cacheDirectory: path.resolve(buildDirectory, 'cache', 'fonts') }),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),

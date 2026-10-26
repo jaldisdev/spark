@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 
 type Fixtures = {
   /** Uncaught errors in the browser; a test fails if any remain. */
@@ -50,4 +50,39 @@ export { expect };
 /** How often the upstream clock was asked. */
 export async function upstreamHits(): Promise<number> {
   return Number(await (await fetch('http://127.0.0.1:4555/hits')).text());
+}
+
+/**
+ * Open `/fonts` and check that both fonts load from the application, with a
+ * size-adjusted fallback face, and that the browser never asks Google.
+ */
+export async function expectFontsServed(page: Page): Promise<void> {
+  const fontRequests: string[] = [];
+  page.on('request', (request) => {
+    if (request.resourceType() === 'font' || /google/.test(request.url())) {
+      fontRequests.push(request.url());
+    }
+  });
+  await page.goto('/fonts');
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const id of ['local-font', 'google-font', 'variable-font']) {
+    const family = await page
+      .locator(`#${id}`)
+      .evaluate((element) => getComputedStyle(element).fontFamily);
+    expect(family, id).toMatch(/^"?__spark_font_[0-9a-f]+"?, "?__spark_font_[0-9a-f]+_fallback"?/);
+    // The fallback face is only a stand-in and stays unloaded once the font is there.
+    const primary = family.split(',')[0] ?? family;
+    const loaded = await page.evaluate((name) => document.fonts.check(`16px ${name}`), primary);
+    expect(loaded, `${id} is loaded`).toBe(true);
+  }
+  const fallbacks = await page.evaluate(() =>
+    [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .map((rule) => rule.cssText)
+      .filter((text) => text.includes('_fallback') && text.includes('size-adjust')),
+  );
+  expect(fallbacks.length).toBe(2);
+  expect(fontRequests.length).toBeGreaterThan(0);
+  for (const url of fontRequests) expect(new URL(url).host).toBe(new URL(page.url()).host);
 }

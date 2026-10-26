@@ -89,6 +89,7 @@
   },
   "dependencies": {
     "@vitejs/plugin-rsc": "^0.5.41",
+    "magic-string": "^1.4.5",
     "rolldown": "~1.4.0"
   },
   "peerDependencies": {

@@ -17,30 +17,92 @@
 // limitations under the License.
 //
 
-// Self-hosted fonts. Import the font files through the bundler, which hashes
-// and serves them, and describe them here:
+// Self-hosted fonts. Describe a font with `localFont` (files of the
+// application, paths relative to the calling file) or `googleFont` (files
+// downloaded from Google Fonts while building and served by the application):
 //
-//   import monaRegular from './mona-regular.woff2';
-//   export const mona = localFont({ src: [{ path: monaRegular, weight: '400' }], variable: '--font-mona' });
+//   export const mona = localFont({ src: './mona.woff2', variable: '--font-mona' });
+//   export const inter = googleFont('Inter', { subsets: ['latin'] });
 //
-// Use `mona.className` or `mona.variable` on an element. Fonts defined in
-// server modules are added to every page's head; a client module renders
+// The `spark()` Vite plugin rewrites both calls into `defineFont` with the
+// files as assets and a fallback face sized like the font. Use
+// `mona.className` or `mona.variable` on an element. Fonts defined in server
+// modules are added to every page's head; a client module renders
 // `mona.styles` itself.
 
 import type { ReactNode } from 'react';
 
-export type LocalFontSource = { path: string; weight?: string; style?: string };
+export type FontDisplay = 'auto' | 'block' | 'swap' | 'fallback' | 'optional';
+
+export type LocalFontSource = { path: string; weight?: string | number; style?: string };
 
 export type LocalFontOptions = {
+  /** One file, or one per weight and style; relative to the calling file. */
   src: string | LocalFontSource[];
   /** The CSS custom property `variable` sets, such as `--font-mona`. */
   variable?: string;
-  display?: 'auto' | 'block' | 'swap' | 'fallback' | 'optional';
+  display?: FontDisplay;
+  weight?: string | number;
+  style?: string;
+  /** Font families to fall back to, after the size-adjusted fallback face. */
+  fallback?: string[];
+  /** Load the files with high priority. Default true. */
+  preload?: boolean;
+  /**
+   * The local font a fallback face is made from, sized to take the same room
+   * as this font while it loads. Default `'Arial'`.
+   */
+  adjustFontFallback?: 'Arial' | 'Times New Roman' | false;
+  /** Further `@font-face` descriptors, such as `font-feature-settings`. */
+  declarations?: Array<{ prop: string; value: string }>;
+};
+
+export type GoogleFontOptions = {
+  /** Weights to load, or `'variable'` (the default for variable fonts). */
+  weight?: string | number | Array<string | number>;
+  style?: 'normal' | 'italic' | Array<'normal' | 'italic'>;
+  /** The subsets to preload, such as `['latin']`. Needed unless `preload` is false. */
+  subsets?: string[];
+  /** Further variable axes to load, such as `['opsz']`. */
+  axes?: string[];
+  variable?: string;
+  display?: FontDisplay;
+  fallback?: string[];
+  preload?: boolean;
+  /** Add a fallback face sized like the font: Times New Roman for serif families, Arial otherwise. Default true. */
+  adjustFontFallback?: boolean;
+};
+
+/** One `@font-face` of a font. */
+export type FontFaceDefinition = {
+  url: string;
+  format: string;
   weight?: string;
   style?: string;
-  fallback?: string[];
-  /** Load the first file with high priority. Default true. */
-  preload?: boolean;
+  unicodeRange?: string;
+  preload: boolean;
+};
+
+/** A `local()` face standing in for the font while it loads. */
+export type FallbackFace = {
+  local: string;
+  sizeAdjust: string;
+  ascentOverride: string;
+  descentOverride: string;
+  lineGapOverride: string;
+};
+
+/** A font as the build resolved it. */
+export type FontDefinition = {
+  id: string;
+  faces: FontFaceDefinition[];
+  display: FontDisplay;
+  variable?: string;
+  fallback: string[];
+  fallbackFace?: FallbackFace;
+  declarations: Array<{ prop: string; value: string }>;
+  weight?: string;
+  style?: string;
 };
 
 export type Font = {
@@ -48,7 +110,7 @@ export type Font = {
   className: string;
   /** Defines the CSS custom property named in the options. */
   variable: string;
-  style: { fontFamily: string };
+  style: { fontFamily: string; fontWeight?: number | string; fontStyle?: string };
   /** The stylesheet and preload hints; React keeps one copy per page. */
   styles: ReactNode;
 };
@@ -70,67 +132,159 @@ function fingerprint(text: string): string {
   return hash.toString(36);
 }
 
-function format(path: string): string {
+/** The `format()` of a font file, from its extension. */
+export function fontFormat(path: string): string {
   const extension = path.split('?')[0]?.split('.').pop() ?? '';
   return { woff2: 'woff2', woff: 'woff', ttf: 'truetype', otf: 'opentype' }[extension] ?? extension;
 }
 
-export function localFont(options: LocalFontOptions): Font {
-  const sources = typeof options.src === 'string' ? [{ path: options.src }] : options.src;
-  const id = fingerprint(
-    JSON.stringify([sources, options.weight, options.style, options.display, options.variable]),
-  );
-  const existing = registered.get(id);
+function descriptors(lines: Array<[string, string | undefined]>): string[] {
+  return lines.flatMap(([name, value]) => (value === undefined ? [] : [`  ${name}: ${value};`]));
+}
+
+/** A font from its resolved definition; what `localFont` and `googleFont` become. */
+export function defineFont(definition: FontDefinition): Font {
+  const existing = registered.get(definition.id);
   if (existing !== undefined) return existing;
 
-  const family = `__spark_font_${id}`;
-  const stack = [`'${family}'`, ...(options.fallback ?? [])].join(', ');
-  const faces = sources.map((source) =>
+  const family = `__spark_font_${definition.id}`;
+  const fallbackFamily = `${family}_fallback`;
+  const stack = [
+    `'${family}'`,
+    ...(definition.fallbackFace === undefined ? [] : [`'${fallbackFamily}'`]),
+    ...definition.fallback,
+  ].join(', ');
+  const faces = definition.faces.map((face) =>
     [
       '@font-face {',
       `  font-family: '${family}';`,
-      `  src: url(${JSON.stringify(source.path)}) format('${format(source.path)}');`,
-      `  font-display: ${options.display ?? 'swap'};`,
-      ...((source.weight ?? options.weight)
-        ? [`  font-weight: ${source.weight ?? options.weight ?? ''};`]
-        : []),
-      ...((source.style ?? options.style)
-        ? [`  font-style: ${source.style ?? options.style ?? ''};`]
-        : []),
+      `  src: url(${JSON.stringify(face.url)}) format('${face.format}');`,
+      `  font-display: ${definition.display};`,
+      ...descriptors([
+        ['font-weight', face.weight],
+        ['font-style', face.style],
+        ['unicode-range', face.unicodeRange],
+      ]),
+      ...definition.declarations.map(({ prop, value }) => `  ${prop}: ${value};`),
       '}',
     ].join('\n'),
   );
-  const className = `spark-font-${id}`;
-  const variableClass = `spark-font-${id}-variable`;
+  const fallbackFace = definition.fallbackFace;
+  const className = `spark-font-${definition.id}`;
+  const variableClass = `spark-font-${definition.id}-variable`;
+  const classDeclarations = [
+    `font-family: ${stack};`,
+    ...(definition.weight === undefined ? [] : [`font-weight: ${definition.weight};`]),
+    ...(definition.style === undefined ? [] : [`font-style: ${definition.style};`]),
+  ].join(' ');
   const rules = [
     ...faces,
-    `.${className} { font-family: ${stack}; }`,
-    ...(options.variable === undefined
+    ...(fallbackFace === undefined
       ? []
-      : [`.${variableClass} { ${options.variable}: ${stack}; }`]),
+      : [
+          [
+            '@font-face {',
+            `  font-family: '${fallbackFamily}';`,
+            `  src: local(${JSON.stringify(fallbackFace.local)});`,
+            `  size-adjust: ${fallbackFace.sizeAdjust};`,
+            `  ascent-override: ${fallbackFace.ascentOverride};`,
+            `  descent-override: ${fallbackFace.descentOverride};`,
+            `  line-gap-override: ${fallbackFace.lineGapOverride};`,
+            '}',
+          ].join('\n'),
+        ]),
+    `.${className} { ${classDeclarations} }`,
+    ...(definition.variable === undefined
+      ? []
+      : [`.${variableClass} { ${definition.variable}: ${stack}; }`]),
   ].join('\n');
-  const first = sources[0];
+  const weight = definition.weight;
   const font: Font = {
     className,
     variable: variableClass,
-    style: { fontFamily: stack },
+    style: {
+      fontFamily: stack,
+      ...(weight === undefined
+        ? {}
+        : { fontWeight: /^\d+$/.test(weight) ? Number(weight) : weight }),
+      ...(definition.style === undefined ? {} : { fontStyle: definition.style }),
+    },
     styles: (
       <>
-        {options.preload !== false && first !== undefined ? (
-          <link
-            rel="preload"
-            as="font"
-            href={first.path}
-            type={`font/${format(first.path)}`}
-            crossOrigin=""
-          />
-        ) : null}
-        <style href={`spark-font-${id}`} precedence="spark-fonts">
+        {definition.faces
+          .filter((face) => face.preload)
+          .map((face) => (
+            <link
+              key={face.url}
+              rel="preload"
+              as="font"
+              href={face.url}
+              type={`font/${face.format}`}
+              crossOrigin=""
+            />
+          ))}
+        <style href={`spark-font-${definition.id}`} precedence="spark-fonts">
           {rules}
         </style>
       </>
     ),
   };
-  registered.set(id, font);
+  registered.set(definition.id, font);
   return font;
+}
+
+/** The weight and style a font class sets: those of its only face, or the options'. */
+export function singleWeightAndStyle(
+  faces: ReadonlyArray<{ weight?: string; style?: string }>,
+  weight: string | undefined,
+  style: string | undefined,
+): { weight?: string; style?: string } {
+  const weights = new Set(faces.map((face) => face.weight ?? weight));
+  const styles = new Set(faces.map((face) => face.style ?? style));
+  const [onlyWeight] = weights.size === 1 ? [...weights] : [weight];
+  const [onlyStyle] = styles.size === 1 ? [...styles] : [style];
+  return {
+    ...(onlyWeight === undefined ? {} : { weight: onlyWeight }),
+    ...(onlyStyle === undefined ? {} : { style: onlyStyle }),
+  };
+}
+
+/**
+ * A font from files of the application. Without the `spark()` Vite plugin
+ * (in unit tests, say) the paths are used as URLs as they are and there is
+ * no fallback face.
+ */
+export function localFont(options: LocalFontOptions): Font {
+  const sources = typeof options.src === 'string' ? [{ path: options.src }] : options.src;
+  const weight = options.weight === undefined ? undefined : String(options.weight);
+  const faces = sources.map((source) => {
+    const faceWeight = source.weight === undefined ? weight : String(source.weight);
+    const faceStyle = source.style ?? options.style;
+    return {
+      url: source.path,
+      format: fontFormat(source.path),
+      ...(faceWeight === undefined ? {} : { weight: faceWeight }),
+      ...(faceStyle === undefined ? {} : { style: faceStyle }),
+      preload: options.preload !== false,
+    };
+  });
+  return defineFont({
+    id: fingerprint(JSON.stringify(options)),
+    faces,
+    display: options.display ?? 'swap',
+    ...(options.variable === undefined ? {} : { variable: options.variable }),
+    fallback: options.fallback ?? [],
+    declarations: options.declarations ?? [],
+    ...singleWeightAndStyle(faces, weight, options.style),
+  });
+}
+
+/**
+ * A font from Google Fonts, downloaded while building and served by the
+ * application. Needs the `spark()` Vite plugin, which rewrites the call.
+ */
+export function googleFont(family: string, options?: GoogleFontOptions): Font {
+  throw new Error(
+    `googleFont('${family}', ${JSON.stringify(options ?? {})}) was not rewritten by the build; it needs the spark() Vite plugin and literal options`,
+  );
 }
