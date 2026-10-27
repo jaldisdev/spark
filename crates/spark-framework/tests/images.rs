@@ -282,3 +282,93 @@ fn percent(text: &str) -> String {
         })
         .collect()
 }
+
+fn directory_size(directory: &Path) -> u64 {
+    std::fs::read_dir(directory)
+        .expect("readable")
+        .map(|entry| entry.expect("an entry").metadata().expect("metadata").len())
+        .sum()
+}
+
+async fn start_with_cache(client_files: &Path, cache: &Path, limit: u64) -> spark::SparkServer {
+    let config: AppConfig = serde_json::from_value(serde_json::json!({
+        "images": { "deviceSizes": [100, 200, 300, 400], "imageSizes": [], "maxCacheBytes": limit }
+    }))
+    .expect("a valid config");
+    Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixtures().join("app"), fixtures().join("app/index.js"))
+        .client_assets(client_files)
+        .image_cache(cache)
+        .config(config)
+        .isolates(1)
+        .start()
+        .await
+        .expect("the server must start")
+}
+
+#[tokio::test]
+async fn the_image_cache_stays_under_its_limit() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let client_files = root.path().join("client");
+    std::fs::create_dir_all(&client_files).expect("created");
+    write_sources(&client_files);
+    let cache = root.path().join("cache");
+    std::fs::create_dir_all(&cache).expect("created");
+    // What an interrupted write long ago left, and one perhaps still going on.
+    let abandoned = cache.join("0123.99.tmp");
+    std::fs::write(&abandoned, b"partial").expect("written");
+    std::fs::File::options()
+        .write(true)
+        .open(&abandoned)
+        .expect("opened")
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60))
+        .expect("dated");
+    let recent = cache.join("4567.99.tmp");
+    std::fs::write(&recent, b"partial").expect("written");
+
+    let fetch = |base: String, width: u32| async move {
+        let response = client()
+            .get(format!("{base}/_spark/image?url=/photo.jpg&w={width}&q=75"))
+            .header("accept", "image/webp")
+            .send()
+            .await
+            .expect("works");
+        assert_eq!(response.status(), 200);
+        response.bytes().await.expect("a body").len() as u64
+    };
+
+    let server = start_with_cache(&client_files, &cache, 1_000_000).await;
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+    assert!(!abandoned.exists(), "old partial writes are removed");
+    assert!(recent.exists(), "recent ones may still be written");
+    std::fs::remove_file(&recent).expect("removed");
+    let mut sizes = Vec::new();
+    for width in [100, 200, 300, 400] {
+        sizes.push(fetch(base.clone(), width).await);
+    }
+    server.shutdown().await.expect("the server must stop");
+    assert_eq!(
+        std::fs::read_dir(&cache).expect("readable").count(),
+        8,
+        "every result is kept"
+    );
+
+    // Room for the two largest results only: starting with it trims the rest,
+    // the least recently used first.
+    let largest: u64 = sizes.iter().rev().take(2).sum();
+    let limit = largest + 400;
+    let server = start_with_cache(&client_files, &cache, limit).await;
+    assert!(directory_size(&cache) <= limit);
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+    fetch(base.clone(), 100).await;
+    assert!(
+        directory_size(&cache) <= limit,
+        "writing stays under the limit too"
+    );
+    server.shutdown().await.expect("the server must stop");
+}

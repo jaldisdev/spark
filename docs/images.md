@@ -62,7 +62,8 @@ declares these modules in `.build/types/images.d.ts`.
   removed. GIFs and animated WebP are sent as they are; SVG is refused.
 - Results are kept in `.build/cache/images` for `images.minimumCacheTTL`
   seconds, or longer if a remote source says so, and a year for hashed build
-  assets. Identical requests arriving together share one resize; resizes run
+  assets. The directory stays under `images.maxCacheBytes`: once over it, the
+  least recently used results are removed until a tenth of it is free. Identical requests arriving together share one resize; resizes run
   a few at a time on threads of their own.
 
 ## Configuration
@@ -76,12 +77,14 @@ export default defineConfig({
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [{ protocol: 'https', hostname: '**.example.com', pathname: '/media/**' }],
     minimumCacheTTL: 14400,
+    maxCacheBytes: 512 * 1024 * 1024,
   },
 });
 ```
 
 The values shown are the defaults, except `qualities` (`[75]`), `formats`
-(`['image/webp']`) and `remotePatterns` (none). In `hostname`, `*` stands for
+(`['image/webp']`) and `remotePatterns` (none). `maxCacheBytes: 0` keeps
+nothing on disk. In `hostname`, `*` stands for
 one label and `**` for any number; in `pathname`, for path segments.
 
 ## Backends

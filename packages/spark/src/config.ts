@@ -147,6 +147,11 @@ export type SparkConfig = {
     remotePatterns?: RemotePattern[];
     /** The least seconds a resized image is kept. Defaults to four hours. */
     minimumCacheTTL?: number;
+    /**
+     * The most disk space resized images take; the least recently used go
+     * first. Defaults to 512 MiB; `0` keeps none.
+     */
+    maxCacheBytes?: number;
   };
   /** Defaults for `spark start`; its options take precedence. */
   server?: {
@@ -198,6 +203,7 @@ export const IMAGE_DEFAULTS: ServerConfig['images'] = {
   formats: ['image/webp'],
   remotePatterns: [],
   minimumCacheTTL: 4 * 60 * 60,
+  maxCacheBytes: 512 * 1024 * 1024,
 };
 
 /** The configuration with every setting checked and defaulted. */
@@ -472,6 +478,7 @@ function imagesSettings(value: unknown): ServerConfig['images'] {
     'formats',
     'remotePatterns',
     'minimumCacheTTL',
+    'maxCacheBytes',
   ]);
   const deviceSizes =
     settings['deviceSizes'] === undefined
@@ -535,6 +542,13 @@ function imagesSettings(value: unknown): ServerConfig['images'] {
     minimumCacheTTL:
       optionalInteger(settings['minimumCacheTTL'], 'images.minimumCacheTTL', 0, 31_536_000) ??
       IMAGE_DEFAULTS.minimumCacheTTL,
+    maxCacheBytes:
+      optionalInteger(
+        settings['maxCacheBytes'],
+        'images.maxCacheBytes',
+        0,
+        Number.MAX_SAFE_INTEGER,
+      ) ?? IMAGE_DEFAULTS.maxCacheBytes,
   };
 }
 

@@ -93,6 +93,8 @@ pub struct ImagesConfig {
     /// The least time, in seconds, browsers and the server keep a result.
     #[serde(rename = "minimumCacheTTL")]
     pub minimum_cache_ttl: u64,
+    /// The most disk space resized images may take; `0` keeps none.
+    pub max_cache_bytes: u64,
 }
 
 impl Default for ImagesConfig {
@@ -104,6 +106,7 @@ impl Default for ImagesConfig {
             formats: vec!["image/webp".to_owned()],
             remote_patterns: Vec::new(),
             minimum_cache_ttl: 4 * 60 * 60,
+            max_cache_bytes: 512 * 1024 * 1024,
         }
     }
 }

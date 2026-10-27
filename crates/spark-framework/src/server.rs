@@ -41,7 +41,7 @@ use crate::config::{AppConfig, AppConfigError};
 use crate::dispatch::{Application, ErrorPages, Pipeline};
 use crate::fetch_cache::{FetchCache, FetchCacheError, FetchCacheSettings};
 use crate::fetch_commands;
-use crate::images::{ImageBackend, ImageService, LocalSource, RustImages};
+use crate::images::{DiskCache, ImageBackend, ImageService, LocalSource, RustImages};
 use crate::middleware::Middleware;
 use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
@@ -399,10 +399,24 @@ impl SparkBuilder {
             (None, Some(assets)) => Some(LocalSource::Files(assets.clone())),
             (None, None) => None,
         };
+        let image_cache = match self.image_cache {
+            Some(directory) if local_images.is_some() && self.config.images.max_cache_bytes > 0 => {
+                let opened = DiskCache::open(directory.clone(), self.config.images.max_cache_bytes)
+                    .await
+                    .map_err(|error| {
+                        ServeError::Startup(format!(
+                            "the image cache {} could not be opened: {error}",
+                            directory.display()
+                        ))
+                    })?;
+                Some(Arc::new(opened))
+            }
+            _ => None,
+        };
         let images = local_images
             .map(|local| {
                 let backend = self.images.unwrap_or_else(|| Arc::new(RustImages));
-                ImageService::new(backend, &self.config.images, local, self.image_cache)
+                ImageService::new(backend, &self.config.images, local, image_cache)
                     .map(Arc::new)
                     .map_err(ServeError::Startup)
             })

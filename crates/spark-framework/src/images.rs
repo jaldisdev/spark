@@ -442,7 +442,7 @@ pub(crate) struct ImageService {
     remote_patterns: Arc<Vec<RemotePattern>>,
     minimum_cache_ttl: u64,
     local: LocalSource,
-    cache: Option<PathBuf>,
+    cache: Option<Arc<DiskCache>>,
     client: reqwest::Client,
     running: Arc<Semaphore>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
@@ -535,7 +535,7 @@ impl ImageService {
         backend: Arc<dyn ImageBackend>,
         config: &ImagesConfig,
         local: LocalSource,
-        cache: Option<PathBuf>,
+        cache: Option<Arc<DiskCache>>,
     ) -> Result<Self, String> {
         let patterns = Arc::new(config.remote_patterns.clone());
         let redirects = Arc::clone(&patterns);
@@ -728,25 +728,7 @@ impl ImageService {
     }
 
     async fn cached(&self, key: &str) -> Option<Arc<Rendered>> {
-        let directory = self.cache.as_ref()?;
-        let meta = tokio::fs::read_to_string(directory.join(format!("{key}.json")))
-            .await
-            .ok()?;
-        let meta: serde_json::Value = serde_json::from_str(&meta).ok()?;
-        let expires = meta.get("expires")?.as_u64()?;
-        let remaining = expires
-            .checked_sub(now())
-            .filter(|remaining| *remaining > 0)?;
-        let content_type =
-            ImageFormat::from_content_type(meta.get("contentType")?.as_str()?)?.content_type();
-        let bytes = tokio::fs::read(directory.join(key)).await.ok()?;
-        Some(Arc::new(Rendered {
-            bytes: Bytes::from(bytes),
-            content_type,
-            max_age: remaining,
-            immutable: meta.get("immutable")?.as_bool()?,
-            etag: format!("\"{key}\""),
-        }))
+        self.cache.as_ref()?.read(key).await.map(Arc::new)
     }
 
     fn render(
@@ -823,10 +805,10 @@ impl ImageService {
                 immutable: source.immutable,
                 etag: format!("\"{key}\""),
             };
-            if let Some(directory) = cache
-                && let Err(error) = store(&directory, &key, &rendered).await
+            if let Some(cache) = cache
+                && let Err(error) = cache.write(&key, &rendered).await
             {
-                tracing::warn!(%error, directory = %directory.display(), "a resized image could not be cached");
+                tracing::warn!(%error, directory = %cache.directory.display(), "a resized image could not be cached");
             }
             Ok(Arc::new(rendered))
         }
@@ -924,19 +906,239 @@ async fn fetch(client: &reqwest::Client, url: &str, minimum: u64) -> Result<Sour
     })
 }
 
-async fn store(directory: &std::path::Path, key: &str, rendered: &Rendered) -> std::io::Result<()> {
-    tokio::fs::create_dir_all(directory).await?;
-    let temporary = directory.join(format!("{key}.{}.tmp", std::process::id()));
-    tokio::fs::write(&temporary, &rendered.bytes).await?;
-    tokio::fs::rename(&temporary, directory.join(key)).await?;
-    let meta = serde_json::json!({
-        "expires": now() + rendered.max_age,
-        "contentType": rendered.content_type,
-        "immutable": rendered.immutable,
-    });
-    // The metadata goes last: a result is only found once it is complete.
-    tokio::fs::write(&temporary, meta.to_string()).await?;
-    tokio::fs::rename(&temporary, directory.join(format!("{key}.json"))).await
+/// Files a crashed or interrupted write left behind are removed once older
+/// than this; younger ones may still be another server's write in progress.
+const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// Resized images on disk, kept under a size limit by removing those used
+/// least recently. Each result is two files: the image under its key, and
+/// `<key>.json` with what it is and when it expires.
+pub(crate) struct DiskCache {
+    directory: PathBuf,
+    limit: u64,
+    index: Mutex<CacheIndex>,
+}
+
+#[derive(Default)]
+struct CacheIndex {
+    entries: HashMap<String, CacheEntry>,
+    total: u64,
+    /// Orders uses: starts after the newest file time found, so anything
+    /// used while running counts as more recent than what was on disk.
+    clock: u64,
+}
+
+struct CacheEntry {
+    bytes: u64,
+    used: u64,
+}
+
+impl CacheIndex {
+    fn insert(&mut self, key: String, bytes: u64) {
+        self.clock += 1;
+        let used = self.clock;
+        if let Some(previous) = self.entries.insert(key, CacheEntry { bytes, used }) {
+            self.total -= previous.bytes;
+        }
+        self.total += bytes;
+    }
+
+    fn forget(&mut self, key: &str) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.total -= entry.bytes;
+        }
+    }
+
+    /// The least recently used keys to remove so the total drops to `target`.
+    fn victims(&mut self, target: u64) -> Vec<String> {
+        if self.total <= target {
+            return Vec::new();
+        }
+        let mut order: Vec<(&String, &CacheEntry)> = self.entries.iter().collect();
+        order.sort_by_key(|(_, entry)| entry.used);
+        let mut remaining = self.total;
+        let mut victims = Vec::new();
+        for (key, entry) in order {
+            if remaining <= target {
+                break;
+            }
+            remaining -= entry.bytes;
+            victims.push(key.clone());
+        }
+        for key in &victims {
+            self.forget(key);
+        }
+        victims
+    }
+}
+
+impl DiskCache {
+    /// Open `directory`, learning what it holds, and trim it to `limit` bytes.
+    pub(crate) async fn open(directory: PathBuf, limit: u64) -> std::io::Result<Self> {
+        tokio::fs::create_dir_all(&directory).await?;
+        let scanned = directory.clone();
+        let index = tokio::task::spawn_blocking(move || scan(&scanned))
+            .await
+            .map_err(std::io::Error::other)??;
+        let cache = Self {
+            directory,
+            limit,
+            index: Mutex::new(index),
+        };
+        cache.trim().await;
+        Ok(cache)
+    }
+
+    async fn read(&self, key: &str) -> Option<Rendered> {
+        let meta = match tokio::fs::read_to_string(self.directory.join(format!("{key}.json"))).await
+        {
+            Ok(meta) => meta,
+            Err(_) => {
+                // Another server sharing the directory may have removed it.
+                self.lock().forget(key);
+                return None;
+            }
+        };
+        let meta: serde_json::Value = serde_json::from_str(&meta).ok()?;
+        let remaining = meta
+            .get("expires")?
+            .as_u64()?
+            .checked_sub(now())
+            .filter(|remaining| *remaining > 0)?;
+        let content_type =
+            ImageFormat::from_content_type(meta.get("contentType")?.as_str()?)?.content_type();
+        let bytes = tokio::fs::read(self.directory.join(key)).await.ok()?;
+        {
+            let mut index = self.lock();
+            index.clock += 1;
+            let clock = index.clock;
+            if let Some(entry) = index.entries.get_mut(key) {
+                entry.used = clock;
+            }
+        }
+        Some(Rendered {
+            bytes: Bytes::from(bytes),
+            content_type,
+            max_age: remaining,
+            immutable: meta.get("immutable")?.as_bool()?,
+            etag: format!("\"{key}\""),
+        })
+    }
+
+    async fn write(&self, key: &str, rendered: &Rendered) -> std::io::Result<()> {
+        let meta = serde_json::json!({
+            "expires": now() + rendered.max_age,
+            "contentType": rendered.content_type,
+            "immutable": rendered.immutable,
+        })
+        .to_string();
+        let size = (rendered.bytes.len() + meta.len()) as u64;
+        // A result larger than the whole cache would only push everything out.
+        if size > self.limit {
+            return Ok(());
+        }
+        let temporary = self
+            .directory
+            .join(format!("{key}.{}.tmp", std::process::id()));
+        tokio::fs::write(&temporary, &rendered.bytes).await?;
+        tokio::fs::rename(&temporary, self.directory.join(key)).await?;
+        // The metadata goes last: a result is only found once it is complete.
+        tokio::fs::write(&temporary, &meta).await?;
+        tokio::fs::rename(&temporary, self.directory.join(format!("{key}.json"))).await?;
+        self.lock().insert(key.to_owned(), size);
+        self.trim().await;
+        Ok(())
+    }
+
+    /// Once over the limit, remove the least recently used results until a
+    /// tenth of the room is free again, so trimming is not needed at every write.
+    async fn trim(&self) {
+        let victims = {
+            let mut index = self.lock();
+            if index.total <= self.limit {
+                Vec::new()
+            } else {
+                index.victims(self.limit - self.limit / 10)
+            }
+        };
+        for key in victims {
+            // The metadata first, so a half-removed result is never found.
+            for name in [format!("{key}.json"), key.clone()] {
+                match tokio::fs::remove_file(self.directory.join(&name)).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::warn!(%error, file = name, "a cached image could not be removed");
+                    }
+                }
+            }
+        }
+        crate::metrics::image_cache_bytes(self.lock().total);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheIndex> {
+        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a cache directory holds, removing what interrupted writes left.
+fn scan(directory: &std::path::Path) -> std::io::Result<CacheIndex> {
+    let mut files: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut index = CacheIndex::default();
+    let abandoned = SystemTime::now()
+        .checked_sub(ABANDONED_AFTER)
+        .unwrap_or(UNIX_EPOCH);
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+        if name.ends_with(".tmp") {
+            if modified < abandoned {
+                remove_quietly(&entry.path());
+            }
+            continue;
+        }
+        let seconds = modified
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        files.insert(name, (metadata.len(), seconds));
+    }
+    for (name, (bytes, used)) in &files {
+        let Some(key) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if let Some((image_bytes, _)) = files.get(key) {
+            index.entries.insert(
+                key.to_owned(),
+                CacheEntry {
+                    bytes: bytes + image_bytes,
+                    used: *used,
+                },
+            );
+            index.total += bytes + image_bytes;
+            index.clock = index.clock.max(*used);
+        }
+    }
+    // An image without metadata is a write that never finished.
+    for (name, (_, used)) in &files {
+        let complete = name.ends_with(".json") || files.contains_key(&format!("{name}.json"));
+        if !complete && UNIX_EPOCH + Duration::from_secs(*used) < abandoned {
+            remove_quietly(&directory.join(name));
+        }
+    }
+    Ok(index)
+}
+
+fn remove_quietly(path: &std::path::Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, file = %path.display(), "a leftover cache file could not be removed");
+    }
 }
 
 fn respond(request: &Request, rendered: &Rendered) -> Response {
@@ -1016,6 +1218,24 @@ fn tls_config() -> rustls::ClientConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_index_gives_up_the_least_recently_used() {
+        let mut index = CacheIndex::default();
+        index.insert("a".to_owned(), 40);
+        index.insert("b".to_owned(), 40);
+        index.insert("c".to_owned(), 40);
+        index.clock += 1;
+        let clock = index.clock;
+        if let Some(entry) = index.entries.get_mut("a") {
+            entry.used = clock;
+        }
+        assert_eq!(index.victims(90), ["b"]);
+        assert_eq!(index.total, 80);
+        index.insert("a".to_owned(), 10);
+        assert_eq!(index.total, 50, "a replaced result counts once");
+        assert!(index.victims(100).is_empty());
+    }
 
     #[test]
     fn globs_match_labels_and_segments() {

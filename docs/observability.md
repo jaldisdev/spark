@@ -45,6 +45,7 @@ application's port.
 | `spark_fetch_cache_memory_bytes`                           |                             | Bodies the in-memory data cache holds.                              |
 | `spark_image_requests_total`                               | `result`                    | Image endpoint requests: `hit`, `miss`, `passthrough`, `error`.     |
 | `spark_image_transform_seconds`                            |                             | Time the image backend took per resize.                             |
+| `spark_image_cache_bytes`                                  |                             | Disk space the resized images take.                                 |
 | `spark_connections_total`, `spark_connections_active`      | `transport`                 | Connections by protocol.                                            |
 | `spark_server_start_time_seconds`, `spark_server_draining` |                             | Lifecycle.                                                          |
 

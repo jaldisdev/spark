@@ -125,6 +125,22 @@ static IMAGE_TRANSFORMS: LazyLock<Option<prometheus::Histogram>> = LazyLock::new
     )
 });
 
+static IMAGE_CACHE_BYTES: LazyLock<Option<IntGauge>> = LazyLock::new(|| {
+    register(
+        "spark_image_cache_bytes",
+        IntGauge::new(
+            "spark_image_cache_bytes",
+            "Bytes the resized images on disk take",
+        ),
+    )
+});
+
+pub(crate) fn image_cache_bytes(bytes: u64) {
+    if let Some(gauge) = &*IMAGE_CACHE_BYTES {
+        gauge.set(i64::try_from(bytes).unwrap_or(i64::MAX));
+    }
+}
+
 pub(crate) fn image_request(result: &str) {
     if let Some(requests) = &*IMAGE_REQUESTS {
         requests.with_label_values(&[result]).inc();
