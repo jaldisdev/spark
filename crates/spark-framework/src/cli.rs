@@ -32,6 +32,9 @@ use spark_transport::config::{BindAddress, HttpVersion, ServerConfig, TlsSetting
 use spark_transport::lifecycle::init_tracing;
 use spark_transport::observability::ExporterConfig;
 
+/// Set by the npm `spark dev` to the Vite dev server's address.
+const DEV_ORIGIN_VARIABLE: &str = "SPARK_DEV_ORIGIN";
+
 const USAGE: &str = "\
 Usage: spark start [options]
        spark dev [options]
@@ -420,11 +423,17 @@ fn start(
         builder = builder
             .bundle(&directory, directory.join("runner.js"))
             .isolates(isolates.unwrap_or(1));
+        // The application's files are the dev server's to serve, images too.
+        if let Ok(origin) = std::env::var(DEV_ORIGIN_VARIABLE) {
+            builder = builder.image_origin(origin);
+        }
     } else {
         builder = builder
             .bundle(&directory, directory.join("rsc/index.js"))
             .client_assets(directory.join("client"))
-            .error_pages(directory.join("errors"));
+            .error_pages(directory.join("errors"))
+            // Beside the releases, so a new release keeps what is resized.
+            .image_cache(options.build.join("cache").join("images"));
         if let Some(isolates) = isolates {
             builder = builder.isolates(isolates);
         }

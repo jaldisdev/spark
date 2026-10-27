@@ -29,6 +29,7 @@ import { runnerImport, type Plugin, type PluginOption } from 'vite';
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import { devProxy, devRunner } from './dev.js';
 import { fonts } from './font-loader.js';
+import { imageImports } from './image-imports.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 import {
   flattenRoutes,
@@ -72,6 +73,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     routesModule(loaded, buildDirectory),
     middlewareModule(loaded),
     fonts({ cacheDirectory: path.resolve(buildDirectory, 'cache', 'fonts') }),
+    imageImports(buildDirectory),
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
@@ -122,6 +124,11 @@ function configuration(loaded: LoadedConfig, configFile: string, buildDirectory:
     async config(userConfig) {
       file = path.resolve(userConfig.root ?? process.cwd(), configFile);
       loaded.current = await loadConfig(file);
+      const { deviceSizes, imageSizes, qualities } = loaded.current.server.images;
+      // `<Image>` picks its widths and qualities from what the server allows.
+      return {
+        define: { __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }) },
+      };
     },
     async configureServer(server) {
       await writeIfChanged(

@@ -159,7 +159,7 @@ impl StaticAssets {
 
     /// Map a URL path onto the root. Anything that could climb out of it is
     /// refused outright rather than normalised.
-    fn locate(&self, url_path: &str) -> Option<PathBuf> {
+    pub(crate) fn locate(&self, url_path: &str) -> Option<PathBuf> {
         let relative = Path::new(url_path.trim_start_matches('/'));
         if relative.as_os_str().is_empty() {
             return None;

@@ -29,7 +29,7 @@ import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 
-import { createBuilder, createServer } from 'vite';
+import { createBuilder, createServer, type ViteDevServer } from 'vite';
 
 import { DEV_BACKEND_VARIABLE } from './dev.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
@@ -269,6 +269,8 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
     server = spawn(binary, ['dev', '--host', '127.0.0.1', '--port', String(backendPort)], {
       cwd: root,
       stdio: 'inherit',
+      // The server takes the application's images from Vite, which serves them.
+      env: { ...process.env, SPARK_DEV_ORIGIN: viteOrigin(vite) },
     });
   };
 
@@ -377,4 +379,13 @@ try {
     console.error(error);
   }
   process.exitCode = 1;
+}
+
+function viteOrigin(vite: ViteDevServer): string {
+  const address = vite.httpServer?.address();
+  if (address === null || address === undefined || typeof address === 'string') {
+    throw new CommandFailed('the Vite dev server is not listening on a TCP port');
+  }
+  const host = address.family === 'IPv6' ? `[${address.address}]` : address.address;
+  return `http://${host}:${String(address.port)}`;
 }

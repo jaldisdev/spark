@@ -22,6 +22,19 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
 
+  libvips:
+    name: Rust with libvips
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-dev
+      - run: cargo clippy --locked -p spark-framework --all-targets --features libvips -- -D warnings
+      - run: cargo test --locked -p spark-framework --features libvips --test images
+
   typescript:
     name: TypeScript
     runs-on: ubuntu-latest

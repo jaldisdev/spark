@@ -101,6 +101,42 @@ pub(crate) fn fetch_cache_lookup(result: &str) {
     }
 }
 
+static IMAGE_REQUESTS: LazyLock<Option<IntCounterVec>> = LazyLock::new(|| {
+    register(
+        "spark_image_requests_total",
+        IntCounterVec::new(
+            opts!(
+                "spark_image_requests_total",
+                "Image endpoint requests, by result: hit, miss, passthrough or error"
+            ),
+            &["result"],
+        ),
+    )
+});
+
+static IMAGE_TRANSFORMS: LazyLock<Option<prometheus::Histogram>> = LazyLock::new(|| {
+    register(
+        "spark_image_transform_seconds",
+        prometheus::Histogram::with_opts(histogram_opts!(
+            "spark_image_transform_seconds",
+            "Time the image backend took to resize and encode one image",
+            vec![0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+        )),
+    )
+});
+
+pub(crate) fn image_request(result: &str) {
+    if let Some(requests) = &*IMAGE_REQUESTS {
+        requests.with_label_values(&[result]).inc();
+    }
+}
+
+pub(crate) fn image_transformed(duration: Duration) {
+    if let Some(transforms) = &*IMAGE_TRANSFORMS {
+        transforms.observe(duration.as_secs_f64());
+    }
+}
+
 pub(crate) fn fetch_cache_memory(bytes: usize) {
     if let Some(memory) = &*FETCH_CACHE_MEMORY {
         memory.set(i64::try_from(bytes).unwrap_or(i64::MAX));

@@ -19,7 +19,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { ConfigError, defineConfig, resolveConfig } from './config.js';
+import { ConfigError, defineConfig, resolveConfig, IMAGE_DEFAULTS } from './config.js';
 
 describe('resolveConfig', () => {
   it('defaults everything when there is no configuration', async () => {
@@ -35,8 +35,33 @@ describe('resolveConfig', () => {
         server: {},
         kv: {},
         fetchCache: {},
+        images: IMAGE_DEFAULTS,
       },
     });
+  });
+
+  it('checks the image settings', async () => {
+    const resolved = await resolveConfig({
+      images: {
+        qualities: [60, 80],
+        formats: ['image/avif', 'image/webp'],
+        remotePatterns: [{ protocol: 'https', hostname: '**.example.com', pathname: '/media/**' }],
+      },
+    });
+    expect(resolved.server.images).toMatchObject({
+      deviceSizes: IMAGE_DEFAULTS.deviceSizes,
+      qualities: [60, 80],
+      formats: ['image/avif', 'image/webp'],
+    });
+    await expect(resolveConfig({ images: { formats: ['image/png'] } })).rejects.toThrow(
+      'images.formats[0] must be "image/avif" or "image/webp"',
+    );
+    await expect(resolveConfig({ images: { qualities: [0] } })).rejects.toThrow(
+      'images.qualities[0]',
+    );
+    await expect(
+      resolveConfig({ images: { remotePatterns: [{ hostname: 'a.example', pathname: 'media' }] } }),
+    ).rejects.toThrow('images.remotePatterns[0].pathname must start with /');
   });
 
   it('runs functions and normalises rules', async () => {

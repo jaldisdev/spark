@@ -55,6 +55,10 @@ With it, the `fetch` cache can be shared (`fetchCache.store: 'kv'`), and
 applications on one Redis server apart. Without it, each instance caches for
 itself.
 
+Resized images are kept on each instance's disk, in `.build/cache/images`;
+instances resize independently, and a volume there keeps them across
+deployments.
+
 ## HTTPS and HTTP/3
 
 ```sh

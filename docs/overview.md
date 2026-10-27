@@ -81,6 +81,7 @@ export default async function Home() {
 - [Rendering](rendering.md): server and client components, streaming,
   metadata, fonts, scripts.
 - [Navigation](navigation.md): `<Link>`, the client router, hooks.
+- [Images](images.md): `<Image>`, the image endpoint and its backends.
 - [Errors](errors.md): interrupts, boundaries, error pages, the development
   overlay.
 - [Actions](actions.md): server actions, cookies, headers, request locals.

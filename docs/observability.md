@@ -43,9 +43,12 @@ application's port.
 | `spark_isolate_replacements_total`                         |                             | Isolates replaced after blocking too long or running out of memory. |
 | `spark_fetch_cache_lookups_total`                          | `result`                    | Data cache lookups: `fresh`, `stale`, `miss`, `bypass`.             |
 | `spark_fetch_cache_memory_bytes`                           |                             | Bodies the in-memory data cache holds.                              |
+| `spark_image_requests_total`                               | `result`                    | Image endpoint requests: `hit`, `miss`, `passthrough`, `error`.     |
+| `spark_image_transform_seconds`                            |                             | Time the image backend took per resize.                             |
 | `spark_connections_total`, `spark_connections_active`      | `transport`                 | Connections by protocol.                                            |
 | `spark_server_start_time_seconds`, `spark_server_draining` |                             | Lifecycle.                                                          |
 
-`route` is always a pattern (`/blog/[id:int]`), `static` for files,
+`route` is always a pattern (`/blog/[id:int]`), `static` for files, `image`
+for the image endpoint,
 `redirect` for configured redirects, or `unmatched`, so each route is one
 series however many URLs it answers.

@@ -41,6 +41,7 @@ use crate::config::{AppConfig, AppConfigError};
 use crate::dispatch::{Application, ErrorPages, Pipeline};
 use crate::fetch_cache::{FetchCache, FetchCacheError, FetchCacheSettings};
 use crate::fetch_commands;
+use crate::images::{ImageBackend, ImageService, LocalSource, RustImages};
 use crate::middleware::Middleware;
 use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
@@ -200,6 +201,9 @@ pub struct SparkBuilder {
     fetch_cache: FetchCacheSettings,
     native: Native,
     state: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    images: Option<Arc<dyn ImageBackend>>,
+    image_origin: Option<String>,
+    image_cache: Option<PathBuf>,
 }
 
 impl SparkBuilder {
@@ -347,6 +351,26 @@ impl SparkBuilder {
         self
     }
 
+    /// The backend that resizes images for `/_spark/image`; by default
+    /// [`RustImages`](crate::images::RustImages).
+    pub fn images(mut self, backend: impl ImageBackend) -> Self {
+        self.images = Some(Arc::new(backend));
+        self
+    }
+
+    /// Where resized images are kept between requests and restarts.
+    pub fn image_cache(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.image_cache = Some(directory.into());
+        self
+    }
+
+    /// Take local images from this origin, such as the Vite dev server,
+    /// instead of the client assets.
+    pub fn image_origin(mut self, origin: impl Into<String>) -> Self {
+        self.image_origin = Some(origin.into());
+        self
+    }
+
     /// How many V8 isolates render in parallel. Defaults to one per CPU.
     pub fn isolates(mut self, isolates: usize) -> Self {
         self.isolates = Some(isolates);
@@ -368,6 +392,19 @@ impl SparkBuilder {
                     path: root.display().to_string(),
                     source,
                 })
+            })
+            .transpose()?;
+        let local_images = match (self.image_origin, &assets) {
+            (Some(origin), _) => Some(LocalSource::Origin(origin.trim_end_matches('/').to_owned())),
+            (None, Some(assets)) => Some(LocalSource::Files(assets.clone())),
+            (None, None) => None,
+        };
+        let images = local_images
+            .map(|local| {
+                let backend = self.images.unwrap_or_else(|| Arc::new(RustImages));
+                ImageService::new(backend, &self.config.images, local, self.image_cache)
+                    .map(Arc::new)
+                    .map_err(ServeError::Startup)
             })
             .transpose()?;
         let errors = match &self.error_pages {
@@ -479,6 +516,7 @@ impl SparkBuilder {
             Application {
                 errors,
                 assets,
+                images,
                 routes,
                 resolver,
                 rules,

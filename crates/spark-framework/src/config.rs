@@ -73,6 +73,51 @@ pub struct AppConfig {
     pub kv: KvSettings,
     #[serde(default)]
     pub fetch_cache: FetchCacheConfig,
+    #[serde(default)]
+    pub images: ImagesConfig,
+}
+
+/// What the image endpoint may produce, and from where.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ImagesConfig {
+    /// Widths for images that span a share of the viewport.
+    pub device_sizes: Vec<u32>,
+    /// Widths for images of a fixed size, smaller than the device sizes.
+    pub image_sizes: Vec<u32>,
+    pub qualities: Vec<u8>,
+    /// Formats to offer browsers that accept them, in order of preference.
+    pub formats: Vec<String>,
+    /// Hosts and paths remote images may come from.
+    pub remote_patterns: Vec<RemotePattern>,
+    /// The least time, in seconds, browsers and the server keep a result.
+    #[serde(rename = "minimumCacheTTL")]
+    pub minimum_cache_ttl: u64,
+}
+
+impl Default for ImagesConfig {
+    fn default() -> Self {
+        Self {
+            device_sizes: vec![640, 750, 828, 1080, 1200, 1920, 2048, 3840],
+            image_sizes: vec![32, 48, 64, 96, 128, 256, 384],
+            qualities: vec![75],
+            formats: vec!["image/webp".to_owned()],
+            remote_patterns: Vec::new(),
+            minimum_cache_ttl: 4 * 60 * 60,
+        }
+    }
+}
+
+/// A remote image source. `hostname` and `pathname` may use `*` for one
+/// label or segment and `**` for any number of them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemotePattern {
+    pub protocol: Option<String>,
+    pub hostname: String,
+    pub port: Option<String>,
+    pub pathname: Option<String>,
+    pub search: Option<String>,
 }
 
 /// How `fetch` keeps the responses it may cache.
@@ -252,6 +297,7 @@ impl AppConfig {
         if self.server.isolates == Some(0) {
             return Err(invalid("server.isolates", "must be at least 1"));
         }
+        self.images.validate()?;
         Ok(())
     }
 
@@ -265,5 +311,81 @@ impl AppConfig {
             };
             (name.as_str(), registered)
         })
+    }
+}
+
+const IMAGE_FORMATS: &[&str] = &["image/avif", "image/webp"];
+
+impl ImagesConfig {
+    fn validate(&self) -> Result<(), AppConfigError> {
+        for (setting, widths) in [
+            ("images.deviceSizes", &self.device_sizes),
+            ("images.imageSizes", &self.image_sizes),
+        ] {
+            if widths.iter().any(|width| !(1..=16384).contains(width)) {
+                return Err(invalid(setting, "must hold widths from 1 to 16384"));
+            }
+        }
+        if self.device_sizes.is_empty() {
+            return Err(invalid("images.deviceSizes", "must not be empty"));
+        }
+        if self.qualities.is_empty()
+            || self
+                .qualities
+                .iter()
+                .any(|quality| !(1..=100).contains(quality))
+        {
+            return Err(invalid(
+                "images.qualities",
+                "must hold qualities from 1 to 100",
+            ));
+        }
+        if let Some(format) = self
+            .formats
+            .iter()
+            .find(|format| !IMAGE_FORMATS.contains(&format.as_str()))
+        {
+            return Err(invalid(
+                "images.formats",
+                format!("may hold image/avif and image/webp, not {format}"),
+            ));
+        }
+        for (index, pattern) in self.remote_patterns.iter().enumerate() {
+            let setting = format!("images.remotePatterns[{index}]");
+            if let Some(protocol) = &pattern.protocol
+                && protocol != "http"
+                && protocol != "https"
+            {
+                return Err(invalid(
+                    format!("{setting}.protocol"),
+                    "must be http or https",
+                ));
+            }
+            if pattern.hostname.is_empty() || pattern.hostname.contains('/') {
+                return Err(invalid(
+                    format!("{setting}.hostname"),
+                    "must be a host name",
+                ));
+            }
+            if let Some(pathname) = &pattern.pathname
+                && !pathname.starts_with('/')
+            {
+                return Err(invalid(format!("{setting}.pathname"), "must start with /"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every width the endpoint produces.
+    pub fn widths(&self) -> Vec<u32> {
+        let mut widths: Vec<u32> = self
+            .device_sizes
+            .iter()
+            .chain(&self.image_sizes)
+            .copied()
+            .collect();
+        widths.sort_unstable();
+        widths.dedup();
+        widths
     }
 }

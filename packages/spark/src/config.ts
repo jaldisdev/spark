@@ -133,6 +133,21 @@ export type SparkConfig = {
     /** The most memory cached bodies may take. Defaults to 64 MiB. */
     maxMemoryBytes?: number;
   };
+  /** What `<Image>` and the `/_spark/image` endpoint produce, and from where. */
+  images?: {
+    /** Widths for images spanning a share of the viewport. */
+    deviceSizes?: number[];
+    /** Widths for images of a fixed size, below the device sizes. */
+    imageSizes?: number[];
+    /** Qualities `<Image quality>` may ask for. Defaults to `[75]`. */
+    qualities?: number[];
+    /** Formats offered to browsers that accept them, preferred first. Defaults to WebP. */
+    formats?: Array<'image/avif' | 'image/webp'>;
+    /** Where remote images may come from; others are refused. */
+    remotePatterns?: RemotePattern[];
+    /** The least seconds a resized image is kept. Defaults to four hours. */
+    minimumCacheTTL?: number;
+  };
   /** Defaults for `spark start`; its options take precedence. */
   server?: {
     host?: string;
@@ -161,6 +176,28 @@ export type ServerConfig = {
   server: { host?: string; port?: number; isolates?: number };
   kv: { prefix?: string };
   fetchCache: { store?: 'memory' | 'kv'; maxMemoryBytes?: number };
+  images: Required<NonNullable<SparkConfig['images']>>;
+};
+
+/**
+ * A remote image source. `hostname` and `pathname` may use `*` for one label
+ * or segment and `**` for any number of them.
+ */
+export type RemotePattern = {
+  protocol?: 'http' | 'https';
+  hostname: string;
+  port?: string;
+  pathname?: string;
+  search?: string;
+};
+
+export const IMAGE_DEFAULTS: ServerConfig['images'] = {
+  deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
+  imageSizes: [32, 48, 64, 96, 128, 256, 384],
+  qualities: [75],
+  formats: ['image/webp'],
+  remotePatterns: [],
+  minimumCacheTTL: 4 * 60 * 60,
 };
 
 /** The configuration with every setting checked and defaulted. */
@@ -416,6 +453,91 @@ function fetchCacheSettings(value: unknown): ServerConfig['fetchCache'] {
   };
 }
 
+function integers(value: unknown, where: string, minimum: number, maximum: number): number[] {
+  const values = list(value, where).map(
+    (item, index) =>
+      optionalInteger(item, `${where}[${String(index)}]`, minimum, maximum) ??
+      fail(`${where}[${String(index)}]`, 'must be a whole number'),
+  );
+  return values;
+}
+
+function imagesSettings(value: unknown): ServerConfig['images'] {
+  if (value === undefined) return IMAGE_DEFAULTS;
+  const settings = record(value, 'images');
+  checkKeys(settings, 'images', [
+    'deviceSizes',
+    'imageSizes',
+    'qualities',
+    'formats',
+    'remotePatterns',
+    'minimumCacheTTL',
+  ]);
+  const deviceSizes =
+    settings['deviceSizes'] === undefined
+      ? IMAGE_DEFAULTS.deviceSizes
+      : integers(settings['deviceSizes'], 'images.deviceSizes', 1, 16384);
+  if (deviceSizes.length === 0) fail('images.deviceSizes', 'must not be empty');
+  const qualities =
+    settings['qualities'] === undefined
+      ? IMAGE_DEFAULTS.qualities
+      : integers(settings['qualities'], 'images.qualities', 1, 100);
+  if (qualities.length === 0) fail('images.qualities', 'must not be empty');
+  const formats =
+    settings['formats'] === undefined
+      ? IMAGE_DEFAULTS.formats
+      : list(settings['formats'], 'images.formats').map((format, index) => {
+          if (format !== 'image/avif' && format !== 'image/webp') {
+            fail(`images.formats[${String(index)}]`, 'must be "image/avif" or "image/webp"');
+          }
+          return format;
+        });
+  const remotePatterns =
+    settings['remotePatterns'] === undefined
+      ? []
+      : list(settings['remotePatterns'], 'images.remotePatterns').map(
+          (entry, index): RemotePattern => {
+            const at = `images.remotePatterns[${String(index)}]`;
+            const pattern = record(entry, at);
+            checkKeys(pattern, at, ['protocol', 'hostname', 'port', 'pathname', 'search']);
+            const given = pattern['protocol'];
+            const protocol =
+              given === undefined || given === 'http' || given === 'https'
+                ? given
+                : fail(`${at}.protocol`, 'must be "http" or "https"');
+            const hostname = string(pattern['hostname'], `${at}.hostname`);
+            if (hostname === '' || hostname.includes('/'))
+              fail(`${at}.hostname`, 'must be a host name');
+            const port = optionalString(pattern['port'], `${at}.port`);
+            const pathname = optionalString(pattern['pathname'], `${at}.pathname`);
+            if (pathname !== undefined && !pathname.startsWith('/')) {
+              fail(`${at}.pathname`, 'must start with /');
+            }
+            const search = optionalString(pattern['search'], `${at}.search`);
+            return {
+              ...(protocol === undefined ? {} : { protocol }),
+              hostname,
+              ...(port === undefined ? {} : { port }),
+              ...(pathname === undefined ? {} : { pathname }),
+              ...(search === undefined ? {} : { search }),
+            };
+          },
+        );
+  return {
+    deviceSizes,
+    imageSizes:
+      settings['imageSizes'] === undefined
+        ? IMAGE_DEFAULTS.imageSizes
+        : integers(settings['imageSizes'], 'images.imageSizes', 1, 16384),
+    qualities,
+    formats,
+    remotePatterns,
+    minimumCacheTTL:
+      optionalInteger(settings['minimumCacheTTL'], 'images.minimumCacheTTL', 0, 31_536_000) ??
+      IMAGE_DEFAULTS.minimumCacheTTL,
+  };
+}
+
 function kvSettings(value: unknown): ServerConfig['kv'] {
   if (value === undefined) return {};
   const settings = record(value, 'kv');
@@ -488,6 +610,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'middleware',
     'kv',
     'fetchCache',
+    'images',
     'server',
   ]);
   return {
@@ -502,6 +625,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       server: serverSettings(config['server']),
       kv: kvSettings(config['kv']),
       fetchCache: fetchCacheSettings(config['fetchCache']),
+      images: imagesSettings(config['images']),
     },
   };
 }

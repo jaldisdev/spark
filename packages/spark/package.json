@@ -80,6 +80,10 @@
     "./font": {
       "types": "./dist/font.d.ts",
       "default": "./dist/font.js"
+    },
+    "./image": {
+      "types": "./dist/image.d.ts",
+      "default": "./dist/image.js"
     }
   },
   "scripts": {

@@ -34,6 +34,10 @@ The first release.
   `has` / `missing` conditions, applied in Rust; `@jaldis/spark/testing`.
 - Middleware: a global stack and route-scoped middleware in JavaScript, with
   matchers evaluated in Rust.
+- Images: `<Image>` from `@jaldis/spark/image` with `srcset`, `fill`,
+  `priority`, blur placeholders, loaders and `?image` imports; `/_spark/image`
+  resizes in Rust with a swappable backend (pure Rust by default, libvips as a
+  feature), allowed sizes and remote patterns, and a disk cache.
 - Request dimensions: values Rust middleware sets per request (such as the
   locale), read with `dimensions()`, kept apart in the data cache and by the
   client router.

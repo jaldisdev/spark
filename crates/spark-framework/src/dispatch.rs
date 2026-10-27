@@ -34,6 +34,7 @@ use tracing::Instrument as _;
 use crate::assets::StaticAssets;
 use crate::compression;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
+use crate::images::{IMAGE_PATH, ImageService};
 use crate::metrics;
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
 use crate::route::Bound;
@@ -143,6 +144,7 @@ impl ErrorPages {
 pub(crate) struct Application {
     pub(crate) errors: ErrorPages,
     pub(crate) assets: Option<StaticAssets>,
+    pub(crate) images: Option<Arc<ImageService>>,
     pub(crate) routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
     pub(crate) resolver: Option<Arc<Resolver>>,
@@ -229,6 +231,11 @@ fn native_middleware_files(plan: &Plan) -> Vec<String> {
 
 impl Application {
     async fn respond(self: &Arc<Self>, request: Request) -> Response {
+        if request.uri().path() == IMAGE_PATH
+            && let Some(images) = &self.images
+        {
+            return images.serve(&request).await;
+        }
         if self.rules.is_empty() {
             return self.answer(request).await;
         }

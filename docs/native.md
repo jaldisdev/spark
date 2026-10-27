@@ -208,6 +208,11 @@ pub fn plugin() -> Plugin {
 spark::cli::run(|builder| builder.native(native()).plugin(localization::plugin()))
 ```
 
+## Image backends
+
+`builder.images(backend)` replaces the backend that resizes images for
+`<Image>`; see [images](images.md#backends).
+
 ## Without the CLI
 
 `spark::Spark::builder()` builds a server directly: `.server(…)`,
