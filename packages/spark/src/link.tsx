@@ -24,6 +24,7 @@
 // router should not handle.
 
 import {
+  useContext,
   useEffect,
   useRef,
   type AnchorHTMLAttributes,
@@ -31,21 +32,37 @@ import {
   type ReactNode,
 } from 'react';
 
-import { navigate, prefetch as prefetchPayload } from './runtime/router.js';
+import {
+  dismiss as dismissSlot,
+  DismissContext,
+  navigate,
+  prefetch as prefetchPayload,
+} from './runtime/router.js';
 
-export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> & {
-  href: string;
-  /** Replace the current history entry instead of adding one. */
-  replace?: boolean;
-  /** Scroll to the top (or the fragment) after navigating. Default true. */
-  scroll?: boolean;
-  /**
-   * Load the target ahead of time: when the pointer rests on the link, when it
-   * scrolls into view, or not at all (the default).
-   */
-  prefetch?: 'hover' | 'viewport' | false;
-  children?: ReactNode;
-};
+export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> &
+  (
+    | { href: string; dismiss?: undefined }
+    | {
+        /** Where to go without history to go back to; by default the page's background. */
+        href?: string;
+        /**
+         * Close this parallel route (a modal, say) instead of navigating: back
+         * to where it was opened from when the tab's history holds it.
+         */
+        dismiss: string;
+      }
+  ) & {
+    /** Replace the current history entry instead of adding one. */
+    replace?: boolean;
+    /** Scroll to the top (or the fragment) after navigating. Default true. */
+    scroll?: boolean;
+    /**
+     * Load the target ahead of time: when the pointer rests on the link, when it
+     * scrolls into view, or not at all (the default).
+     */
+    prefetch?: 'hover' | 'viewport' | false;
+    children?: ReactNode;
+  };
 
 /** Whether the browser should handle this click itself (new tab, download, …). */
 function leaveToBrowser(event: MouseEvent<HTMLAnchorElement>): boolean {
@@ -64,7 +81,8 @@ function leaveToBrowser(event: MouseEvent<HTMLAnchorElement>): boolean {
 }
 
 export function Link({
-  href,
+  href: given,
+  dismiss,
   replace,
   scroll,
   prefetch = false,
@@ -74,6 +92,10 @@ export function Link({
   ...rest
 }: LinkProps): ReactNode {
   const anchor = useRef<HTMLAnchorElement>(null);
+  const targets = useContext(DismissContext);
+  // Without JavaScript, or opened in a new tab, a dismissing link goes where
+  // dismissing would without history.
+  const href = given ?? (dismiss === undefined ? undefined : targets[dismiss]) ?? '/';
 
   useEffect(() => {
     const element = anchor.current;
@@ -104,6 +126,12 @@ export function Link({
         onClick?.(event);
         if (leaveToBrowser(event)) return;
         event.preventDefault();
+        if (dismiss !== undefined) {
+          dismissSlot(dismiss, { fallback: href }).catch((error: unknown) => {
+            reportError(error);
+          });
+          return;
+        }
         const options: { replace?: boolean; scroll?: boolean } = {};
         if (replace !== undefined) options.replace = replace;
         if (scroll !== undefined) options.scroll = scroll;

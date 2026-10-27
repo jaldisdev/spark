@@ -66,6 +66,48 @@ shared layout can tell which group it renders.
 `router.refresh()` renders the current route again on the server, keeping
 client state; use it after changing data from the client.
 
+## Closing a modal
+
+`router.dismiss(slot)` and `<Link dismiss={slot}>` close a parallel route,
+such as a modal, without the dead ends of `router.back()`:
+
+```tsx
+'use client';
+
+import { Link } from '@jaldis/spark/link';
+import { useRouter } from '@jaldis/spark/navigation';
+
+export function DialogActions() {
+  const router = useRouter();
+  return (
+    <>
+      <Link dismiss="dialog">Close</Link>
+      <button
+        onClick={() => {
+          router.dismiss('dialog');
+        }}
+      >
+        Cancel
+      </button>
+    </>
+  );
+}
+```
+
+- When the tab's history holds the entry the modal was opened from, dismissing
+  goes back there, past any steps taken inside the modal, with that page as it
+  was. This holds across reloads.
+- When it does not (the modal's URL was opened in a new tab, shared, or typed),
+  the current entry is replaced by the page behind the modal: the page's
+  [`background`](routing.md#modals-and-their-background), or else the URL of
+  the layout that holds the slot. The tab is never emptied, and Back does not
+  reopen the modal.
+- `dismiss(slot, { fallback })` or `<Link dismiss href>` names that page
+  instead. A dismissing link's `href` is where it leads without JavaScript or
+  in a new tab.
+
+The browser's Back button closes a modal as it always does.
+
 ## Scroll and history
 
 Back and forward restore the page from the history entry without asking the

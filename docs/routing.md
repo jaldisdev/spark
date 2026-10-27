@@ -121,6 +121,25 @@ Every slot is matched against the URL on its own. On a full page load, a slot
 the URL does not address shows its `default.tsx` (without one, the URL is not
 found). On a client navigation it keeps showing what it showed.
 
+### Modals and their background
+
+A slot used as a modal leaves the layout's page empty when its URL is opened
+directly: nothing is behind it. A page in a slot can name what should be:
+
+```tsx
+// src/routes/(workspace)/@dialog/preferences/page.tsx
+import type { RoutePattern } from '@jaldis/spark/routes';
+
+export const background: RoutePattern = '/projects';
+```
+
+When the browser shows nothing of the layout yet (a full load, or arriving
+from another part of the application), the layout's `children` render the
+page of `/projects` while the slot shows the dialog. Patterns may name the
+URL's parameters (`'/projects/[project:slug]'`). Arriving from a page of the
+layout, the page behind stays what it was. To close the modal, see
+[navigation](navigation.md#closing-a-modal).
+
 ## Host routing
 
 A `(host=…)` group holds routes for some hosts only:

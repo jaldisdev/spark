@@ -25,6 +25,10 @@ The first release.
   typed routes and `href()`.
 - Navigation: `<Link>` and the client router keeping layouts and parallel
   routes, navigation hooks, prefetching.
+- Modals: `router.dismiss(slot)` and `<Link dismiss>` close a parallel route
+  back to where it was opened, or, without that history, replace the entry
+  with the page behind it; a slot's page can declare its `background`, which
+  is rendered behind it when its URL is opened directly.
 - Errors: `notFound()`, `forbidden()`, `unauthorized()`, `httpError()`,
   `redirect()` and their boundaries, `global-error.tsx`, prerendered 500 and
   503 pages, and a development error overlay.

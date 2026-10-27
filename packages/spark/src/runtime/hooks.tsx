@@ -26,7 +26,14 @@ import { useContext, useMemo } from 'react';
 
 import type { RouteParams, RoutePattern } from '../routes.js';
 import type { PageLocation } from './payload.js';
-import { LocationContext, navigate, prefetch, refresh, type NavigateOptions } from './router.js';
+import {
+  dismiss,
+  LocationContext,
+  navigate,
+  prefetch,
+  refresh,
+  type NavigateOptions,
+} from './router.js';
 import { useSegmentsBelow } from './segments.js';
 
 export type Router = {
@@ -37,6 +44,12 @@ export type Router = {
   back(): void;
   forward(): void;
   prefetch(href: string): void;
+  /**
+   * Close the parallel route `slot` (a modal, say): back to where it was
+   * opened from, or, without that history, to `fallback`, the page's
+   * `background` or its layout's URL.
+   */
+  dismiss(slot: string, options?: { fallback?: string }): void;
 };
 
 const router: Router = {
@@ -57,6 +70,11 @@ const router: Router = {
   },
   prefetch(href) {
     prefetch(href);
+  },
+  dismiss(slot, options = {}) {
+    dismiss(slot, options).catch((error: unknown) => {
+      reportError(error);
+    });
   },
 };
 

@@ -69,11 +69,23 @@ export type ServerContext = {
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */
-export function rendersOnFullLoad(node: PlanNode): boolean {
+export function rendersOnFullLoad(
+  node: PlanNode,
+  /** Whether a modal's background fills the node's `children`. */
+  hasBackground: (node: PlanNode) => boolean = () => false,
+): boolean {
+  if (
+    node.children?.kind === 'unmatched' &&
+    node.children.default === null &&
+    !hasBackground(node)
+  ) {
+    return false;
+  }
   const slots = [node.children, ...Object.values(node.slots)];
   return slots.every((slot) => {
     if (slot === null) return true;
-    return slot.kind === 'matched' ? rendersOnFullLoad(slot.node) : slot.default !== null;
+    if (slot.kind === 'matched') return rendersOnFullLoad(slot.node, hasBackground);
+    return slot.default !== null || (slot === node.children && hasBackground(node));
   });
 }
 

@@ -83,7 +83,7 @@ export function scopedMiddleware(plan: Plan | null): string[] {
 }
 
 /** The route a path leads to, asked of the server's route tree. */
-function resolveRoute(path: string): Plan | null {
+export function resolveRoute(path: string): Plan | null {
   // The server answers with a plan in the shape `Plan` describes, or null.
   return commands('middleware').invokeSync('spark', 'resolve', [path]) as Plan | null;
 }

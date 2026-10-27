@@ -1,0 +1,93 @@
+//
+// This source file is part of the Spark open source project.
+//
+// Copyright (c) 2026 Jaldis B.V.
+//
+// Licensed under the MIT OR Apache-2.0 license (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://opensource.org/licenses/MIT
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+import type { Page } from '@playwright/test';
+
+import { expect, test } from '../fixtures';
+
+const dialog = (page: Page) => page.locator('#preferences');
+
+test('dismissing a modal goes back to where it was opened, past steps inside it', async ({
+  page,
+  documents,
+}) => {
+  await page.goto('/projects');
+  const length = await page.evaluate(() => history.length);
+  await page.getByRole('link', { name: 'Preferences' }).click();
+  await expect(dialog(page)).toBeVisible();
+  await page.getByRole('link', { name: 'Advanced' }).click();
+  await expect(page.getByRole('heading', { name: 'Advanced preferences' })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Close' }).click();
+  await expect(dialog(page)).toBeHidden();
+  await expect(page).toHaveURL('/projects');
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  // Back where the dialog was opened: the entries it added are ahead, not behind.
+  expect(await page.evaluate(() => history.length)).toBe(length + 2);
+  await page.goForward();
+  await expect(dialog(page)).toBeVisible();
+  expect(documents()).toBe(1);
+});
+
+test('a modal opened directly shows over its background and closes in place', async ({ page }) => {
+  await page.goto('/preferences');
+  await expect(dialog(page)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  const length = await page.evaluate(() => history.length);
+
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(dialog(page)).toBeHidden();
+  await expect(page).toHaveURL('/projects');
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  expect(await page.evaluate(() => history.length), 'the entry is replaced').toBe(length);
+});
+
+test('without JavaScript, closing links lead to the background', async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  await page.goto('/preferences/advanced');
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  await page.getByRole('link', { name: 'Close' }).click();
+  await expect(page).toHaveURL('/projects');
+  await expect(page.locator('#preferences')).toHaveCount(0);
+  await context.close();
+});
+
+test('a modal survives a reload and still closes back to its origin', async ({ page }) => {
+  await page.goto('/projects');
+  await page.getByRole('link', { name: 'Preferences' }).click();
+  await expect(dialog(page)).toBeVisible();
+  await page.reload();
+  await expect(dialog(page)).toBeVisible();
+
+  await page.getByRole('link', { name: 'Close' }).click();
+  await expect(dialog(page)).toBeHidden();
+  await expect(page).toHaveURL('/projects');
+  await page.goForward();
+  await expect(page).toHaveURL('/preferences');
+});
+
+test('the back button closes a modal as usual', async ({ page }) => {
+  await page.goto('/projects');
+  await page.getByRole('link', { name: 'Preferences' }).click();
+  await expect(dialog(page)).toBeVisible();
+  await page.goBack();
+  await expect(dialog(page)).toBeHidden();
+  await expect(page).toHaveURL('/projects');
+});

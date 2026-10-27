@@ -68,6 +68,11 @@ export type Payload = {
   formState?: unknown;
   /** The fingerprint of the request dimensions the payload was rendered for. */
   dimensions?: string;
+  /**
+   * Where dismissing each parallel route the URL fills leads when there is
+   * no history to go back to: the page's `background`, or its layout's URL.
+   */
+  dismiss?: Record<string, string>;
 };
 
 /** The header that carries the dimensions fingerprint the browser's pages have. */

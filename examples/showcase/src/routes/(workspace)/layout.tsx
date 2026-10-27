@@ -24,14 +24,17 @@ import { ConsoleSegments } from '../../components/where-am-i';
 export default function WorkspaceLayout({
   children,
   console,
+  dialog,
 }: {
   children: ReactNode;
   console: ReactNode;
+  dialog: ReactNode;
 }) {
   return (
     <section>
       <div id="workspace">{children}</div>
       <aside id="console">{console}</aside>
+      {dialog}
       <ConsoleSegments />
     </section>
   );

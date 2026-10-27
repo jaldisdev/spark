@@ -17,6 +17,13 @@
 // limitations under the License.
 //
 
+import { Link } from '@jaldis/spark/link';
+
 export default function Projects() {
-  return <h1>Projects</h1>;
+  return (
+    <>
+      <h1>Projects</h1>
+      <Link href="/preferences">Preferences</Link>
+    </>
+  );
 }

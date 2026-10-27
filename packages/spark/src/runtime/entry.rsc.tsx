@@ -51,12 +51,14 @@ import {
   leafFile,
   rendersOnFullLoad,
   type FileKind,
+  type Plan,
   type PlanNode,
   type PlanSlot,
   type ServerContext,
 } from './plan.js';
 import { installDataCache } from './fetch-cache.js';
-import { runMiddleware } from './middleware.js';
+import { resolveRoute, runMiddleware } from './middleware.js';
+import { href } from '../routes.js';
 import { reportServerError, withDevErrors } from './report.js';
 import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
@@ -65,6 +67,8 @@ installDataCache();
 
 const COMPONENT_TYPE = 'text/x-component';
 const ROUTER_STATE_HEADER = 'spark-router-state';
+/** The parallel routes a navigation dismisses, comma-separated. */
+const DISMISS_HEADER = 'spark-dismiss';
 const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 const CLIENT_REFERENCE = Symbol.for('react.client.reference');
 
@@ -176,6 +180,10 @@ type Rendering = {
   /** Render every layout again, as `router.refresh()` asks. */
   refresh: boolean;
   replacement: Replacement | undefined;
+  /** What fills a layout's `children` the URL leaves empty: a modal's background, by layout. */
+  backgrounds: Map<string, PlanSlot>;
+  /** Parallel routes being dismissed, which fall back to their defaults. */
+  dismissed: ReadonlySet<string>;
 };
 
 async function boundaryProps(node: PlanNode): Promise<Record<string, unknown> | undefined> {
@@ -258,13 +266,14 @@ async function buildSegment(
   } else if (node.children !== null) {
     outlets['children'] = await buildOutlet(
       node,
+      'children',
       node.children,
       rendering,
       client?.outlets['children'],
     );
   }
   for (const [name, slot] of Object.entries(node.slots)) {
-    outlets[name] = await buildOutlet(node, slot, rendering, client?.outlets[name]);
+    outlets[name] = await buildOutlet(node, name, slot, rendering, client?.outlets[name]);
   }
 
   const replacement = rendering.replacement;
@@ -290,6 +299,7 @@ async function buildSegment(
 
 async function buildOutlet(
   owner: PlanNode,
+  name: string,
   slot: PlanSlot,
   rendering: Rendering,
   client: RouterState | undefined,
@@ -297,9 +307,15 @@ async function buildOutlet(
   if (slot.kind === 'matched') {
     return { kind: 'segment', segment: await buildSegment(slot.node, rendering, client) };
   }
+  // A modal's background fills the layout's page when the browser shows
+  // nothing of it yet: on a full load, or arriving from elsewhere.
+  const background = name === 'children' ? rendering.backgrounds.get(segmentKey(owner)) : undefined;
+  if (background !== undefined && client === undefined) {
+    return buildOutlet(owner, name, background, rendering, undefined);
+  }
   // On a navigation an outlet the new URL does not address keeps showing
-  // what it showed; only a full load falls back to the default.
-  if (rendering.client !== undefined) return { kind: 'keep' };
+  // what it showed; only a full load, or dismissing it, falls back to the default.
+  if (rendering.client !== undefined && !rendering.dismissed.has(name)) return { kind: 'keep' };
   const Default = await component(slot.default ?? undefined);
   if (Default === undefined) return { kind: 'empty' };
   // A default stands in at its owner's level, so it sees the owner's parameters.
@@ -308,6 +324,63 @@ async function buildOutlet(
     key: `default:${String(slot.default)}`,
     element: <Default params={paramsOf(owner)} />,
   };
+}
+
+/** The URL of a level: the segments above and including it, without groups. */
+function urlOf(path: Array<{ node: PlanNode }>): string {
+  const segments = path
+    .map(({ node }) => node.segment)
+    .filter((segment) => segment !== '' && !segment.startsWith('(') && !segment.startsWith('@'));
+  return `/${segments.join('/')}`;
+}
+
+/**
+ * The parallel routes the URL fills (other than `children`): where
+ * dismissing each leads, and the backgrounds their pages declare for the
+ * layouts whose page the URL leaves empty.
+ */
+async function openSlots(
+  plan: Plan,
+): Promise<{ dismiss: Record<string, string>; backgrounds: Map<string, PlanSlot> }> {
+  const dismiss: Record<string, string> = {};
+  const backgrounds = new Map<string, PlanSlot>();
+  const params = Object.fromEntries(plan.params);
+  const visit = async (node: PlanNode): Promise<void> => {
+    for (const [name, slot] of Object.entries(node.slots)) {
+      if (slot.kind !== 'matched') continue;
+      const file = leafFile(slot.node);
+      const declared = file === undefined ? undefined : (await load(file))?.['background'];
+      if (declared !== undefined && (typeof declared !== 'string' || !declared.startsWith('/'))) {
+        throw new Error(
+          `the background of ${String(file)} must be a route pattern such as '/photos'`,
+        );
+      }
+      const owner = pathTo(plan.root, segmentKey(node)) ?? [];
+      if (declared === undefined) {
+        dismiss[name] = urlOf(owner);
+        continue;
+      }
+      // `href` fills the pattern's parameters from those of the URL.
+      const target = href(declared as never, params as never);
+      dismiss[name] = target;
+      if (node.children?.kind !== 'unmatched') continue;
+      const ownerKey = segmentKey(node);
+      const resolved = resolveRoute(target);
+      const below = resolved === null ? undefined : pathTo(resolved.root, ownerKey);
+      const children = below?.[below.length - 1]?.node.children;
+      if (children?.kind !== 'matched') {
+        throw new Error(
+          `the background ${target} of ${String(file)} does not show a page in ${node.directory}`,
+        );
+      }
+      backgrounds.set(ownerKey, children);
+    }
+    for (const slot of [node.children, ...Object.values(node.slots)]) {
+      if (slot?.kind === 'matched') await visit(slot.node);
+    }
+  };
+  await visit(plan.root);
+  return { dismiss, backgrounds };
 }
 
 /** The path from the root to the segment with `key`: each level and the outlet taken. */
@@ -747,9 +820,20 @@ async function respond(
       (request.headers.get('spark-refresh') === '1' ||
         (request.headers.get(DIMENSIONS_HEADER) ?? '') !== dimensionsFingerprint(store.dimensions)),
     replacement: undefined,
+    backgrounds: new Map(),
+    dismissed: new Set(
+      wantsComponents
+        ? (request.headers.get(DISMISS_HEADER) ?? '').split(',').filter((name) => name !== '')
+        : [],
+    ),
   };
+  const slotsOpen = plan === null ? undefined : await openSlots(plan);
+  if (slotsOpen !== undefined) rendering.backgrounds = slotsOpen.backgrounds;
   const root = plan?.root ?? rootOnly();
-  const found = plan !== null && (wantsComponents || rendersOnFullLoad(plan.root));
+  const found =
+    plan !== null &&
+    (wantsComponents ||
+      rendersOnFullLoad(plan.root, (node) => rendering.backgrounds.has(segmentKey(node))));
   if (found) {
     try {
       rendering.head = await resolveHead(
@@ -775,7 +859,7 @@ async function respond(
         status: statusOf(failure),
         headers: {
           'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-          vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}`,
+          vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}, ${DISMISS_HEADER}`,
         },
       });
     }
@@ -791,7 +875,11 @@ async function respond(
     // Navigations stream right away; boundaries in the browser handle what
     // fails, and the client router follows redirects.
     const payload: Payload = found
-      ? { root: await buildSegment(plan.root, rendering, rendering.client), action: outcome.result }
+      ? {
+          root: await buildSegment(plan.root, rendering, rendering.client),
+          action: outcome.result,
+          ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
+        }
       : {
           root: await buildSegment(
             root,
@@ -807,7 +895,7 @@ async function respond(
       status: found ? 200 : 404,
       headers: {
         'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-        vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}`,
+        vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}, ${DISMISS_HEADER}`,
       },
     });
   }
@@ -818,6 +906,7 @@ async function respond(
   const payload: Payload = {
     root: await buildSegment(plan.root, rendering, undefined),
     formState: outcome.formState,
+    ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
   };
   let html: ReadableStream<Uint8Array> | undefined;
   let shellError: unknown;

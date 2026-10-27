@@ -41,14 +41,37 @@ export type NavigateOptions = {
   replace?: boolean;
   /** Scroll to the top (or to the URL's fragment) afterwards. Default true. */
   scroll?: boolean;
+  /** Parallel routes to close: they show their defaults instead of being kept. */
+  dismiss?: string[];
 };
 
-type Location = { url: string; root: SegmentPayload; location: PageLocation | undefined };
+type Location = {
+  url: string;
+  root: SegmentPayload;
+  location: PageLocation | undefined;
+  dismiss: Record<string, string>;
+};
 
 /** Where the page is; provided by `App` for the navigation hooks. */
 export const LocationContext = createContext<PageLocation | null>(null);
 
-type Shown = { root: SegmentPayload; location: PageLocation | undefined };
+/** Where dismissing each open parallel route leads without history, for `<Link dismiss>`. */
+export const DismissContext = createContext<Record<string, string>>({});
+
+type Shown = {
+  root: SegmentPayload;
+  location: PageLocation | undefined;
+  dismiss: Record<string, string>;
+};
+
+/**
+ * What the router keeps in each history entry: the entry's id, its position
+ * in the tab's history, and for each open parallel route the position of
+ * the entry it was opened from, where it was closed.
+ */
+type EntryState = { spark: string; position: number; bases: Record<string, number> };
+
+const DISMISS_HEADER = 'spark-dismiss';
 
 // What the browser shows, and the trees of history entries already visited.
 // Only ever set in the browser: during server rendering this module is
@@ -58,7 +81,13 @@ let currentPage: PageLocation | undefined;
 let currentUrl = '';
 let currentDimensions = '';
 let entryCounter = 0;
-const visited = new Map<number, Location>();
+// Entries of earlier documents in the same tab keep their ids in
+// `history.state`, so ids carry this document's own prefix.
+const documentId = typeof crypto === 'undefined' ? '' : crypto.randomUUID().slice(0, 8);
+let position = 0;
+let bases: Record<string, number> = {};
+let dismissTargets: Record<string, string> = {};
+const visited = new Map<string, Location>();
 const prefetched = new Map<
   string,
   { state: string; dimensions: string; at: number; payload: Promise<Payload> }
@@ -73,9 +102,19 @@ export function initialize(payload: Payload): void {
   currentPage = payload.location;
   currentUrl = window.location.href;
   currentDimensions = payload.dimensions ?? '';
-  const entry = (entryCounter += 1);
-  window.history.replaceState({ ...(window.history.state as object | null), spark: entry }, '');
-  visited.set(entry, { url: currentUrl, root, location: currentPage });
+  // A reload keeps the entry's place in history and where its parallel
+  // routes were opened from; a fresh load starts a history of its own.
+  const kept = readEntryState(window.history.state);
+  position = kept?.position ?? 0;
+  const open = openSlots(root);
+  bases = Object.fromEntries(Object.entries(kept?.bases ?? {}).filter(([slot]) => open.has(slot)));
+  dismissTargets = payload.dismiss ?? {};
+  const entry = newEntry();
+  window.history.replaceState(
+    { ...(window.history.state as object | null), spark: entry, position, bases },
+    '',
+  );
+  visited.set(entry, { url: currentUrl, root, location: currentPage, dismiss: dismissTargets });
   window.addEventListener('popstate', (event) => {
     void restore(event.state);
   });
@@ -106,10 +145,69 @@ function display(root: SegmentPayload, url: string, location: PageLocation | und
   current = root;
   currentPage = location;
   currentUrl = url;
+  const dismiss = dismissTargets;
   startTransition(() => {
-    show?.({ root, location });
+    show?.({ root, location, dismiss });
   });
   for (const listener of listeners) listener();
+}
+
+function newEntry(): string {
+  entryCounter += 1;
+  return `${documentId}-${String(entryCounter)}`;
+}
+
+function readEntryState(state: unknown): EntryState | undefined {
+  if (typeof state !== 'object' || state === null) return undefined;
+  const { spark, position: at, bases: opened } = state as Record<string, unknown>;
+  if (typeof spark !== 'string' || typeof at !== 'number') return undefined;
+  const valid =
+    typeof opened === 'object' && opened !== null
+      ? Object.entries(opened).filter(
+          (entry): entry is [string, number] => typeof entry[1] === 'number',
+        )
+      : [];
+  return { spark, position: at, bases: Object.fromEntries(valid) };
+}
+
+/** The parallel routes other than `children` that show a page in `root`. */
+function openSlots(root: SegmentPayload): Set<string> {
+  const open = new Set<string>();
+  const visit = (segment: SegmentPayload): void => {
+    for (const [name, outlet] of Object.entries(segment.outlets)) {
+      if (outlet.kind !== 'segment') continue;
+      if (name !== 'children') open.add(name);
+      visit(outlet.segment);
+    }
+  };
+  visit(root);
+  return open;
+}
+
+/**
+ * Where each parallel route open in `root` was opened from, for an entry
+ * following the current one. A route the current entry already shows keeps
+ * its origin (or has none, when the page was loaded with it open); one it
+ * opens now was closed in the current entry.
+ */
+function basesFor(root: SegmentPayload, replace: boolean): Record<string, number> {
+  const before = current === undefined ? new Set<string>() : openSlots(current);
+  const next: Record<string, number> = {};
+  for (const slot of openSlots(root)) {
+    const base = before.has(slot) ? bases[slot] : replace ? undefined : position;
+    if (base !== undefined) next[slot] = base;
+  }
+  return next;
+}
+
+/** Where dismissing each route open in `root` leads: the payload's word, or what was known. */
+function targetsFor(root: SegmentPayload, payload: Payload): Record<string, string> {
+  const targets: Record<string, string> = {};
+  for (const slot of openSlots(root)) {
+    const target = payload.dismiss?.[slot] ?? dismissTargets[slot];
+    if (target !== undefined) targets[slot] = target;
+  }
+  return targets;
 }
 
 /**
@@ -140,16 +238,17 @@ function isFresh(
 /** Show a new payload from the server, reusing what it left out. */
 export function applyPayload(payload: Payload): void {
   adoptDimensions(payload);
-  display(mergePayload(current, payload.root), currentUrl, payload.location ?? currentPage);
+  const root = mergePayload(current, payload.root);
+  dismissTargets = targetsFor(root, payload);
+  display(root, currentUrl, payload.location ?? currentPage);
   const entry = entryOf(window.history.state);
-  if (entry !== undefined && current !== undefined) {
-    visited.set(entry, { url: currentUrl, root: current, location: currentPage });
+  if (entry !== undefined) {
+    visited.set(entry, { url: currentUrl, root, location: currentPage, dismiss: dismissTargets });
   }
 }
 
-function entryOf(state: unknown): number | undefined {
-  const entry = (state as { spark?: unknown } | null)?.spark;
-  return typeof entry === 'number' ? entry : undefined;
+function entryOf(state: unknown): string | undefined {
+  return readEntryState(state)?.spark;
 }
 
 function encodedState(): string {
@@ -161,10 +260,12 @@ async function requestPayload(
   url: string,
   state: string,
   refresh = false,
+  dismissed: readonly string[] = [],
 ): Promise<{ payload: Payload; url: string }> {
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
   if (state !== '') headers['spark-router-state'] = state;
   if (refresh) headers['spark-refresh'] = '1';
+  if (dismissed.length > 0) headers[DISMISS_HEADER] = dismissed.join(',');
   if (currentDimensions !== '') headers[DIMENSIONS_HEADER] = currentDimensions;
   const response = await fetch(url, { headers, credentials: 'same-origin' });
   // React's result is a thenable whose `then` does not chain, so it is
@@ -191,50 +292,89 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
     return;
   }
   const state = encodedState();
-  const cached = prefetched.get(target.href);
+  const dismissed = options.dismiss ?? [];
+  // A prefetch did not ask for routes to be closed.
+  const cached = dismissed.length === 0 ? prefetched.get(target.href) : undefined;
   prefetched.delete(target.href);
   let result: { payload: Payload; url: string };
   try {
     result =
       cached !== undefined && isFresh(cached, state)
         ? { payload: await cached.payload, url: target.href }
-        : await requestPayload(target.href, state);
+        : await requestPayload(target.href, state, false, dismissed);
   } catch (error) {
     // Whatever went wrong, a normal page load shows it properly.
     console.error('client navigation failed, loading the page instead:', error);
     window.location.assign(target.href);
     return;
   }
-  const entry =
-    options.replace === true
-      ? (entryOf(window.history.state) ?? (entryCounter += 1))
-      : (entryCounter += 1);
-  if (options.replace === true) window.history.replaceState({ spark: entry }, '', result.url);
-  else window.history.pushState({ spark: entry }, '', result.url);
+  const replace = options.replace === true;
+  const entry = replace ? (entryOf(window.history.state) ?? newEntry()) : newEntry();
   adoptDimensions(result.payload);
-  display(mergePayload(current, result.payload.root), result.url, result.payload.location);
-  if (current !== undefined) {
-    visited.set(entry, { url: result.url, root: current, location: currentPage });
-  }
+  const root = mergePayload(current, result.payload.root);
+  const nextBases = basesFor(root, replace);
+  if (!replace) position += 1;
+  bases = nextBases;
+  dismissTargets = targetsFor(root, result.payload);
+  const entryState: EntryState = { spark: entry, position, bases };
+  if (replace) window.history.replaceState(entryState, '', result.url);
+  else window.history.pushState(entryState, '', result.url);
+  display(root, result.url, result.payload.location);
+  visited.set(entry, {
+    url: result.url,
+    root,
+    location: currentPage,
+    dismiss: dismissTargets,
+  });
   if (options.scroll !== false) scrollAfter(result.url);
 }
 
 async function restore(state: unknown): Promise<void> {
-  const entry = entryOf(state);
-  const known = entry === undefined ? undefined : visited.get(entry);
+  const kept = readEntryState(state);
+  position = kept?.position ?? 0;
+  bases = kept?.bases ?? {};
+  const known = kept === undefined ? undefined : visited.get(kept.spark);
   if (known !== undefined) {
+    dismissTargets = known.dismiss;
     display(known.root, known.url, known.location);
     return;
   }
-  // An entry from before this page was loaded: fetch it like a navigation.
+  // An entry from before this page was loaded. What the page shows now says
+  // nothing about what it showed then (a modal open now was closed there),
+  // so the server renders the entry as it would on its own.
   const url = window.location.href;
   try {
-    const { payload } = await requestPayload(url, encodedState());
+    const { payload } = await requestPayload(url, '');
     adoptDimensions(payload);
-    display(mergePayload(current, payload.root), url, payload.location);
-  } catch {
+    const root = mergePayload(current, payload.root);
+    dismissTargets = targetsFor(root, payload);
+    display(root, url, payload.location);
+  } catch (error) {
+    console.error('restoring a history entry failed, loading the page instead:', error);
     window.location.reload();
   }
+}
+
+/**
+ * Close the parallel route `slot`, such as a modal. When this tab's history
+ * holds the entry it was opened from, go back there, past any steps taken
+ * inside it. Otherwise (the page was opened with it, in a new tab or from a
+ * link) replace the entry with `fallback`, or the page's background, or the
+ * URL of the layout that holds the route.
+ */
+export async function dismiss(slot: string, options: { fallback?: string } = {}): Promise<void> {
+  const base = bases[slot];
+  if (base !== undefined && base < position) {
+    window.history.go(base - position);
+    return;
+  }
+  const target = options.fallback ?? dismissTargets[slot];
+  if (target === undefined) {
+    throw new Error(
+      `dismiss('${slot}'): no such parallel route is open, and no fallback was given`,
+    );
+  }
+  await navigate(target, { replace: true, dismiss: [slot] });
 }
 
 /** Load `href`'s payload ahead of a likely navigation. */
@@ -254,12 +394,18 @@ export function prefetch(href: string): void {
 export async function refresh(): Promise<void> {
   const { payload } = await requestPayload(currentUrl, encodedState(), true);
   adoptDimensions(payload);
-  display(mergePayload(current, payload.root), currentUrl, payload.location ?? currentPage);
+  const root = mergePayload(current, payload.root);
+  dismissTargets = targetsFor(root, payload);
+  display(root, currentUrl, payload.location ?? currentPage);
 }
 
 /** The application's root: the current segment tree. */
 export function App({ initial }: { initial: Payload }): ReactNode {
-  const [shown, setShown] = useState<Shown>({ root: initial.root, location: initial.location });
+  const [shown, setShown] = useState<Shown>({
+    root: initial.root,
+    location: initial.location,
+    dismiss: initial.dismiss ?? {},
+  });
   useEffect(() => {
     show = setShown;
     return () => {
@@ -268,7 +414,9 @@ export function App({ initial }: { initial: Payload }): ReactNode {
   }, []);
   return (
     <LocationContext.Provider value={shown.location ?? null}>
-      <SegmentRoot root={shown.root} />
+      <DismissContext.Provider value={shown.dismiss}>
+        <SegmentRoot root={shown.root} />
+      </DismissContext.Provider>
     </LocationContext.Provider>
   );
 }
