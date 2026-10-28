@@ -19,7 +19,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { injectRscPayload } from './rsc-payload.js';
+import { injectRscPayload, readRscPayload } from './rsc-payload.js';
 
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -47,5 +47,44 @@ describe('injectRscPayload', () => {
     expect(
       output.endsWith('<script>(self.__spark_rsc??=[]).push(null)</script></body></html>'),
     ).toBe(true);
+  });
+
+  it('carries text, split characters and binary rows to the browser unchanged', async () => {
+    const encoder = new TextEncoder();
+    const euro = encoder.encode('€');
+    const chunks = [
+      encoder.encode('0:"</script><!-- "\n1:"'),
+      euro.subarray(0, 2),
+      Uint8Array.of(...euro.subarray(2), 0x22, 0x0a),
+      Uint8Array.of(0x32, 0x3a, 0xff, 0xfe, 0x00, 0x0a),
+    ];
+    const payload = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const output = await new Response(
+      streamOf(['<html><head></head><body>', '</body></html>']).pipeThrough(
+        injectRscPayload(payload),
+      ),
+    ).text();
+    expect(output).not.toContain('</script><!--');
+
+    // What the browser does with the inline scripts: each pushes one JSON value.
+    globalThis.__spark_rsc = [];
+    for (const match of output.matchAll(
+      /<script>\(self\.__spark_rsc\?\?=\[\]\)\.push\((.*?)\)<\/script>/g,
+    )) {
+      globalThis.__spark_rsc.push(JSON.parse(match[1] ?? 'null') as [string] | string | null);
+    }
+    const received = new Uint8Array(await new Response(readRscPayload()).arrayBuffer());
+    const sent = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      sent.set(chunk, offset);
+      offset += chunk.length;
+    }
+    expect(received).toEqual(sent);
   });
 });
