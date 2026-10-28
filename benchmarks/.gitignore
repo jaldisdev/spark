@@ -1,0 +1,5 @@
+# Copied from app/ by run.ts before building.
+spark/src/app/
+node_modules/
+.build/
+results/*.json

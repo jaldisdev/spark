@@ -1,6 +1,7 @@
 packages:
   - 'packages/*'
   - 'examples/*'
+  - 'benchmarks/spark'
 minimumReleaseAgeExclude:
   - eslint-scope@9.1.3
   - eslint@10.17.0
