@@ -144,6 +144,18 @@ type ParamValue = string | number | readonly string[];
 
 type RegisteredPattern = Extract<keyof RouteRegistry, string>;
 
+/**
+ * The application's parallel routes, by name (`@modal` is `modal`); filled in
+ * by the generated route types.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- extended by declaration merging
+export interface SlotRegistry {}
+
+/** The name of a parallel route of the application, such as `'modal'`. */
+export type SlotName = [keyof SlotRegistry] extends [never]
+  ? string
+  : Extract<keyof SlotRegistry, string>;
+
 /** A URL pattern of the application, such as `'/blog/[id:int]'`. */
 export type RoutePattern = [RegisteredPattern] extends [never] ? string : RegisteredPattern;
 
@@ -214,8 +226,10 @@ export function routeRegistrySource(
   integerConverters: ReadonlySet<string> = new Set(),
 ): string {
   const patterns = new Map<string, string>();
+  const slots = new Set<string>();
   for (const file of files) {
     const parts = file.split('/');
+    for (const part of parts) if (part.startsWith('@')) slots.add(part.slice(1));
     const name = parts.pop() ?? '';
     const base = name.slice(0, name.lastIndexOf('.'));
     if (base !== 'page' && base !== 'route') continue;
@@ -250,6 +264,9 @@ export function routeRegistrySource(
     "declare module '@jaldis/spark/routes' {",
     '  interface RouteRegistry {',
     ...entries,
+    '  }',
+    '  interface SlotRegistry {',
+    ...[...slots].sort().map((slot) => `    ${JSON.stringify(slot)}: true;`),
     '  }',
     '}',
     '',

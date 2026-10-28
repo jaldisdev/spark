@@ -24,7 +24,7 @@
 
 import { useContext, useMemo } from 'react';
 
-import type { RouteParams, RoutePattern } from '../routes.js';
+import type { RouteParams, RoutePattern, SlotName } from '../routes.js';
 import type { PageLocation } from './payload.js';
 import {
   dismiss,
@@ -49,7 +49,7 @@ export type Router = {
    * opened from, or, without that history, to `fallback`, the page's
    * `background` or its layout's URL.
    */
-  dismiss(slot: string, options?: { fallback?: string }): void;
+  dismiss(slot: SlotName, options?: { fallback?: string }): void;
 };
 
 const router: Router = {

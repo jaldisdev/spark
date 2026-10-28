@@ -20,8 +20,9 @@
 'use client';
 
 import { useRouter } from '@jaldis/spark/navigation';
+import type { SlotName } from '@jaldis/spark/routes';
 
-export function CloseButton({ slot }: { slot: string }) {
+export function CloseButton({ slot }: { slot: SlotName }) {
   const router = useRouter();
   return (
     <button

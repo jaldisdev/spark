@@ -106,6 +106,11 @@ export function DialogActions() {
   instead. A dismissing link's `href` is where it leads without JavaScript or
   in a new tab.
 
+`dismiss` takes the slot's name without the `@` (`@dialog` is `'dialog'`). With
+the generated route types included, it is checked against the application's
+slots (`SlotName` from `@jaldis/spark/routes`), so a misspelt name fails to
+compile.
+
 The browser's Back button closes a modal as it always does.
 
 ## Scroll and history

@@ -32,6 +32,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import type { SlotName } from './routes.js';
 import {
   dismiss as dismissSlot,
   DismissContext,
@@ -49,7 +50,7 @@ export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> &
          * Close this parallel route (a modal, say) instead of navigating: back
          * to where it was opened from when the tab's history holds it.
          */
-        dismiss: string;
+        dismiss: SlotName;
       }
   ) & {
     /** Replace the current history entry instead of adding one. */

@@ -105,6 +105,7 @@ describe('routeRegistrySource', () => {
     expect(source).toContain('    "/docs/[[...path]]": { path?: string[] };');
     expect(source).toContain('    "/api/things/[id]": { id: string };');
     expect(source).not.toContain('layout');
+    expect(source).toContain('  interface SlotRegistry {\n    "cart": true;\n  }');
   });
 });
 
