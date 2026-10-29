@@ -236,7 +236,7 @@ impl SparkRuntime {
 
     /// Decrement `load` whenever a dispatched request finishes responding, or
     /// is abandoned because this runtime goes away.
-    pub fn count_load_in(&mut self, load: Arc<std::sync::atomic::AtomicUsize>) {
+    pub fn count_load_in(&mut self, load: Arc<crate::bridge::Load>) {
         self.runtime
             .op_state()
             .borrow_mut()
@@ -246,6 +246,15 @@ impl SparkRuntime {
 
     pub fn termination_handle(&mut self) -> TerminationHandle {
         TerminationHandle(self.runtime.v8_isolate().thread_safe_handle())
+    }
+
+    /// Collect garbage in full and return freed memory to the system, if the
+    /// heap is larger than `above` bytes.
+    pub fn release_memory(&mut self, above: usize) {
+        let isolate = self.runtime.v8_isolate();
+        if isolate.get_heap_statistics().total_heap_size() > above {
+            isolate.low_memory_notification();
+        }
     }
 
     /// Whether the isolate ran into its heap limit. Such an isolate has been

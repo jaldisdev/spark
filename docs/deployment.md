@@ -80,3 +80,19 @@ One isolate per CPU is the default (`--isolates`). Each isolate handles many
 requests at once while they wait for I/O; the count matters for rendering
 work. An isolate that blocks for too long, or runs out of memory, is replaced
 without stopping the server.
+
+An isolate busy with JavaScript almost all the time (more than 90% of the
+last 25 ms) takes on no more than a few requests; the others wait in Rust,
+first come first served, and go to the first isolate with room. Many renders
+sharing a saturated isolate only make each of them slower and keep all their
+memory alive together. Isolates with time to spare, because their requests
+wait for `fetch` or timers, take everything.
+
+An isolate that has had nothing to do for a second after a burst collects its
+garbage in full and gives the memory back, so a server returns to its resting
+size between bursts. Fewer isolates use less memory under load; each takes
+what its concurrent renders need.
+
+`SPARK_V8_FLAGS` passes flags to V8, such as
+`SPARK_V8_FLAGS="--max-semi-space-size=8"` for a smaller young generation:
+less memory, at some cost in throughput.

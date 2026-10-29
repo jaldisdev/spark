@@ -229,3 +229,48 @@ async fn requests_avoid_an_isolate_that_is_busy() {
         "the spinning request ends when the watchdog steps in"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saturated_isolate_takes_on_only_a_few_requests_at_a_time() {
+    let pool = Arc::new(RuntimePool::start(&config("admission", 1)).expect("the pool must start"));
+    let send = |path: String| {
+        let pool = Arc::clone(&pool);
+        tokio::spawn(async move { status_and_body(&pool, &path).await })
+    };
+    let mut tasks: Vec<_> = (0..8).map(|_| send("/work".to_owned())).collect();
+    // Long enough for the watchdog to see the isolate busy.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    tasks.extend((0..16).map(|_| send("/work?late".to_owned())));
+    for task in tasks {
+        let (status, _) = task.await.expect("no panic").expect("answered");
+        assert_eq!(status, 200);
+    }
+    let (_, highest) = status_and_body(&pool, "/highest-late")
+        .await
+        .expect("answered");
+    let highest: usize = highest.parse().expect("a number");
+    assert!(
+        highest <= 6,
+        "requests admitted to a saturated isolate began beside {highest} others"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_that_only_wait_are_not_held_back() {
+    let pool = Arc::new(RuntimePool::start(&config("admission", 1)).expect("the pool must start"));
+    let started = std::time::Instant::now();
+    let tasks: Vec<_> = (0..40)
+        .map(|_| {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move { status_and_body(&pool, "/wait").await })
+        })
+        .collect();
+    for task in tasks {
+        task.await.expect("no panic").expect("answered");
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1000),
+        "forty 200 ms waits took {:?}: they were queued",
+        started.elapsed()
+    );
+}

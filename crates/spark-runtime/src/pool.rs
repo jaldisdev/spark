@@ -38,11 +38,23 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::bridge::{BridgeRequest, PendingResponse, RequestBody};
+use crate::bridge::{BridgeRequest, Load, PendingResponse, RequestBody};
 use crate::runtime::{EntryExports, RuntimeSettings, SparkRuntime, TerminationHandle};
 
 /// How often the watchdog looks at the isolates.
-const WATCHDOG_INTERVAL: Duration = Duration::from_millis(100);
+const WATCHDOG_INTERVAL: Duration = Duration::from_millis(25);
+/// An isolate that ran JavaScript for more than this share of the last
+/// watchdog interval has no time to spare for more requests.
+const SATURATED: f64 = 0.9;
+/// How many requests a saturated isolate keeps working on, so it never idles
+/// while requests wait.
+const SATURATED_REQUESTS: usize = 4;
+/// How often a waiting request looks again, should no wake-up reach it.
+const ADMISSION_RECHECK: Duration = Duration::from_millis(5);
+/// How long an isolate must have nothing to do before it gives memory back.
+const IDLE_BEFORE_COLLECTING: Duration = Duration::from_secs(1);
+/// Below this heap size, an idle isolate keeps what it has.
+const COLLECT_ABOVE_BYTES: usize = 32 * 1024 * 1024;
 /// How long a thread waits before retrying a runtime that failed to load.
 const RELOAD_BACKOFF: Duration = Duration::from_millis(500);
 
@@ -55,6 +67,11 @@ pub struct PoolConfig {
     /// The longest one uninterrupted stretch of JavaScript may run before the
     /// isolate is terminated.
     pub max_blocking: Duration,
+    /// Hold requests back from isolates that are busy with JavaScript all
+    /// the time, beyond a few each, instead of handing every request over at
+    /// once. Many renders sharing a saturated isolate only make each slower
+    /// and keep all their memory alive together.
+    pub admission: bool,
 }
 
 impl PoolConfig {
@@ -65,6 +82,7 @@ impl PoolConfig {
             entry: entry.into(),
             settings: RuntimeSettings::default(),
             max_blocking: Duration::from_secs(10),
+            admission: true,
         }
     }
 }
@@ -104,7 +122,11 @@ struct Health {
     handle: Mutex<Option<TerminationHandle>>,
     replacements: AtomicU64,
     /// Requests handed to this isolate that have not finished responding.
-    in_flight: Arc<AtomicUsize>,
+    in_flight: Arc<Load>,
+    /// Microseconds spent running JavaScript, ever.
+    busy_micros: AtomicU64,
+    /// Whether JavaScript kept the isolate busy for most of the last interval.
+    saturated: AtomicBool,
 }
 
 struct Worker {
@@ -117,6 +139,12 @@ pub struct RuntimePool {
     workers: Vec<Worker>,
     exports: EntryExports,
     next: AtomicUsize,
+    /// Told when a request ends or an isolate has time again.
+    room: Option<Arc<tokio::sync::Notify>>,
+    /// Requests waiting for room line up here, first come first served; only
+    /// the first of them waits for room itself.
+    queue: tokio::sync::Mutex<()>,
+    waiting: AtomicUsize,
     watchdog: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
 }
@@ -129,11 +157,15 @@ impl RuntimePool {
         if config.size == 0 {
             return Err(PoolError::Empty);
         }
+        apply_v8_flags();
         let epoch = Instant::now();
+        let room = config
+            .admission
+            .then(|| Arc::new(tokio::sync::Notify::new()));
         let mut workers = Vec::with_capacity(config.size);
         let mut exports = EntryExports::default();
         for index in 0..config.size {
-            let (worker, loaded) = spawn_worker(index, config, epoch)?;
+            let (worker, loaded) = spawn_worker(index, config, epoch, room.clone())?;
             workers.push(worker);
             exports = loaded;
         }
@@ -148,7 +180,8 @@ impl RuntimePool {
             .spawn({
                 let stopping = Arc::clone(&stopping);
                 let limit = config.max_blocking;
-                move || watch(&watched, limit, epoch, &stopping)
+                let room = room.clone();
+                move || watch(&watched, limit, epoch, &stopping, room.as_deref())
             })
             .map_err(|source| PoolError::Spawn {
                 index: config.size,
@@ -159,6 +192,9 @@ impl RuntimePool {
             workers,
             exports,
             next: AtomicUsize::new(0),
+            room: room.clone(),
+            queue: tokio::sync::Mutex::new(()),
+            waiting: AtomicUsize::new(0),
             watchdog: Some(watchdog),
             stopping,
         })
@@ -182,7 +218,7 @@ impl RuntimePool {
     pub fn in_flight(&self) -> usize {
         self.workers
             .iter()
-            .map(|worker| worker.health.in_flight.load(Ordering::Relaxed))
+            .map(|worker| worker.health.in_flight.current())
             .sum()
     }
 
@@ -199,9 +235,9 @@ impl RuntimePool {
         request: BridgeRequest,
         body: Option<RequestBody>,
     ) -> Result<PendingResponse, PoolError> {
-        let index = self.least_loaded();
+        let index = self.admit().await;
         let worker = self.workers.get(index).ok_or(PoolError::Empty)?;
-        worker.health.in_flight.fetch_add(1, Ordering::Relaxed);
+        worker.health.in_flight.started();
         let (reply, receive) = oneshot::channel();
         if worker
             .jobs
@@ -212,7 +248,7 @@ impl RuntimePool {
             })
             .is_err()
         {
-            worker.health.in_flight.fetch_sub(1, Ordering::Relaxed);
+            worker.health.in_flight.finished(1);
             return Err(PoolError::Stopped(index));
         }
         receive
@@ -223,18 +259,63 @@ impl RuntimePool {
 }
 
 impl RuntimePool {
-    /// The isolate with the fewest requests in flight. The scan starts at a
-    /// rotating position so ties are shared out rather than always going to
-    /// the first isolate.
+    /// The isolate to hand the next request to, once one has room: one with
+    /// time to spare, or a saturated one working on fewer than a few.
+    async fn admit(&self) -> usize {
+        let Some(room) = &self.room else {
+            return self.least_loaded();
+        };
+        // Nobody waiting: a request with room goes straight through.
+        if self.waiting.load(Ordering::Acquire) == 0 {
+            let index = self.least_loaded();
+            if self.has_room(index) {
+                return index;
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let _turn = self.queue.lock().await;
+        let index = loop {
+            let index = self.least_loaded();
+            if self.has_room(index) {
+                break index;
+            }
+            // A wake-up can come between the check and the wait; looking
+            // again shortly makes up for it.
+            if tokio::time::timeout(ADMISSION_RECHECK, room.notified())
+                .await
+                .is_err()
+            {
+                continue;
+            }
+        };
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        index
+    }
+
+    fn has_room(&self, index: usize) -> bool {
+        self.workers.get(index).is_none_or(|worker| {
+            !worker.health.saturated.load(Ordering::Acquire)
+                || worker.health.in_flight.current() < SATURATED_REQUESTS
+        })
+    }
+
+    /// The isolate with the fewest requests in flight, preferring those with
+    /// time to spare. The scan starts at a rotating position so ties are
+    /// shared out rather than always going to the first isolate.
     fn least_loaded(&self) -> usize {
         let count = self.workers.len();
         let start = self.next.fetch_add(1, Ordering::Relaxed) % count;
         (0..count)
             .map(|offset| (start + offset) % count)
             .min_by_key(|&index| {
-                self.workers.get(index).map_or(usize::MAX, |worker| {
-                    worker.health.in_flight.load(Ordering::Relaxed)
-                })
+                self.workers
+                    .get(index)
+                    .map_or((true, usize::MAX), |worker| {
+                        (
+                            worker.health.saturated.load(Ordering::Relaxed),
+                            worker.health.in_flight.current(),
+                        )
+                    })
             })
             .unwrap_or(start)
     }
@@ -273,11 +354,42 @@ impl Drop for RuntimePool {
     }
 }
 
-fn watch(workers: &[Arc<Health>], limit: Duration, epoch: Instant, stopping: &AtomicBool) {
+fn watch(
+    workers: &[Arc<Health>],
+    limit: Duration,
+    epoch: Instant,
+    stopping: &AtomicBool,
+    room: Option<&tokio::sync::Notify>,
+) {
     let limit = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    let mut busy_before: Vec<u64> = workers
+        .iter()
+        .map(|health| health.busy_micros.load(Ordering::Relaxed))
+        .collect();
+    let mut measured = Instant::now();
     while !stopping.load(Ordering::Acquire) {
         std::thread::sleep(WATCHDOG_INTERVAL);
         let now = elapsed_millis(epoch);
+        let interval = measured.elapsed().as_micros().max(1) as f64;
+        measured = Instant::now();
+        let mut freed = false;
+        for (health, before) in workers.iter().zip(busy_before.iter_mut()) {
+            let mut busy = health.busy_micros.load(Ordering::Relaxed);
+            // A stretch still running counts up to now.
+            let running = health.turn_started.load(Ordering::Acquire);
+            if running != 0 {
+                busy += now.saturating_sub(running - 1) * 1000;
+            }
+            let share = busy.saturating_sub(*before) as f64 / interval;
+            *before = health.busy_micros.load(Ordering::Relaxed);
+            let saturated = share > SATURATED;
+            if health.saturated.swap(saturated, Ordering::AcqRel) && !saturated {
+                freed = true;
+            }
+        }
+        if freed && let Some(room) = room {
+            room.notify_waiters();
+        }
         for (index, health) in workers.iter().enumerate() {
             let started = health.turn_started.load(Ordering::Acquire);
             if started == 0 || now.saturating_sub(started - 1) <= limit {
@@ -309,10 +421,14 @@ fn spawn_worker(
     index: usize,
     config: &PoolConfig,
     epoch: Instant,
+    room: Option<Arc<tokio::sync::Notify>>,
 ) -> Result<(Worker, EntryExports), PoolError> {
     let (jobs, receiver) = mpsc::unbounded_channel();
     let (ready, started) = std::sync::mpsc::channel();
-    let health = Arc::new(Health::default());
+    let health = Arc::new(Health {
+        in_flight: Arc::new(Load::new(room)),
+        ..Health::default()
+    });
     let thread = std::thread::Builder::new()
         .name(format!("spark-isolate-{index}"))
         .spawn({
@@ -437,11 +553,14 @@ enum Event {
     Job(Job),
     Closed,
     Settled(Result<(), crate::runtime::RuntimeError>),
+    /// Nothing happened for a while after work.
+    Idle,
 }
 
 /// Marks a stretch of JavaScript execution for the watchdog.
 struct Turn<'a> {
     health: &'a Health,
+    began: Instant,
 }
 
 impl<'a> Turn<'a> {
@@ -449,12 +568,17 @@ impl<'a> Turn<'a> {
         health
             .turn_started
             .store(elapsed_millis(epoch).saturating_add(1), Ordering::Release);
-        Self { health }
+        Self {
+            health,
+            began: Instant::now(),
+        }
     }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
+        let micros = u64::try_from(self.began.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.health.busy_micros.fetch_add(micros, Ordering::Relaxed);
         self.health.turn_started.store(0, Ordering::Release);
     }
 }
@@ -466,11 +590,14 @@ async fn serve_jobs(
     epoch: Instant,
 ) -> Outcome {
     let mut busy = false;
+    // Set once the isolate has worked since it last gave memory back.
+    let mut worked = false;
     loop {
         let event = {
             // Each poll of the event loop is one stretch of JavaScript; it is
             // timed so the watchdog can tell a stuck isolate from a busy one.
             let mut event_loop = std::pin::pin!(runtime.run_event_loop());
+            let mut idle = std::pin::pin!(tokio::time::sleep(IDLE_BEFORE_COLLECTING));
             std::future::poll_fn(|context| {
                 if let Poll::Ready(job) = receiver.poll_recv(context) {
                     return Poll::Ready(job.map_or(Event::Closed, Event::Job));
@@ -480,6 +607,8 @@ async fn serve_jobs(
                     if let Poll::Ready(settled) = event_loop.as_mut().poll(context) {
                         return Poll::Ready(Event::Settled(settled));
                     }
+                } else if worked && idle.as_mut().poll(context).is_ready() {
+                    return Poll::Ready(Event::Idle);
                 }
                 Poll::Pending
             })
@@ -493,7 +622,7 @@ async fn serve_jobs(
                 };
                 if pending.is_err() {
                     // Nothing was opened, so nothing will close and count it.
-                    health.in_flight.fetch_sub(1, Ordering::Relaxed);
+                    health.in_flight.finished(1);
                 }
                 if job
                     .reply
@@ -503,6 +632,15 @@ async fn serve_jobs(
                     tracing::debug!("a request was abandoned before it was dispatched");
                 }
                 busy = true;
+                worked = true;
+            }
+            Event::Idle => {
+                worked = false;
+                // A burst of requests leaves the heap grown; with nothing to
+                // do for a while, the isolate collects in full and gives the
+                // memory back instead of holding it until the next burst.
+                let _turn = Turn::begin(health, epoch);
+                runtime.release_memory(COLLECT_ABOVE_BYTES);
             }
             Event::Settled(result) => {
                 busy = false;
@@ -522,4 +660,24 @@ async fn serve_jobs(
             return Outcome::Broken("the isolate was terminated");
         }
     }
+}
+
+/// V8 flags for every isolate, from `SPARK_V8_FLAGS` (space-separated, as
+/// `node --v8-options` lists them). V8 takes flags once, before its first
+/// isolate, so later pools of the same process keep the first ones.
+fn apply_v8_flags() {
+    static APPLIED: std::sync::Once = std::sync::Once::new();
+    APPLIED.call_once(|| {
+        let Ok(flags) = std::env::var("SPARK_V8_FLAGS") else {
+            return;
+        };
+        let arguments: Vec<String> = std::iter::once("spark".to_owned())
+            .chain(flags.split_whitespace().map(str::to_owned))
+            .collect();
+        let unknown = deno_core::v8_set_flags(arguments);
+        for flag in unknown.iter().skip(1) {
+            tracing::warn!(flag, "V8 does not know this flag from SPARK_V8_FLAGS");
+        }
+        tracing::info!(flags, "V8 flags set");
+    });
 }

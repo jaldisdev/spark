@@ -98,19 +98,56 @@ struct Exchange {
     body: mpsc::Sender<Result<Bytes, HandlerError>>,
 }
 
+/// Requests an isolate has taken on and not answered in full. Requests
+/// waiting for room are told whenever one ends.
+#[derive(Debug, Default)]
+pub struct Load {
+    count: AtomicUsize,
+    finished: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl Load {
+    pub fn new(finished: Option<Arc<tokio::sync::Notify>>) -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            finished,
+        }
+    }
+
+    pub fn current(&self) -> usize {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn started(&self) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn finished(&self, requests: usize) {
+        if requests == 0 {
+            return;
+        }
+        self.count.fetch_sub(requests, Ordering::Relaxed);
+        if let Some(finished) = &self.finished {
+            for _ in 0..requests {
+                finished.notify_one();
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Exchanges {
     next_id: u32,
     open: HashMap<u32, Exchange>,
     /// Counts requests until their response has ended. Whoever hands a request
     /// over increments it; the exchange decrements it when it closes.
-    load: Option<Arc<AtomicUsize>>,
+    load: Option<Arc<Load>>,
 }
 
 impl Drop for Exchanges {
     fn drop(&mut self) {
         if let Some(load) = &self.load {
-            load.fetch_sub(self.open.len(), Ordering::Relaxed);
+            load.finished(self.open.len());
         }
     }
 }
@@ -149,7 +186,7 @@ impl Exchanges {
             .map(|exchange| Arc::clone(&exchange.info))
     }
 
-    pub(crate) fn count_load_in(&mut self, load: Arc<AtomicUsize>) {
+    pub(crate) fn count_load_in(&mut self, load: Arc<Load>) {
         self.load = Some(load);
     }
 
@@ -158,7 +195,7 @@ impl Exchanges {
         if exchange.is_some()
             && let Some(load) = &self.load
         {
-            load.fetch_sub(1, Ordering::Relaxed);
+            load.finished(1);
         }
         exchange
     }
