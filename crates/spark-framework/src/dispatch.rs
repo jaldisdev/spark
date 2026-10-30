@@ -37,6 +37,7 @@ use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Re
 use crate::images::{IMAGE_PATH, ImageService};
 use crate::metrics;
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
+use crate::prerendered::Prerendered;
 use crate::route::Bound;
 use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, Routed};
@@ -145,6 +146,9 @@ pub(crate) struct Application {
     pub(crate) errors: ErrorPages,
     pub(crate) assets: Option<StaticAssets>,
     pub(crate) images: Option<Arc<ImageService>>,
+    pub(crate) prerendered: Option<Prerendered>,
+    /// Set while `spark build` prerenders through this server.
+    pub(crate) prerendering: bool,
     pub(crate) routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
     pub(crate) resolver: Option<Arc<Resolver>>,
@@ -204,6 +208,30 @@ fn route_pattern(file: &str) -> String {
     format!("/{}", segments.join("/"))
 }
 
+/// Whether a JavaScript `middleware.ts` applies to any level of the plan.
+fn script_middleware(plan: &Plan) -> bool {
+    let mut level: Vec<&PlanNode> = vec![&plan.root];
+    while !level.is_empty() {
+        let mut below = Vec::new();
+        for node in level {
+            if node
+                .files
+                .get(&FileKind::Middleware)
+                .is_some_and(|file| !file.ends_with(".rs"))
+            {
+                return true;
+            }
+            for slot in node.children.iter().chain(node.slots.values()) {
+                if let PlanSlot::Matched { node } = slot {
+                    below.push(&**node);
+                }
+            }
+        }
+        level = below;
+    }
+    false
+}
+
 /// The `middleware.rs` files of the directories a plan passes through,
 /// parents before children.
 fn native_middleware_files(plan: &Plan) -> Vec<String> {
@@ -230,6 +258,19 @@ fn native_middleware_files(plan: &Plan) -> Vec<String> {
 }
 
 impl Application {
+    /// Whether a prerendered page may answer: nothing that runs per request
+    /// in JavaScript applies, and no rewrite changed what renders.
+    fn serves_prerendered(&self, request: &Request, plan: &Plan) -> bool {
+        if request.extensions().get::<Rewritten>().is_some() || script_middleware(plan) {
+            return false;
+        }
+        self.middleware_matchers.is_empty()
+            || self
+                .middleware_matchers
+                .matching(&Facts::of(request))
+                .is_empty()
+    }
+
     async fn respond(self: &Arc<Self>, request: Request) -> Response {
         if request.uri().path() == IMAGE_PATH
             && let Some(images) = &self.images
@@ -406,6 +447,13 @@ impl Application {
                 .instrument(span)
                 .await;
         }
+        if let Some(prerendered) = &self.prerendered
+            && let Some(plan) = &plan
+            && self.serves_prerendered(&request, plan)
+            && let Some(response) = prerendered.serve(&request).await
+        {
+            return response;
+        }
         let route = plan
             .as_ref()
             .and_then(Plan::leaf_file)
@@ -419,6 +467,9 @@ impl Application {
         let dimensions = crate::dimensions::of(&request);
         if !dimensions.is_empty() {
             context.insert("dimensions".to_owned(), dimensions.to_json());
+        }
+        if self.prerendering {
+            context.insert("prerender".to_owned(), serde_json::json!(true));
         }
         if original.is_some() {
             let target = request

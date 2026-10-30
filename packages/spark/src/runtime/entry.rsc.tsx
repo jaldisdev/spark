@@ -57,7 +57,7 @@ import {
   type ServerContext,
 } from './plan.js';
 import { installDataCache } from './fetch-cache.js';
-import { resolveRoute, runMiddleware } from './middleware.js';
+import { resolveRoute, runMiddleware, scopedMiddleware } from './middleware.js';
 import { href } from '../routes.js';
 import { reportServerError, withDevErrors } from './report.js';
 import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
@@ -649,7 +649,88 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
   }
 }
 
+/**
+ * The search parameters of a prerendered page: there are none to read. A
+ * thenable rather than a rejected promise, so nothing is reported unless the
+ * page awaits it.
+ */
+function refusedSearchParams(file: string): Promise<SearchParams> {
+  const refusal = {
+    then(_resolve: unknown, reject?: (reason: Error) => void) {
+      reject?.(
+        new Error(
+          `searchParams vary per request, but ${file} is prerendered: it is rendered once, for every visitor`,
+        ),
+      );
+    },
+  };
+  // Pages only ever await it, which needs nothing but `then`.
+  return refusal as unknown as Promise<SearchParams>;
+}
+
+/** Where `spark build` asks for the pages to prerender. */
+const PRERENDER_TARGETS = '/__spark/prerender';
+
+/** The pattern of a page file: its directories without groups. */
+function pagePattern(file: string): string {
+  const directories = file.split('/').slice(0, -1);
+  return `/${directories.filter((part) => !/^\(.*\)$/.test(part)).join('/')}`;
+}
+
+/** The URLs of every page that exports `prerender = true`. */
+async function prerenderTargets(): Promise<string[]> {
+  const targets: string[] = [];
+  for (const file of files) {
+    if (!/(?:^|\/)page\.[jt]sx?$/.test(file)) continue;
+    // A parallel route's page shows inside another page, never on its own.
+    if (file.split('/').some((part) => part.startsWith('@'))) continue;
+    const module = await load(file);
+    if (module?.['prerender'] !== true) continue;
+    if (file.split('/').some((part) => part.startsWith('(host='))) {
+      throw new Error(`${file} is prerendered, but pages of host groups cannot be prerendered yet`);
+    }
+    const pattern = pagePattern(file);
+    if (!pattern.includes('[')) {
+      targets.push(pattern);
+      continue;
+    }
+    const generate = module['generateStaticParams'];
+    if (typeof generate !== 'function') {
+      throw new Error(
+        `${file} is prerendered, and its path has parameters: export generateStaticParams() to list them`,
+      );
+    }
+    const listed: unknown = await (generate as () => unknown)();
+    if (!Array.isArray(listed)) {
+      throw new Error(`generateStaticParams() of ${file} must return a list of parameter objects`);
+    }
+    for (const params of listed) {
+      // `href` checks that every parameter is there.
+      targets.push(href(pattern as never, params as never));
+    }
+  }
+  return targets;
+}
+
+/** Why a request `spark build` makes to prerender a page cannot be answered. */
+function unprerenderable(context: ServerContext, path: string): string | undefined {
+  const middleware = [
+    ...(context.middleware ?? []).map((index) => `global middleware #${String(index + 1)}`),
+    ...scopedMiddleware(context.route ?? null),
+  ];
+  if (middleware.length === 0) return undefined;
+  return `${path} is prerendered, but middleware applies to it (${middleware.join(', ')}). Prerendered pages are served without running JavaScript middleware: remove \`export const prerender\` or exclude the path from the middleware.`;
+}
+
 export default function handler(request: Request, context: ServerContext = {}): Promise<Response> {
+  if (context.prerender === true) {
+    const path = new URL(request.url).pathname;
+    if (path === PRERENDER_TARGETS) {
+      return prerenderTargets().then((targets) => Response.json(targets));
+    }
+    const reason = unprerenderable(context, path);
+    if (reason !== undefined) return Promise.resolve(new Response(reason, { status: 500 }));
+  }
   const store = createRequestStore(request, context.dimensions);
   return requestStorage.run(store, () =>
     failures.run([], async () => {
@@ -809,8 +890,14 @@ async function respond(
     }
   }
 
+  // A prerendered page is rendered for every visitor at once.
+  const leaf = plan === null ? undefined : leafFile(plan.root);
+  if (leaf !== undefined && (await load(leaf))?.['prerender'] === true) store.prerendering = leaf;
   const rendering: Rendering = {
-    searchParams: Promise.resolve(searchParamsOf(target)),
+    searchParams:
+      store.prerendering === undefined
+        ? Promise.resolve(searchParamsOf(target))
+        : refusedSearchParams(store.prerendering),
     head: null,
     client: wantsComponents ? readRouterState(request) : undefined,
     // Pages the browser kept for other dimensions (another locale, say) are

@@ -36,10 +36,12 @@ Builds a release into `.build/releases/<id>/`:
 | `config.json`  | what the server applies from `spark.config.ts`                   |
 | `routes.json`  | the route files of the bundle                                    |
 | `server`       | the application's own binary, when it has native code            |
+| `prerendered/` | the [prerendered pages](rendering.md#pre-rendering), if any      |
 
 With a `Cargo.toml`, the build runs `cargo build --release` and writes the
 declarations for `spark:native/*` to `.build/types/native.d.ts`. It then
-checks the route tree as the server would. Only a complete, valid release
+checks the route tree as the server would, and prerenders the pages that ask
+for it. Only a complete, valid release
 becomes current: `.build/production` is switched to it atomically, and a
 failed build is removed. The five newest releases are kept.
 
@@ -68,6 +70,12 @@ not disturb it.
 
 The command runs the application's own binary when the release has one, else
 the prebuilt one.
+
+## `spark prerender`
+
+`spark prerender --directory <release>` renders the release's pages with
+`export const prerender = true` into its `prerendered/` directory. `spark
+build` runs it; see [rendering](rendering.md#pre-rendering).
 
 ## `spark routes`
 

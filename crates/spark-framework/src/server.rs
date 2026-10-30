@@ -43,6 +43,7 @@ use crate::fetch_cache::{FetchCache, FetchCacheError, FetchCacheSettings};
 use crate::fetch_commands;
 use crate::images::{DiskCache, ImageBackend, ImageService, LocalSource, RustImages};
 use crate::middleware::Middleware;
+use crate::prerendered::Prerendered;
 use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, RegisteredRoute, RouteHandler, RouteRegistrationError};
 use crate::rules::{MiddlewareMatchers, RuleError, Rules};
@@ -204,6 +205,8 @@ pub struct SparkBuilder {
     images: Option<Arc<dyn ImageBackend>>,
     image_origin: Option<String>,
     image_cache: Option<PathBuf>,
+    prerendered: Option<PathBuf>,
+    prerendering: bool,
 }
 
 impl SparkBuilder {
@@ -371,6 +374,19 @@ impl SparkBuilder {
         self
     }
 
+    /// The pages `spark build` prerendered, served without JavaScript.
+    pub fn prerendered(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.prerendered = Some(directory.into());
+        self
+    }
+
+    /// Serve `spark build` while it prerenders: every request is marked as
+    /// one, and the application lists the pages to prerender.
+    pub fn prerendering(mut self, prerendering: bool) -> Self {
+        self.prerendering = prerendering;
+        self
+    }
+
     /// How many V8 isolates render in parallel. Defaults to one per CPU.
     pub fn isolates(mut self, isolates: usize) -> Self {
         self.isolates = Some(isolates);
@@ -421,6 +437,11 @@ impl SparkBuilder {
                     .map_err(ServeError::Startup)
             })
             .transpose()?;
+        let prerendered = match &self.prerendered {
+            Some(directory) => Prerendered::load(directory)
+                .map_err(|error| ServeError::Startup(error.to_string()))?,
+            None => None,
+        };
         let errors = match &self.error_pages {
             Some(directory) => {
                 ErrorPages::load(directory).map_err(|source| ServeError::ErrorPages {
@@ -531,6 +552,8 @@ impl SparkBuilder {
                 errors,
                 assets,
                 images,
+                prerendered,
+                prerendering: self.prerendering,
                 routes,
                 resolver,
                 rules,

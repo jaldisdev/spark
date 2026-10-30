@@ -32,7 +32,7 @@ use crate::http::{self as spark_http, Body, Request, Response};
 /// Files whose names carry a content hash never change under the same URL.
 const HASHED_PREFIX: &str = "/assets/";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-const REVALIDATE: &str = "public, max-age=0, must-revalidate";
+pub(crate) const REVALIDATE: &str = "public, max-age=0, must-revalidate";
 
 #[derive(Debug, Clone)]
 pub(crate) struct StaticAssets {
@@ -58,7 +58,25 @@ impl StaticAssets {
         }
         let url_path = request.uri().path();
         let path = self.locate(url_path)?;
-        let file = match OpenFile::open(&path).await {
+        let cache_control = if url_path.starts_with(HASHED_PREFIX) {
+            IMMUTABLE
+        } else {
+            REVALIDATE
+        };
+        self.serve_file(request, &path, cache_control, None).await
+    }
+
+    /// The response for `path`, a file under the root, sent as
+    /// `content_type` if given and otherwise as its name says.
+    pub(crate) async fn serve_file(
+        &self,
+        request: &Request,
+        path: &Path,
+        cache_control: &'static str,
+        content_type: Option<&'static str>,
+    ) -> Option<Response> {
+        let method = request.method();
+        let file = match OpenFile::open(path).await {
             Ok(file) => file,
             Err(error) if error.is_not_found() => return None,
             Err(error) => {
@@ -67,12 +85,7 @@ impl StaticAssets {
             }
         };
 
-        let cache_control = if url_path.starts_with(HASHED_PREFIX) {
-            IMMUTABLE
-        } else {
-            REVALIDATE
-        };
-        let content_type = file.content_type.clone();
+        let content_type = content_type.map_or_else(|| file.content_type.clone(), str::to_owned);
         let last_modified = file.last_modified();
         let compressible = compression::compressible(&content_type);
 
@@ -82,7 +95,7 @@ impl StaticAssets {
             response
         } else {
             let (file, encoding) = if compressible {
-                self.variant(&path, request).await.unwrap_or((file, None))
+                self.variant(path, request).await.unwrap_or((file, None))
             } else {
                 (file, None)
             };
@@ -155,6 +168,10 @@ impl StaticAssets {
             }
         }
         None
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Map a URL path onto the root. Anything that could climb out of it is

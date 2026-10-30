@@ -1195,7 +1195,7 @@ fn respond(request: &Request, rendered: &Rendered) -> Response {
 }
 
 /// TLS for fetching remote images, on the same provider as the server.
-fn tls_config() -> rustls::ClientConfig {
+pub(crate) fn tls_config() -> rustls::ClientConfig {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),

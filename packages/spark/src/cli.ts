@@ -175,9 +175,14 @@ async function build(root: string): Promise<void> {
     const ownServer = path.join(release, APPLICATION_SERVER);
     const checker = (await exists(ownServer)) ? ownServer : process.env['SPARK_BINARY'];
     if (checker === undefined) {
-      console.log('spark: no server binary to check the route tree with (set SPARK_BINARY)');
+      console.log(
+        'spark: no server binary to check the route tree and prerender pages with (set SPARK_BINARY)',
+      );
     } else {
       await run(checker, ['routes', '--check', '--directory', release], { cwd: root });
+      // Pages with `export const prerender = true`, rendered by the release's
+      // own server so they come out exactly as it would render them.
+      await run(checker, ['prerender', '--directory', release], { cwd: root });
     }
   } catch (error) {
     await rm(release, { recursive: true, force: true });

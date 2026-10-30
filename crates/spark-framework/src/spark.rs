@@ -35,6 +35,7 @@ pub mod http;
 pub mod images;
 mod metrics;
 pub mod middleware;
+pub mod prerendered;
 pub mod route;
 pub mod routes;
 pub mod rules;

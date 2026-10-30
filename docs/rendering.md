@@ -56,6 +56,43 @@ Once the shell has gone out, the status is sent. An interrupt raised later
 (`notFound()` inside a streaming boundary) still renders its boundary, and the
 page is marked `noindex`; see [errors](errors.md).
 
+## Pre-rendering
+
+A page that is the same for every visitor can be rendered once, by
+`spark build`, and served as a file afterwards:
+
+```tsx
+// src/routes/handbook/[chapter]/page.tsx
+import type { PageProps } from '@jaldis/spark/routes';
+
+export const prerender = true;
+
+// Needed when the path has parameters: the values to render.
+export function generateStaticParams() {
+  return [{ chapter: 'intro' }, { chapter: 'routing' }];
+}
+
+export default async function Chapter({ params }: PageProps<'/handbook/[chapter]'>) {
+  const { chapter } = await params;
+  return <h1>{chapter}</h1>;
+}
+```
+
+The build renders each page through the release's own server, as HTML for
+full loads and as its payload for client navigations, and stores both
+compressed. Rust then answers those URLs from the files, without JavaScript;
+the query plays no part. Values `generateStaticParams` did not list still
+render per request.
+
+- A prerendered page cannot read the request: `cookies()`, `headers()`,
+  `locals()`, `dimensions()` and `searchParams` throw, in development too.
+- Rust middleware runs as for any request. JavaScript middleware and rewrites
+  would change what renders per request, so a URL they apply to is rendered
+  per request instead; the build refuses to prerender a page whose own URL
+  JavaScript middleware applies to.
+- Pages change with the next build; there is no revalidation of prerendered
+  pages yet. Pages in host groups cannot be prerendered yet.
+
 ## The root layout
 
 `src/routes/layout.tsx` renders the document:

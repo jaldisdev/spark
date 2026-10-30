@@ -97,3 +97,17 @@ describe('locals', () => {
     });
   });
 });
+
+describe('prerendered pages', () => {
+  it('may not read the request', () => {
+    const store = createRequestStore(new Request('https://example.test/'));
+    store.prerendering = 'handbook/[chapter]/page.tsx';
+    requestStorage.run(store, () => {
+      expect(() => headers()).toThrow(
+        'headers() reads the request, but handbook/[chapter]/page.tsx is prerendered',
+      );
+      expect(() => cookies()).toThrow('cookies() reads the request');
+      expect(() => locals()).toThrow('locals() reads the request');
+    });
+  });
+});

@@ -33,5 +33,6 @@ const middleware: Middleware = async (request, next) => {
 export default middleware;
 
 export const config: MiddlewareConfig = {
-  matcher: ['/[[...path]]'],
+  // Only where it does something: pages it skips can be prerendered.
+  matcher: ['/', '/legacy-blog/[...path]'],
 };

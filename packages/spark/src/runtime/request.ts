@@ -45,6 +45,11 @@ export type RequestStore = {
   location?: PageLocation;
   /** Unexpected server errors of this request, for the development overlay. */
   errors: ServerErrorReport[];
+  /**
+   * Set while rendering a page that is prerendered: it is rendered once for
+   * every visitor, so what one request carries is not its to read.
+   */
+  prerendering: string | undefined;
 };
 
 export const requestStorage = new AsyncLocalStorage<RequestStore>();
@@ -61,6 +66,7 @@ export function createRequestStore(
     locals: {},
     dimensions,
     errors: [],
+    prerendering: undefined,
   };
 }
 
@@ -68,6 +74,11 @@ export function currentRequest(caller: string): RequestStore {
   const store = requestStorage.getStore();
   if (store === undefined) {
     throw new Error(`${caller} can only be used while the server handles a request`);
+  }
+  if (store.prerendering !== undefined) {
+    throw new Error(
+      `${caller} reads the request, but ${store.prerendering} is prerendered: it is rendered once, for every visitor. Remove \`export const prerender\` to render it per request.`,
+    );
   }
   return store;
 }

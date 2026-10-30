@@ -39,6 +39,7 @@ const USAGE: &str = "\
 Usage: spark start [options]
        spark dev [options]
        spark routes [--directory <release>] [--check]
+       spark prerender --directory <release>
        spark rules
        spark types [--out <file>]
 
@@ -63,6 +64,9 @@ spark.config.ts when it has them.
 spark rules applies spark.config's headers, redirects and rewrites to one
 request, read as JSON from standard input, and writes the outcome as JSON.
 @jaldis/spark/testing uses it.
+
+spark prerender renders the pages of a release that export `prerender = true`
+into its prerendered/ directory; spark build runs it.
 
 spark routes lists the routes of the production build in the order they
 are matched, JavaScript and Rust alike; with --check it only validates them.
@@ -103,6 +107,15 @@ pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
         }
         Some((command, rest)) if command == "types" => {
             return match write_types(rest, configure(Spark::builder())) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some((command, rest)) if command == "prerender" => {
+            return match prerender(rest, configure) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(message) => {
                     eprintln!("{message}");
@@ -432,6 +445,7 @@ fn start(
             .bundle(&directory, directory.join("rsc/index.js"))
             .client_assets(directory.join("client"))
             .error_pages(directory.join("errors"))
+            .prerendered(directory.join(crate::prerendered::DIRECTORY))
             // Beside the releases, so a new release keeps what is resized.
             .image_cache(options.build.join("cache").join("images"));
         if let Some(isolates) = isolates {
@@ -445,6 +459,63 @@ fn start(
         .block_on(builder.serve())
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// `spark prerender --directory <release>`: serve the release on a private
+/// port and render its prerendered pages into it.
+fn prerender(
+    arguments: &[String],
+    configure: impl FnOnce(SparkBuilder) -> SparkBuilder,
+) -> Result<(), String> {
+    let directory = match arguments {
+        [flag, value] if flag == "--directory" => PathBuf::from(value),
+        _ => {
+            return Err(format!(
+                "spark prerender needs --directory <release>\n\n{USAGE}"
+            ));
+        }
+    };
+    let config = AppConfig::load(&directory.join("config.json"))
+        .map_err(|error| format!("{error}\n(is {} a Spark release?)", directory.display()))?;
+    let server = ServerConfig {
+        bind: BindAddress::tcp("127.0.0.1", 0),
+        http: HttpVersion::Http1,
+        ..ServerConfig::default()
+    };
+    init_tracing(&server.logging).map_err(|error| error.to_string())?;
+    let builder = Spark::builder()
+        .server(server)
+        .kv(Kv::memory())
+        .bundle(&directory, directory.join("rsc/index.js"))
+        .client_assets(directory.join("client"))
+        .config(config)
+        .isolates(1)
+        .prerendering(true);
+    let builder = configure(builder);
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let pages = executor.block_on(async move {
+        let server = builder.start().await.map_err(|error| error.to_string())?;
+        let address = server
+            .addresses()
+            .first()
+            .map(ToString::to_string)
+            .ok_or("the prerendering server has no address")?;
+        let pages = crate::prerendered::render_all(
+            &format!("http://{address}"),
+            &directory.join(crate::prerendered::DIRECTORY),
+        )
+        .await
+        .map_err(|error| error.to_string());
+        server.shutdown().await.map_err(|error| error.to_string())?;
+        pages
+    })?;
+    if !pages.is_empty() {
+        println!("spark: prerendered {}", pages.join(", "));
+    }
+    Ok(())
 }
 
 mod rules {

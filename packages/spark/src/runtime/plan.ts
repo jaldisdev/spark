@@ -66,6 +66,8 @@ export type ServerContext = {
   middleware?: number[];
   /** The request dimensions Rust middleware set, by name. */
   dimensions?: Record<string, string>;
+  /** Set while `spark build` prerenders pages: requests carry nothing of a visitor. */
+  prerender?: boolean;
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

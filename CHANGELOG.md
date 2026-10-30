@@ -23,6 +23,9 @@ The first release.
 - Routing: a route tree from `src/routes` and `src/routes.ts`, typed
   converters (`[id:int]`, custom ones), groups, parallel routes, host groups,
   typed routes and `href()`.
+- Pre-rendering: pages with `export const prerender = true` (and
+  `generateStaticParams()`) are rendered by `spark build` and served from
+  files by Rust.
 - Navigation: `<Link>` and the client router keeping layouts and parallel
   routes, navigation hooks, prefetching.
 - Modals: `router.dismiss(slot)` and `<Link dismiss>` close a parallel route
