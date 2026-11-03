@@ -6,3 +6,4 @@ CHANGELOG.md
 IMPLEMENTATION_PLAN.md
 crates/spark-framework/tests/fixtures/client/
 crates/spark-framework/tests/fixtures/errors/
+benchmarks/results/*.json
