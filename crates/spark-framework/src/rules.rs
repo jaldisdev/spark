@@ -767,6 +767,13 @@ fn compile_rewrite(
 struct MiddlewareEntry {
     /// `None` matches every request that reaches the application.
     matcher: Option<Vec<MatcherEntry>>,
+    /// Whether it runs for prerendered pages too.
+    #[serde(default = "applies_to_prerendered")]
+    prerendered: bool,
+}
+
+fn applies_to_prerendered() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -784,6 +791,8 @@ struct MatcherEntry {
 #[derive(Default)]
 pub(crate) struct MiddlewareMatchers {
     entries: Vec<Option<Vec<Rule>>>,
+    /// By position: whether the middleware runs for prerendered pages.
+    prerendered: Vec<bool>,
 }
 
 impl MiddlewareMatchers {
@@ -798,6 +807,7 @@ impl MiddlewareMatchers {
             serde_json::from_value(exported.clone()).map_err(|error| {
                 rule_error("middleware", format!("is not a list of matchers: {error}"))
             })?;
+        let prerendered = entries.iter().map(|entry| entry.prerendered).collect();
         let entries = entries
             .iter()
             .enumerate()
@@ -825,11 +835,23 @@ impl MiddlewareMatchers {
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            prerendered,
+        })
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// The positions of the middleware that apply to a prerendered page, in
+    /// order: those matching that do not leave prerendered pages alone.
+    pub(crate) fn matching_prerendered(&self, facts: &Facts) -> Vec<usize> {
+        self.matching(facts)
+            .into_iter()
+            .filter(|index| self.prerendered.get(*index).copied().unwrap_or(true))
+            .collect()
     }
 
     /// The positions of the middleware that apply, in order.

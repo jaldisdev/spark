@@ -25,30 +25,87 @@
 //! server on a private port, asks it for the pages to prerender, and stores
 //! each one twice: as HTML for full loads and as its RSC payload for client
 //! navigations, compressed as well.
+//!
+//! A stored page goes stale when its `revalidate` seconds have passed, or
+//! when a tag of the data it showed, or its path, is invalidated. It is then
+//! still served while the server renders it again in the background, through
+//! its own middleware and application, and replaces the files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use http::{HeaderValue, Method, header};
+use spark_transport::transport::RequestBody;
 
 use crate::assets::{REVALIDATE, StaticAssets};
-use crate::http::{Request, Response};
+use crate::cache::{Invalidations, Stamp, path_tags};
+use crate::http::{Connection, Request, Response};
 
 /// Where the build keeps them, in the release directory.
 pub const DIRECTORY: &str = "prerendered";
 const MANIFEST: &str = "manifest.json";
+const PAGES: &str = "pages";
+const HOSTS: &str = "hosts";
 const HTML: &str = "index.html";
 const PAYLOAD: &str = "index.rsc";
 const COMPONENT_TYPE: &str = "text/x-component";
 /// What the server answers prerender targets on, while prerendering.
 const TARGETS: &str = "/__spark/prerender";
+/// The data tags a prerendering render reports with its answer.
+const TAGS_HEADER: &str = "spark-prerender-tags";
+/// The seconds a prerendered page stays fresh, as the page says.
+const REVALIDATE_HEADER: &str = "spark-prerender-revalidate";
+/// Brotli quality for pages rendered while serving, where time matters more
+/// than the last few bytes; the build uses the best.
+const SERVING_QUALITY: u32 = 6;
+
+/// Marks a request the server makes to render a prerendered page again.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RenderingPrerendered;
+
+/// One page of the manifest.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Stored {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revalidate: Option<u64>,
+}
+
+/// A page the application asks to prerender.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Target {
+    path: String,
+    #[serde(default)]
+    host: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PageKey {
+    host: Option<String>,
+    path: String,
+}
+
+#[derive(Debug)]
+struct Page {
+    stored: Stored,
+    stamp: Stamp,
+    rendered: SystemTime,
+}
 
 /// The prerendered pages of a release.
-#[derive(Debug, Clone)]
 pub(crate) struct Prerendered {
+    root: PathBuf,
     files: StaticAssets,
-    pages: HashSet<String>,
+    pages: Mutex<HashMap<PageKey, Page>>,
+    regenerating: Mutex<HashSet<PageKey>>,
+    invalidations: Arc<Invalidations>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +126,8 @@ pub enum PrerenderError {
     Request(#[from] reqwest::Error),
     #[error("the list of pages to prerender is unreadable: {0}")]
     Targets(serde_json::Error),
+    #[error("reading the rendered page failed: {0}")]
+    Body(String),
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> PrerenderError {
@@ -76,43 +135,106 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> PrerenderError {
     move |source| PrerenderError::Io { path, source }
 }
 
-/// The directory of a page's files: `/` is the top, `/blog/1` is `blog/1`.
-fn page_directory(root: &Path, page: &str) -> PathBuf {
-    root.join(page.trim_matches('/'))
+/// The directory of a page's files: `pages/<path>`, or `hosts/<host>/<path>`
+/// for a page of a host group.
+fn page_directory(root: &Path, host: Option<&str>, path: &str) -> PathBuf {
+    let base = match host {
+        Some(host) => root.join(HOSTS).join(host),
+        None => root.join(PAGES),
+    };
+    base.join(path.trim_matches('/'))
+}
+
+/// Every tag whose invalidation makes the page stale: its data's, and its path's.
+fn all_tags(stored: &Stored) -> Vec<String> {
+    let mut tags = stored.tags.clone();
+    tags.extend(path_tags(&stored.path));
+    tags
 }
 
 impl Prerendered {
     /// The prerendered pages under `directory`, if the build wrote any.
-    pub(crate) fn load(directory: &Path) -> Result<Option<Self>, PrerenderError> {
+    pub(crate) fn load(
+        directory: &Path,
+        invalidations: Arc<Invalidations>,
+    ) -> Result<Option<Self>, PrerenderError> {
         let manifest = directory.join(MANIFEST);
         let text = match std::fs::read_to_string(&manifest) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io(&manifest)(error)),
         };
-        let pages: Vec<String> = serde_json::from_str(&text).map_err(PrerenderError::Targets)?;
+        let stored: Vec<Stored> = serde_json::from_str(&text).map_err(PrerenderError::Targets)?;
         let files = StaticAssets::new(directory).map_err(io(directory))?;
+        let root = files.root().to_owned();
+        let pages = stored
+            .into_iter()
+            .map(|stored| {
+                let file = page_directory(&root, stored.host.as_deref(), &stored.path).join(HTML);
+                let rendered = std::fs::metadata(&file)
+                    .and_then(|metadata| metadata.modified())
+                    .unwrap_or_else(|_| SystemTime::now());
+                let key = PageKey {
+                    host: stored.host.clone(),
+                    path: stored.path.clone(),
+                };
+                let stamp = invalidations.stamp(&all_tags(&stored));
+                (
+                    key,
+                    Page {
+                        stored,
+                        stamp,
+                        rendered,
+                    },
+                )
+            })
+            .collect();
         Ok(Some(Self {
+            root,
             files,
-            pages: pages.into_iter().collect(),
+            pages: Mutex::new(pages),
+            regenerating: Mutex::new(HashSet::new()),
+            invalidations,
         }))
     }
 
-    /// The stored page for `request`: its HTML, or its payload for a client
-    /// navigation. The query plays no part: a prerendered page has none.
-    pub(crate) async fn serve(&self, request: &Request) -> Option<Response> {
+    fn pages(&self) -> std::sync::MutexGuard<'_, HashMap<PageKey, Page>> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The key of the stored page for `request`, if there is one. `host` is
+    /// the request's host when the route belongs to a host group.
+    pub(crate) fn key(&self, request: &Request, host: Option<String>) -> Option<PageKey> {
         if request.method() != Method::GET && request.method() != Method::HEAD {
             return None;
         }
         let path = request.uri().path();
-        let page = if path.len() > 1 {
+        let path = if path.len() > 1 {
             path.trim_end_matches('/')
         } else {
             path
         };
-        if !self.pages.contains(page) {
-            return None;
-        }
+        let key = PageKey {
+            host,
+            path: path.to_owned(),
+        };
+        self.pages().contains_key(&key).then_some(key)
+    }
+
+    /// The stored page for `request`: its HTML, or its payload for a client
+    /// navigation, and whether it is stale. The query plays no part: a
+    /// prerendered page has none.
+    pub(crate) async fn serve(&self, request: &Request, key: &PageKey) -> Option<(Response, bool)> {
+        let stale = {
+            let pages = self.pages();
+            let page = pages.get(key)?;
+            let expired = page.stored.revalidate.is_some_and(|seconds| {
+                page.rendered
+                    .elapsed()
+                    .is_ok_and(|age| age >= Duration::from_secs(seconds))
+            });
+            expired || self.invalidations.stamp(&all_tags(&page.stored)) != page.stamp
+        };
         let wants_payload = request
             .headers()
             .get(header::ACCEPT)
@@ -123,7 +245,7 @@ impl Prerendered {
         } else {
             (HTML, "text/html;charset=utf-8")
         };
-        let file = page_directory(self.files.root(), page).join(name);
+        let file = page_directory(&self.root, key.host.as_deref(), &key.path).join(name);
         let mut response = self
             .files
             .serve_file(request, &file, REVALIDATE, Some(content_type))
@@ -131,8 +253,162 @@ impl Prerendered {
         response
             .headers_mut()
             .append(header::VARY, HeaderValue::from_static("accept"));
-        Some(response)
+        Some((response, stale))
     }
+
+    /// Whether this caller is the one to render `key` again; nobody else is
+    /// at the moment.
+    pub(crate) fn claim(&self, key: &PageKey) -> bool {
+        self.regenerating
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone())
+    }
+
+    /// Render `key` again with `render` (the server's own request chain)
+    /// and replace its files. On failure the old page stays, and is tried
+    /// again on a later request.
+    pub(crate) async fn regenerate<F, Fut>(&self, key: PageKey, render: F)
+    where
+        F: Fn(Request) -> Fut,
+        Fut: Future<Output = Response>,
+    {
+        if let Err(error) = self.render_again(&key, render).await {
+            tracing::error!(%error, path = key.path, host = key.host, "a prerendered page could not be rendered again; the old one stays");
+        }
+        self.regenerating
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+    }
+
+    async fn render_again<F, Fut>(&self, key: &PageKey, render: F) -> Result<(), PrerenderError>
+    where
+        F: Fn(Request) -> Fut,
+        Fut: Future<Output = Response>,
+    {
+        let Some(previous) = self.pages().get(key).map(|page| page.stored.clone()) else {
+            return Ok(());
+        };
+        // Versions as they are before rendering: an invalidation arriving
+        // meanwhile must leave the new page stale.
+        let before = self.invalidations.stamp(&all_tags(&previous));
+        let mut bodies = Vec::new();
+        let mut reported = None;
+        for (name, accept) in [(HTML, "text/html"), (PAYLOAD, COMPONENT_TYPE)] {
+            let mut request = http::Request::new(RequestBody::Empty);
+            *request.uri_mut() = key
+                .path
+                .parse()
+                .map_err(|error: http::uri::InvalidUri| PrerenderError::Body(error.to_string()))?;
+            let host = key.host.as_deref().unwrap_or("localhost");
+            if let Ok(value) = HeaderValue::from_str(host) {
+                request.headers_mut().insert(header::HOST, value);
+            }
+            request
+                .headers_mut()
+                .insert(header::ACCEPT, HeaderValue::from_static(accept));
+            request.extensions_mut().insert(Connection {
+                secure: false,
+                client: None,
+                server: None,
+            });
+            request.extensions_mut().insert(RenderingPrerendered);
+            let response = render(request).await;
+            let status = response.status();
+            if reported.is_none() {
+                reported = Some(reported_by(response.headers(), &previous));
+            }
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .map_err(|error| PrerenderError::Body(error.to_string()))?;
+            if status != http::StatusCode::OK {
+                return Err(PrerenderError::Failed {
+                    path: key.path.clone(),
+                    status,
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                });
+            }
+            bodies.push((name, body));
+        }
+        let directory = page_directory(&self.root, key.host.as_deref(), &key.path);
+        for (name, body) in &bodies {
+            write_page(&directory.join(name), body, SERVING_QUALITY)?;
+        }
+        let stored = reported.unwrap_or(previous.clone());
+        let stamp = if self.invalidations.stamp(&all_tags(&previous)) == before {
+            self.invalidations.stamp(&all_tags(&stored))
+        } else {
+            Stamp::default()
+        };
+        self.pages().insert(
+            key.clone(),
+            Page {
+                stored,
+                stamp,
+                rendered: SystemTime::now(),
+            },
+        );
+        tracing::info!(
+            path = key.path,
+            host = key.host,
+            "rendered a prerendered page again"
+        );
+        Ok(())
+    }
+}
+
+/// The page as a prerendering render described it: the data tags it showed
+/// and how long it stays fresh.
+fn reported_by(headers: &http::HeaderMap, previous: &Stored) -> Stored {
+    let tags = headers
+        .get(TAGS_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+        .unwrap_or_default();
+    let revalidate = headers
+        .get(REVALIDATE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    Stored {
+        path: previous.path.clone(),
+        host: previous.host.clone(),
+        tags,
+        revalidate,
+    }
+}
+
+/// Write `body` to `file` with its compressed versions beside it, each
+/// replacing the old one at once.
+fn write_page(file: &Path, body: &[u8], quality: u32) -> Result<(), PrerenderError> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(io(parent))?;
+    }
+    let with = |extension: &str| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(extension);
+        PathBuf::from(name)
+    };
+    let mut brotli = Vec::new();
+    {
+        let mut writer = brotli::CompressorWriter::new(&mut brotli, 4096, quality, 22);
+        writer.write_all(body).map_err(io(file))?;
+    }
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    gzip.write_all(body).map_err(io(file))?;
+    let gzip = gzip.finish().map_err(io(file))?;
+    for (target, content) in [
+        (with(".br"), brotli.as_slice()),
+        (with(".gz"), gzip.as_slice()),
+        (file.to_owned(), body),
+    ] {
+        let temporary = with(&format!(".{}.tmp", std::process::id()));
+        std::fs::write(&temporary, content).map_err(io(&temporary))?;
+        std::fs::rename(&temporary, &target).map_err(io(&target))?;
+    }
+    Ok(())
 }
 
 /// Render the pages the server at `base` lists into `directory`.
@@ -150,60 +426,149 @@ pub async fn render_all(base: &str, directory: &Path) -> Result<Vec<String>, Pre
             body: text,
         });
     }
-    let pages: Vec<String> = serde_json::from_str(&text).map_err(PrerenderError::Targets)?;
-    if pages.is_empty() {
-        return Ok(pages);
+    let targets: Vec<Target> = serde_json::from_str(&text).map_err(PrerenderError::Targets)?;
+    if targets.is_empty() {
+        return Ok(Vec::new());
     }
     std::fs::create_dir_all(directory).map_err(io(directory))?;
-    for page in &pages {
-        let target = page_directory(directory, page);
-        std::fs::create_dir_all(&target).map_err(io(&target))?;
+    let mut manifest = Vec::new();
+    let mut names = Vec::new();
+    for target in targets {
+        let page_files = page_directory(directory, target.host.as_deref(), &target.path);
+        let mut stored = Stored {
+            path: target.path.clone(),
+            host: target.host.clone(),
+            tags: Vec::new(),
+            revalidate: None,
+        };
         for (name, accept) in [(HTML, "text/html"), (PAYLOAD, COMPONENT_TYPE)] {
-            let response = client
-                .get(format!("{base}{page}"))
-                .header(header::ACCEPT, accept)
-                .send()
-                .await?;
+            let mut request = client
+                .get(format!("{base}{}", target.path))
+                .header(header::ACCEPT, accept);
+            if let Some(host) = &target.host {
+                request = request.header(header::HOST, host);
+            }
+            let response = request.send().await?;
             let status = response.status();
+            if name == HTML {
+                stored = reported_by(response.headers(), &stored);
+            }
             let body = response.bytes().await?;
             if status != http::StatusCode::OK {
                 return Err(PrerenderError::Failed {
-                    path: page.clone(),
+                    path: target.path.clone(),
                     status,
                     body: String::from_utf8_lossy(&body).into_owned(),
                 });
             }
-            let file = target.join(name);
-            std::fs::write(&file, &body).map_err(io(&file))?;
-            compress(&file, &body)?;
+            write_page(&page_files.join(name), &body, 11)?;
         }
+        names.push(match &target.host {
+            Some(host) => format!("{host}{}", target.path),
+            None => target.path.clone(),
+        });
+        manifest.push(stored);
     }
-    let manifest = directory.join(MANIFEST);
-    let text = serde_json::to_string_pretty(&pages).map_err(PrerenderError::Targets)?;
-    std::fs::write(&manifest, text).map_err(io(&manifest))?;
-    Ok(pages)
+    let file = directory.join(MANIFEST);
+    let text = serde_json::to_string_pretty(&manifest).map_err(PrerenderError::Targets)?;
+    std::fs::write(&file, text).map_err(io(&file))?;
+    Ok(names)
 }
 
-/// Brotli and gzip versions beside `file`, as the build writes them for
-/// static files.
-fn compress(file: &Path, body: &[u8]) -> Result<(), PrerenderError> {
-    let with = |extension: &str| {
-        let mut name = file.as_os_str().to_owned();
-        name.push(".");
-        name.push(extension);
-        PathBuf::from(name)
-    };
-    let mut brotli = Vec::new();
-    {
-        let mut writer = brotli::CompressorWriter::new(&mut brotli, 4096, 11, 22);
-        writer.write_all(body).map_err(io(file))?;
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    fn get(path: &str) -> Request {
+        let mut request = http::Request::new(RequestBody::Empty);
+        *request.uri_mut() = path.parse().expect("a path");
+        request
     }
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    gzip.write_all(body).map_err(io(file))?;
-    let gzip = gzip.finish().map_err(io(file))?;
-    for (extension, compressed) in [("br", brotli), ("gz", gzip)] {
-        let path = with(extension);
-        std::fs::write(&path, compressed).map_err(io(&path))?;
+
+    #[tokio::test]
+    async fn pages_go_stale_with_their_tags_and_their_path() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let stored = vec![
+            Stored {
+                path: "/news".to_owned(),
+                host: None,
+                tags: vec!["news".to_owned()],
+                revalidate: None,
+            },
+            Stored {
+                path: "/".to_owned(),
+                host: Some("docs.example".to_owned()),
+                tags: Vec::new(),
+                revalidate: Some(3600),
+            },
+        ];
+        for page in &stored {
+            let files = page_directory(directory.path(), page.host.as_deref(), &page.path);
+            write_page(&files.join(HTML), b"<p>page</p>", 1).expect("written");
+            write_page(&files.join(PAYLOAD), b"0:null\n", 1).expect("written");
+        }
+        std::fs::write(
+            directory.path().join(MANIFEST),
+            serde_json::to_string(&stored).expect("encoded"),
+        )
+        .expect("written");
+        let invalidations = Invalidations::start(spark_kv::Kv::memory())
+            .await
+            .expect("started");
+        let prerendered = Prerendered::load(directory.path(), Arc::clone(&invalidations))
+            .expect("readable")
+            .expect("present");
+
+        let news = prerendered.key(&get("/news/"), None).expect("stored");
+        let (response, stale) = prerendered
+            .serve(&get("/news"), &news)
+            .await
+            .expect("served");
+        assert_eq!(response.status(), 200);
+        assert!(!stale);
+        assert!(
+            prerendered.key(&get("/"), None).is_none(),
+            "the host group's page is not the page for other hosts"
+        );
+        assert!(
+            prerendered
+                .key(&get("/"), Some("docs.example".to_owned()))
+                .is_some()
+        );
+
+        invalidations
+            .invalidate(&["news".to_owned()])
+            .await
+            .expect("invalidated");
+        assert!(
+            prerendered
+                .serve(&get("/news"), &news)
+                .await
+                .expect("served")
+                .1
+        );
+
+        let (_, docs_stale) = prerendered
+            .serve(
+                &get("/"),
+                &prerendered
+                    .key(&get("/"), Some("docs.example".to_owned()))
+                    .expect("stored"),
+            )
+            .await
+            .expect("served");
+        assert!(!docs_stale, "an hour has not passed");
+        invalidations
+            .invalidate(&[crate::cache::revalidated_path_tag("/", false)])
+            .await
+            .expect("invalidated");
+        let key = prerendered
+            .key(&get("/"), Some("docs.example".to_owned()))
+            .expect("stored");
+        assert!(prerendered.serve(&get("/"), &key).await.expect("served").1);
+        assert!(prerendered.claim(&key));
+        assert!(!prerendered.claim(&key), "one render again at a time");
     }
-    Ok(())
 }

@@ -51,13 +51,24 @@ const setsCookie: Middleware = async (_request, next) => {
 
 vi.mock('virtual:spark/middleware', () => ({
   entries: [
-    { name: 'outer', module: { default: tagging('outer') }, matcher: undefined },
-    { name: 'inner', module: { default: tagging('inner') }, matcher: undefined },
-    { name: 'rewriting', module: { default: rewriting }, matcher: undefined },
+    {
+      name: 'outer',
+      module: { default: tagging('outer') },
+      matcher: undefined,
+      prerendered: undefined,
+    },
+    {
+      name: 'inner',
+      module: { default: tagging('inner'), config: { prerendered: false } },
+      matcher: undefined,
+      prerendered: undefined,
+    },
+    { name: 'rewriting', module: { default: rewriting }, matcher: undefined, prerendered: false },
     {
       name: 'cookies',
       module: { default: setsCookie, config: { matcher: '/account' } },
       matcher: undefined,
+      prerendered: undefined,
     },
   ],
 }));
@@ -140,10 +151,10 @@ afterEach(() => {
 describe('middleware', () => {
   it('reports each module’s matcher to the server', () => {
     expect(middlewareMatchers).toEqual([
-      { matcher: null },
-      { matcher: null },
-      { matcher: null },
-      { matcher: [{ source: '/account', has: [], missing: [] }] },
+      { matcher: null, prerendered: true },
+      { matcher: null, prerendered: false },
+      { matcher: null, prerendered: false },
+      { matcher: [{ source: '/account', has: [], missing: [] }], prerendered: true },
     ]);
   });
 

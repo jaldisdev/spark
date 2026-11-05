@@ -25,6 +25,8 @@ declare module 'virtual:spark/middleware' {
     module: Record<string, unknown>;
     /** The matcher the configuration gave, already checked and normalised. */
     matcher: { source: string; has: unknown[]; missing: unknown[] }[] | undefined;
+    /** Whether it runs for prerendered pages, when the configuration says. */
+    prerendered: boolean | undefined;
   }[];
 }
 

@@ -50,4 +50,11 @@ export type RouteMiddleware<Pattern extends RoutePattern = RoutePattern> = (
 export type MiddlewareConfig = {
   /** Without one, the middleware runs for every request the application answers. */
   matcher?: Matcher;
+  /**
+   * Whether the middleware runs for prerendered pages too. With `false`,
+   * prerendered pages are served, and rendered at build time, without it:
+   * catch-all middleware can leave them alone. Defaults to `true`, which
+   * renders the pages it matches per request instead.
+   */
+  prerendered?: boolean;
 };

@@ -437,11 +437,6 @@ impl SparkBuilder {
                     .map_err(ServeError::Startup)
             })
             .transpose()?;
-        let prerendered = match &self.prerendered {
-            Some(directory) => Prerendered::load(directory)
-                .map_err(|error| ServeError::Startup(error.to_string()))?,
-            None => None,
-        };
         let errors = match &self.error_pages {
             Some(directory) => {
                 ErrorPages::load(directory).map_err(|source| ServeError::ErrorPages {
@@ -473,6 +468,12 @@ impl SparkBuilder {
         }
         let kv = self.kv.unwrap_or_else(Kv::memory);
         let invalidations = Invalidations::start(kv.clone()).await?;
+        let prerendered = match &self.prerendered {
+            Some(directory) => Prerendered::load(directory, Arc::clone(&invalidations))
+                .map_err(|error| ServeError::Startup(error.to_string()))?
+                .map(Arc::new),
+            None => None,
+        };
         let fetch_cache = Arc::new(FetchCache::new(
             self.fetch_cache,
             kv.clone(),
@@ -553,6 +554,7 @@ impl SparkBuilder {
                 assets,
                 images,
                 prerendered,
+                chain: std::sync::OnceLock::new(),
                 prerendering: self.prerendering,
                 routes,
                 resolver,

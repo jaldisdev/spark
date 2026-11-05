@@ -247,18 +247,26 @@ function middlewareModule(loaded: LoadedConfig): Plugin {
     async load(id) {
       if (id !== RESOLVED_MIDDLEWARE_MODULE) return undefined;
       const configured = loadedConfig(loaded).middleware;
-      let stack: { name: string; specifier: string; matcher: unknown }[];
+      let stack: { name: string; specifier: string; matcher: unknown; prerendered: unknown }[];
       if (configured === undefined) {
         const file = await firstExisting(root, MIDDLEWARE_FILES);
         stack =
           file === undefined
             ? []
-            : [{ name: path.relative(root, file), specifier: file, matcher: undefined }];
+            : [
+                {
+                  name: path.relative(root, file),
+                  specifier: file,
+                  matcher: undefined,
+                  prerendered: undefined,
+                },
+              ];
       } else {
         stack = configured.map((entry) => ({
           name: entry.module,
           specifier: specifierOf(root, entry.module),
           matcher: entry.matcher,
+          prerendered: entry.prerendered,
         }));
       }
       const imports = stack.map(
@@ -269,7 +277,7 @@ function middlewareModule(loaded: LoadedConfig): Plugin {
         (entry, index) =>
           `  { name: ${JSON.stringify(entry.name)}, module: middleware${String(index)}, matcher: ${
             entry.matcher === undefined ? 'undefined' : JSON.stringify(entry.matcher)
-          } },`,
+          }, prerendered: ${entry.prerendered === undefined ? 'undefined' : JSON.stringify(entry.prerendered)} },`,
       );
       return [...imports, `export const entries = [\n${entries.join('\n')}\n];`, ''].join('\n');
     },

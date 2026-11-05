@@ -25,7 +25,10 @@ The first release.
   typed routes and `href()`.
 - Pre-rendering: pages with `export const prerender = true` (and
   `generateStaticParams()`) are rendered by `spark build` and served from
-  files by Rust.
+  files by Rust; they are rendered again in the background after
+  `revalidate` seconds or when their data's tags or their path are
+  invalidated; host groups are prerendered per host; middleware with
+  `prerendered: false` leaves them alone.
 - Navigation: `<Link>` and the client router keeping layouts and parallel
   routes, navigation hooks, prefetching.
 - Modals: `router.dismiss(slot)` and `<Link dismiss>` close a parallel route

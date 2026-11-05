@@ -197,6 +197,11 @@ impl ResponseBody {
         }
     }
 
+    /// The whole body, read to its end.
+    pub async fn collect(self) -> Result<Bytes, StreamError> {
+        Ok(self.into_boxed().collect().await?.to_bytes())
+    }
+
     pub(crate) fn into_boxed(self) -> BoxBody<Bytes, StreamError> {
         match self {
             Self::Empty => Empty::new().map_err(|never| match never {}).boxed(),

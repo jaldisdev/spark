@@ -37,7 +37,7 @@ use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Re
 use crate::images::{IMAGE_PATH, ImageService};
 use crate::metrics;
 use crate::middleware::{BoxFuture, Middleware, Next, Terminal};
-use crate::prerendered::Prerendered;
+use crate::prerendered::{PageKey, Prerendered, RenderingPrerendered};
 use crate::route::Bound;
 use crate::route::{Native, Shared};
 use crate::routes::{NativeRoutes, Routed};
@@ -54,16 +54,37 @@ const RESPONSE_CHANNEL_DEPTH: usize = 16;
 /// Everything a request passes through, shared by all connections.
 #[derive(Clone)]
 pub(crate) struct Pipeline {
+    chain: Arc<Chain>,
+}
+
+/// The Rust middleware and the application they end in: what one request
+/// goes through.
+pub(crate) struct Chain {
     middleware: Arc<[Arc<dyn Middleware>]>,
     terminal: Arc<dyn Terminal>,
 }
 
+impl Chain {
+    pub(crate) async fn run(&self, request: Request) -> Response {
+        Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal))
+            .run(request)
+            .await
+    }
+}
+
 impl Pipeline {
     pub(crate) fn new(middleware: Vec<Arc<dyn Middleware>>, application: Application) -> Self {
-        Self {
+        let application = Arc::new(application);
+        let chain = Arc::new(Chain {
             middleware: middleware.into(),
-            terminal: Arc::new(Entry(Arc::new(application))),
+            terminal: Arc::new(Entry(Arc::clone(&application))),
+        });
+        // The application renders prerendered pages again through the whole
+        // chain, as a request would; it holds it weakly, as it is inside it.
+        if application.chain.set(Arc::downgrade(&chain)).is_err() {
+            tracing::error!("the request chain was set twice");
         }
+        Self { chain }
     }
 }
 
@@ -89,8 +110,7 @@ impl Dispatch for Pipeline {
         }
         let method = request.method().clone();
         let encodings = compression::accepted(request.headers());
-        let next = Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal));
-        let response = next.run(request).instrument(span.clone()).await;
+        let response = self.chain.run(request).instrument(span.clone()).await;
         span.record("status", response.status().as_u16());
         let response = compression::compress(&method, &encodings, response);
         spark_http::into_transport(response)
@@ -146,7 +166,9 @@ pub(crate) struct Application {
     pub(crate) errors: ErrorPages,
     pub(crate) assets: Option<StaticAssets>,
     pub(crate) images: Option<Arc<ImageService>>,
-    pub(crate) prerendered: Option<Prerendered>,
+    pub(crate) prerendered: Option<Arc<Prerendered>>,
+    /// The chain this application ends, for rendering pages again.
+    pub(crate) chain: std::sync::OnceLock<std::sync::Weak<Chain>>,
     /// Set while `spark build` prerenders through this server.
     pub(crate) prerendering: bool,
     pub(crate) routes: NativeRoutes,
@@ -208,6 +230,12 @@ fn route_pattern(file: &str) -> String {
     format!("/{}", segments.join("/"))
 }
 
+/// Whether the page the plan leads to belongs to a host group.
+fn in_host_group(plan: &Plan) -> bool {
+    plan.leaf_file()
+        .is_some_and(|file| file.split('/').any(|part| part.starts_with("(host=")))
+}
+
 /// Whether a JavaScript `middleware.ts` applies to any level of the plan.
 fn script_middleware(plan: &Plan) -> bool {
     let mut level: Vec<&PlanNode> = vec![&plan.root];
@@ -267,8 +295,27 @@ impl Application {
         self.middleware_matchers.is_empty()
             || self
                 .middleware_matchers
-                .matching(&Facts::of(request))
+                .matching_prerendered(&Facts::of(request))
                 .is_empty()
+    }
+
+    /// Render a stale prerendered page again in the background, once.
+    fn render_again(&self, prerendered: &Arc<Prerendered>, key: PageKey) {
+        let Some(chain) = self.chain.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        if !prerendered.claim(&key) {
+            return;
+        }
+        let prerendered = Arc::clone(prerendered);
+        tokio::spawn(async move {
+            prerendered
+                .regenerate(key, |request| {
+                    let chain = Arc::clone(&chain);
+                    async move { chain.run(request).await }
+                })
+                .await;
+        });
     }
 
     async fn respond(self: &Arc<Self>, request: Request) -> Response {
@@ -447,11 +494,21 @@ impl Application {
                 .instrument(span)
                 .await;
         }
-        if let Some(prerendered) = &self.prerendered
+        let rendering_prerendered =
+            self.prerendering || request.extensions().get::<RenderingPrerendered>().is_some();
+        if !rendering_prerendered
+            && let Some(prerendered) = &self.prerendered
             && let Some(plan) = &plan
             && self.serves_prerendered(&request, plan)
-            && let Some(response) = prerendered.serve(&request).await
+            && let Some(key) = prerendered.key(
+                &request,
+                in_host_group(plan).then(|| host_of(&request)).flatten(),
+            )
+            && let Some((response, stale)) = prerendered.serve(&request, &key).await
         {
+            if stale {
+                self.render_again(prerendered, key);
+            }
             return response;
         }
         let route = plan
@@ -468,7 +525,7 @@ impl Application {
         if !dimensions.is_empty() {
             context.insert("dimensions".to_owned(), dimensions.to_json());
         }
-        if self.prerendering {
+        if rendering_prerendered {
             context.insert("prerender".to_owned(), serde_json::json!(true));
         }
         if original.is_some() {
@@ -485,10 +542,14 @@ impl Application {
                 facts.path = original.original.path().to_owned();
                 facts.query = original.original.query().map(str::to_owned);
             }
-            context.insert(
-                "middleware".to_owned(),
-                serde_json::json!(self.middleware_matchers.matching(&facts)),
-            );
+            // A prerendered page is rendered without the middleware that
+            // leaves prerendered pages alone.
+            let matching = if rendering_prerendered {
+                self.middleware_matchers.matching_prerendered(&facts)
+            } else {
+                self.middleware_matchers.matching(&facts)
+            };
+            context.insert("middleware".to_owned(), serde_json::json!(matching));
         }
         if !context.is_empty() {
             match serde_json::to_string(&context) {

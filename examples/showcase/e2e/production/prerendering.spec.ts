@@ -42,3 +42,41 @@ test('client navigations between prerendered pages use their payload', async ({
   await expect(page.getByRole('heading', { name: 'Handbook: routing' })).toBeVisible();
   expect(documents()).toBe(1);
 });
+
+const renderedAt = async (response: { text(): Promise<string> }) =>
+  /id="rendered-at">([^<]+)</.exec(await response.text())?.[1];
+
+test('a prerendered page past its revalidate time is served while it renders again', async ({
+  request,
+}) => {
+  const first = await renderedAt(await request.get('/bulletin'));
+  await expect
+    .poll(async () => renderedAt(await request.get('/bulletin')), { timeout: 10_000 })
+    .not.toBe(first);
+});
+
+test('invalidating the tag of its data renders a prerendered page again', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/clockboard');
+  const before = await page.locator('#rendered-at').textContent();
+  await page.getByRole('button', { name: 'Refresh the board' }).click();
+  await expect
+    .poll(async () => renderedAt(await request.get('/clockboard')), { timeout: 10_000 })
+    .not.toBe(before);
+});
+
+test('pages of host groups are prerendered for their hosts', async ({ request }) => {
+  const docs = await request.get('/', { headers: { host: 'docs.localhost' } });
+  expect(await docs.text()).toContain('Spark docs');
+  expect(docs.headers()['last-modified']).toBeDefined();
+  // The same path on another host is the other page, rendered per request.
+  const home = await request.get('/');
+  expect(home.headers()['last-modified']).toBeUndefined();
+});
+
+test('catch-all middleware can leave prerendered pages alone', async ({ request }) => {
+  expect((await request.get('/handbook/intro')).headers()['x-middleware']).toBeUndefined();
+  expect((await request.get('/about')).headers()['x-middleware']).toBe('global');
+});

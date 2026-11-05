@@ -147,7 +147,10 @@ async function cachedFetch(
   options: FetchCacheOptions | undefined,
   upstream: Upstream,
 ): Promise<Response> {
-  const policy = policyFor(request, options, requestStorage.getStore()?.dimensions);
+  const store = requestStorage.getStore();
+  // A prerendered page goes stale with the data it shows.
+  for (const tag of options?.tags ?? []) store?.tags.add(tag);
+  const policy = policyFor(request, options, store?.dimensions);
   if (policy === undefined) return upstream(request);
 
   let lookup: Lookup;

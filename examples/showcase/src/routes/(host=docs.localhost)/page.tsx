@@ -19,6 +19,9 @@
 
 import { Link } from '@jaldis/spark/link';
 
+// Rendered at build time, for docs.localhost.
+export const prerender = true;
+
 export default function DocsHome() {
   return (
     <main>

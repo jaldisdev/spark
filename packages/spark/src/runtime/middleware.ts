@@ -44,13 +44,19 @@ function handlerOf(module: Record<string, unknown>, name: string): Handler {
 }
 
 const globalStack = entries.map((entry) => {
-  const exported = (entry.module['config'] as { matcher?: unknown } | undefined)?.matcher;
+  const config = entry.module['config'] as { matcher?: unknown; prerendered?: unknown } | undefined;
+  const exported = config?.matcher;
+  const prerendered = entry.prerendered ?? config?.prerendered ?? true;
+  if (typeof prerendered !== 'boolean') {
+    throw new Error(`${entry.name}: config.prerendered must be true or false`);
+  }
   return {
     name: entry.name,
     handler: handlerOf(entry.module, entry.name),
     matcher:
       entry.matcher ??
       (exported === undefined ? null : normalizeMatcher(exported, `${entry.name}: config.matcher`)),
+    prerendered,
   };
 });
 
@@ -58,9 +64,10 @@ const globalStack = entries.map((entry) => {
  * For the server: how each global middleware is matched, by position. It
  * decides which of them a request goes through before calling the handler.
  */
-export const middlewareMatchers: { matcher: readonly MatcherShape[] | null }[] = globalStack.map(
-  ({ matcher }) => ({ matcher }),
-);
+export const middlewareMatchers: {
+  matcher: readonly MatcherShape[] | null;
+  prerendered: boolean;
+}[] = globalStack.map(({ matcher, prerendered }) => ({ matcher, prerendered }));
 
 /** JavaScript middleware files in the plan's directories, parents before children. */
 export function scopedMiddleware(plan: Plan | null): string[] {

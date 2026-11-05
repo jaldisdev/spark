@@ -50,6 +50,10 @@ export type RequestStore = {
    * every visitor, so what one request carries is not its to read.
    */
   prerendering: string | undefined;
+  /** The tags of the data the request fetched, which invalidate what it rendered. */
+  tags: Set<string>;
+  /** How long a prerendered page stays fresh, in seconds, as the page says. */
+  revalidate: number | undefined;
 };
 
 export const requestStorage = new AsyncLocalStorage<RequestStore>();
@@ -67,6 +71,8 @@ export function createRequestStore(
     dimensions,
     errors: [],
     prerendering: undefined,
+    tags: new Set(),
+    revalidate: undefined,
   };
 }
 

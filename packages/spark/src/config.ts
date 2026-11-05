@@ -100,7 +100,7 @@ export type NormalizedMatcher = { source: string; has: Condition[]; missing: Con
  * package (`@jaldis/spark/middleware/…`). `matcher` replaces the one the
  * module exports.
  */
-export type MiddlewareEntry = string | { module: string; matcher?: Matcher };
+export type MiddlewareEntry = string | { module: string; matcher?: Matcher; prerendered?: boolean };
 
 type Resolvable<T> = T | (() => T | Promise<T>);
 
@@ -211,7 +211,13 @@ export type ResolvedConfig = {
   routesDirectory: string;
   routesFile: string;
   /** `undefined` when the configuration leaves the stack to `src/middleware.ts`. */
-  middleware: { module: string; matcher: NormalizedMatcher[] | undefined }[] | undefined;
+  middleware:
+    | {
+        module: string;
+        matcher: NormalizedMatcher[] | undefined;
+        prerendered: boolean | undefined;
+      }[]
+    | undefined;
   server: ServerConfig;
 };
 
@@ -595,15 +601,22 @@ function middlewareStack(value: unknown): ResolvedConfig['middleware'] {
   if (value === undefined) return undefined;
   return list(value, 'middleware').map((entry, index) => {
     const at = `middleware[${String(index)}]`;
-    if (typeof entry === 'string') return { module: string(entry, at), matcher: undefined };
+    if (typeof entry === 'string') {
+      return { module: string(entry, at), matcher: undefined, prerendered: undefined };
+    }
     const settings = record(entry, at);
-    checkKeys(settings, at, ['module', 'matcher']);
+    checkKeys(settings, at, ['module', 'matcher', 'prerendered']);
+    const prerendered = settings['prerendered'];
+    if (prerendered !== undefined && typeof prerendered !== 'boolean') {
+      fail(`${at}.prerendered`, 'must be true or false');
+    }
     return {
       module: string(settings['module'], `${at}.module`),
       matcher:
         settings['matcher'] === undefined
           ? undefined
           : normalizeMatcher(settings['matcher'], `${at}.matcher`),
+      prerendered,
     };
   });
 }

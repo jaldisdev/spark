@@ -24,6 +24,25 @@ export const config: MiddlewareConfig = {
 };
 ```
 
+### Prerendered pages
+
+Middleware runs before every page it matches, so by default a page it matches
+is rendered per request even if it asks to be
+[prerendered](rendering.md#pre-rendering). Middleware that has nothing to do
+for such pages, a catch-all that handles redirects for a few old URLs, say,
+can step aside for them:
+
+```ts
+export const config: MiddlewareConfig = {
+  matcher: ['/[[...path]]'],
+  prerendered: false,
+};
+```
+
+Prerendered pages are then rendered at build time and served without it. In
+`spark.config.ts`, a stack entry says the same with
+`{ module: '…', prerendered: false }`.
+
 ## The global stack
 
 `src/middleware.ts` is the global middleware. For more than one, list them

@@ -86,12 +86,30 @@ render per request.
 
 - A prerendered page cannot read the request: `cookies()`, `headers()`,
   `locals()`, `dimensions()` and `searchParams` throw, in development too.
-- Rust middleware runs as for any request. JavaScript middleware and rewrites
-  would change what renders per request, so a URL they apply to is rendered
-  per request instead; the build refuses to prerender a page whose own URL
-  JavaScript middleware applies to.
-- Pages change with the next build; there is no revalidation of prerendered
-  pages yet. Pages in host groups cannot be prerendered yet.
+- Rust middleware runs as for any request. A rewrite changes what renders, so
+  a rewritten URL renders per request. JavaScript middleware does too, unless
+  it says `prerendered: false` in its config: then prerendered pages are
+  rendered and served without it, which lets catch-all middleware leave them
+  alone (see [middleware](middleware.md#prerendered-pages)). The build refuses
+  to prerender a page that other JavaScript middleware applies to.
+- Pages of host groups are prerendered for each of the group's hosts.
+
+### Revalidation
+
+A prerendered page goes stale when:
+
+- `export const revalidate = 60` says how many seconds it stays fresh, and
+  they have passed;
+- a tag of data it fetched is invalidated (`revalidateTag('news')` for a
+  `fetch(url, { spark: { tags: ['news'] } })` it made);
+- its path is (`revalidatePath('/news')`, or a layout above it with
+  `revalidatePath('/', 'layout')`).
+
+A stale page is still served while the server renders it again in the
+background, once, through its own middleware and application, and replaces
+the files; the next request gets the new page. If rendering fails, the old
+page stays and the error is logged. Invalidations reach every instance through
+a shared key-value store; each instance renders its own copy again.
 
 ## The root layout
 

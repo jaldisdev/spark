@@ -650,6 +650,32 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
 }
 
 /**
+ * A page rendered to be kept: rendered in full before it is answered, so the
+ * answer can say which data it showed (`spark-prerender-tags`) and how long
+ * it stays fresh (`spark-prerender-revalidate`).
+ */
+async function prerendered(
+  request: Request,
+  context: ServerContext,
+  store: RequestStore,
+): Promise<Response> {
+  const response = await requestStorage.run(store, () =>
+    failures.run([], () =>
+      runMiddleware(request, context, store, load, (routed, routedContext) =>
+        respond(routed, routedContext, store),
+      ),
+    ),
+  );
+  const body = await response.arrayBuffer();
+  const headers = new Headers(response.headers);
+  headers.set('spark-prerender-tags', JSON.stringify([...store.tags]));
+  if (store.revalidate !== undefined) {
+    headers.set('spark-prerender-revalidate', String(store.revalidate));
+  }
+  return new Response(body, { status: response.status, headers });
+}
+
+/**
  * The search parameters of a prerendered page: there are none to read. A
  * thenable rather than a rejected promise, so nothing is reported unless the
  * page awaits it.
@@ -677,21 +703,28 @@ function pagePattern(file: string): string {
   return `/${directories.filter((part) => !/^\(.*\)$/.test(part)).join('/')}`;
 }
 
+/** A page to prerender: its path, and the host it is for in a host group. */
+type PrerenderTarget = { path: string; host?: string };
+
 /** The URLs of every page that exports `prerender = true`. */
-async function prerenderTargets(): Promise<string[]> {
-  const targets: string[] = [];
+async function prerenderTargets(): Promise<PrerenderTarget[]> {
+  const targets: PrerenderTarget[] = [];
   for (const file of files) {
     if (!/(?:^|\/)page\.[jt]sx?$/.test(file)) continue;
     // A parallel route's page shows inside another page, never on its own.
     if (file.split('/').some((part) => part.startsWith('@'))) continue;
     const module = await load(file);
     if (module?.['prerender'] !== true) continue;
-    if (file.split('/').some((part) => part.startsWith('(host='))) {
-      throw new Error(`${file} is prerendered, but pages of host groups cannot be prerendered yet`);
-    }
+    // A host group's page is rendered for each of its hosts.
+    const group = file.split('/').find((part) => part.startsWith('(host='));
+    const hosts: Array<string | undefined> =
+      group === undefined ? [undefined] : group.slice('(host='.length, -1).split(',');
+    const add = (path: string): void => {
+      for (const host of hosts) targets.push(host === undefined ? { path } : { path, host });
+    };
     const pattern = pagePattern(file);
     if (!pattern.includes('[')) {
-      targets.push(pattern);
+      add(pattern);
       continue;
     }
     const generate = module['generateStaticParams'];
@@ -706,7 +739,7 @@ async function prerenderTargets(): Promise<string[]> {
     }
     for (const params of listed) {
       // `href` checks that every parameter is there.
-      targets.push(href(pattern as never, params as never));
+      add(href(pattern as never, params as never));
     }
   }
   return targets;
@@ -732,6 +765,7 @@ export default function handler(request: Request, context: ServerContext = {}): 
     if (reason !== undefined) return Promise.resolve(new Response(reason, { status: 500 }));
   }
   const store = createRequestStore(request, context.dimensions);
+  if (context.prerender === true) return prerendered(request, context, store);
   return requestStorage.run(store, () =>
     failures.run([], async () => {
       try {
@@ -892,7 +926,17 @@ async function respond(
 
   // A prerendered page is rendered for every visitor at once.
   const leaf = plan === null ? undefined : leafFile(plan.root);
-  if (leaf !== undefined && (await load(leaf))?.['prerender'] === true) store.prerendering = leaf;
+  const leafModule = leaf === undefined ? undefined : await load(leaf);
+  if (leaf !== undefined && leafModule?.['prerender'] === true) {
+    store.prerendering = leaf;
+    const revalidate = leafModule['revalidate'];
+    if (revalidate !== undefined && revalidate !== false) {
+      if (typeof revalidate !== 'number' || !Number.isInteger(revalidate) || revalidate < 1) {
+        throw new Error(`the revalidate of ${leaf} must be a whole number of seconds, or false`);
+      }
+      store.revalidate = revalidate;
+    }
+  }
   const rendering: Rendering = {
     searchParams:
       store.prerendering === undefined
