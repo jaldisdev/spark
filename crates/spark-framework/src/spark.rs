@@ -23,6 +23,7 @@
 //! application code runs in a pool of embedded V8 isolates.
 
 mod assets;
+pub mod attributes;
 pub mod cache;
 pub mod cli;
 mod compression;

@@ -25,6 +25,7 @@ test('a request dimension set in middleware.rs renders pages and layouts', async
 }) => {
   await page.goto('/language');
   await expect(page.locator('#layout-greeting')).toHaveText('Hello');
+  await expect(page.locator('#chosen-by')).toHaveText('Chosen by default');
   await expect(page.locator('#page-language')).toHaveText('Rendered for en');
 
   await page.getByRole('link', { name: 'Other language page' }).click();
@@ -37,6 +38,7 @@ test('a request dimension set in middleware.rs renders pages and layouts', async
   await expect(page.getByRole('heading', { name: 'Language home' })).toBeVisible();
   await expect(page.locator('#layout-greeting')).toHaveText('Hallo');
   await expect(page.locator('#page-language')).toHaveText('Rendered for de');
+  await expect(page.locator('#chosen-by')).toHaveText('Chosen by cookie');
 
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'Other language page' })).toBeVisible();

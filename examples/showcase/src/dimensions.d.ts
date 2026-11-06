@@ -22,6 +22,10 @@ declare module '@jaldis/spark/server' {
   interface Dimensions {
     language?: string;
   }
+  // The attributes `src/middleware.rs` sets.
+  interface Attributes {
+    visitor?: { language: string; chosenBy: 'cookie' | 'default' };
+  }
 }
 
 export {};

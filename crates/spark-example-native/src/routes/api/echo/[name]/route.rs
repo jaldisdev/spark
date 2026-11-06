@@ -31,15 +31,19 @@ pub struct Echo {
     body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    served_by: Option<serde_json::Value>,
 }
 
 pub async fn get(request: Request, context: RouteContext<Params>) -> Json<Echo> {
     let language = context.dimension("language").map(str::to_owned);
+    let served_by = context.attribute("served-by").cloned();
     Json(Echo {
         name: context.params.name,
         method: request.method().to_string(),
         body: String::new(),
         language,
+        served_by,
     })
 }
 
@@ -52,5 +56,6 @@ pub async fn post(request: Request, context: RouteContext<Params>) -> Result<Jso
         method,
         body: String::from_utf8_lossy(&body).into_owned(),
         language,
+        served_by: None,
     }))
 }

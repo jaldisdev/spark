@@ -525,6 +525,10 @@ impl Application {
         if !dimensions.is_empty() {
             context.insert("dimensions".to_owned(), dimensions.to_json());
         }
+        let attributes = crate::attributes::of(&request);
+        if !attributes.is_empty() {
+            context.insert("attributes".to_owned(), attributes.to_json());
+        }
         if rendering_prerendered {
             context.insert("prerender".to_owned(), serde_json::json!(true));
         }

@@ -73,7 +73,7 @@ async fn native_routes_answer_with_typed_parameters() {
         .expect("a body");
     assert_eq!(
         echo,
-        json!({ "name": "ada l", "method": "GET", "body": "" })
+        json!({ "name": "ada l", "method": "GET", "body": "", "served_by": "global middleware" })
     );
 
     // The global middleware sets a request dimension the route reads.
@@ -88,6 +88,7 @@ async fn native_routes_answer_with_typed_parameters() {
         .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
         .expect("a body");
     assert_eq!(localized["language"], "de");
+    assert_eq!(localized["served_by"], "global middleware");
 
     let posted: Value = client()
         .post(format!("{base}/api/echo/grace"))

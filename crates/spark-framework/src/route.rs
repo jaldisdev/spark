@@ -49,6 +49,7 @@ use serde::de::DeserializeOwned;
 use spark_kv::{Kv, KvError};
 use spark_router::resolve::ParamValue;
 
+use crate::attributes::Attributes;
 use crate::cache::{Invalidations, revalidated_path_tag};
 use crate::dimensions::Dimensions;
 pub use crate::http::{Body, Request, Response};
@@ -318,6 +319,7 @@ pub struct RouteContext<P = Params> {
     /// deserialized into `P`.
     pub params: P,
     dimensions: Dimensions,
+    attributes: Attributes,
     shared: Shared,
 }
 
@@ -325,6 +327,11 @@ impl<P> RouteContext<P> {
     /// A dimension middleware set for this request, such as the locale.
     pub fn dimension(&self, name: &str) -> Option<&str> {
         self.dimensions.get(name)
+    }
+
+    /// An attribute middleware set for this request, such as the session.
+    pub fn attribute(&self, name: &str) -> Option<&serde_json::Value> {
+        self.attributes.get(name)
     }
 
     /// Application state registered with `SparkBuilder::state`.
@@ -427,11 +434,13 @@ where
                 Err(error) => return error.into_response(),
             };
             let dimensions = crate::dimensions::of(&request);
+            let attributes = crate::attributes::of(&request);
             handler(
                 request,
                 RouteContext {
                     params,
                     dimensions,
+                    attributes,
                     shared,
                 },
             )
@@ -510,11 +519,13 @@ where
                 Err(error) => return error.into_response(),
             };
             let dimensions = crate::dimensions::of(&request);
+            let attributes = crate::attributes::of(&request);
             middleware(
                 request,
                 RouteContext {
                     params,
                     dimensions,
+                    attributes,
                     shared,
                 },
                 next,

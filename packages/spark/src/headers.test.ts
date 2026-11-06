@@ -26,7 +26,7 @@ import {
   withCookies,
   type RequestPhase,
 } from './runtime/request.js';
-import { locals } from './server.js';
+import { attributes, locals } from './server.js';
 
 function within<T>(
   phase: RequestPhase,
@@ -108,6 +108,25 @@ describe('prerendered pages', () => {
       );
       expect(() => cookies()).toThrow('cookies() reads the request');
       expect(() => locals()).toThrow('locals() reads the request');
+    });
+  });
+});
+
+describe('attributes', () => {
+  it('reads what Rust middleware set for the request', () => {
+    const store = createRequestStore(
+      new Request('https://example.test/'),
+      {},
+      {
+        session: { account: 'ada' },
+      },
+    );
+    requestStorage.run(store, () => {
+      expect(attributes()).toEqual({ session: { account: 'ada' } });
+    });
+    store.prerendering = 'page.tsx';
+    requestStorage.run(store, () => {
+      expect(() => attributes()).toThrow('attributes() reads the request');
     });
   });
 });

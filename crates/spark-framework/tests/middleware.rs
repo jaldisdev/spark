@@ -171,6 +171,12 @@ async fn middleware_sets_dimensions_the_application_receives() {
             spark::dimensions::set(&mut request, "language", "de");
             spark::dimensions::set(&mut request, "region", "at");
             spark::dimensions::set(&mut request, "language", "fr");
+            spark::attributes::set(
+                &mut request,
+                "session",
+                serde_json::json!({ "account": "ada", "roles": ["admin"] }),
+            )
+            .expect("JSON");
             next.run(request).await
         }))
         .isolates(1)
@@ -194,6 +200,10 @@ async fn middleware_sets_dimensions_the_application_receives() {
         context["dimensions"],
         serde_json::json!({ "language": "fr", "region": "at" }),
         "a later value replaces an earlier one"
+    );
+    assert_eq!(
+        context["attributes"],
+        serde_json::json!({ "session": { "account": "ada", "roles": ["admin"] } })
     );
     server.shutdown().await.expect("the server must stop");
 }

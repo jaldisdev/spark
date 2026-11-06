@@ -4438,6 +4438,7 @@ dependencies = [
  "spark-build",
  "spark-framework",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4445,8 +4446,10 @@ name = "spark-example-showcase"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "spark-build",
  "spark-framework",
+ "tracing",
 ]
 
 [[package]]

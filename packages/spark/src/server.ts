@@ -65,3 +65,26 @@ export interface Dimensions {
 export function dimensions(): Readonly<Dimensions> {
   return currentRequest('dimensions()').dimensions;
 }
+
+/**
+ * The shape of `attributes()`. Applications describe theirs by declaration
+ * merging:
+ *
+ * ```ts
+ * declare module '@jaldis/spark/server' {
+ *   interface Attributes { session?: SessionSnapshot }
+ * }
+ * ```
+ */
+export interface Attributes {
+  [name: string]: unknown;
+}
+
+/**
+ * The request attributes Rust middleware set for this request, such as the
+ * visitor's session. Unlike dimensions, they do not keep cached data apart and
+ * never reach the browser; a client cannot forge them.
+ */
+export function attributes(): Readonly<Attributes> {
+  return currentRequest('attributes()').attributes;
+}

@@ -51,6 +51,8 @@ The first release.
 - Request dimensions: values Rust middleware sets per request (such as the
   locale), read with `dimensions()`, kept apart in the data cache and by the
   client router.
+- Request attributes: values Rust middleware hands to server code (such as
+  the session), read with `attributes()`, without keeping anything apart.
 - Data: `fetch` memoization, cross-isolate deduplication and a data cache
   with stale-while-revalidate, tags and paths; a key-value store in memory or
   Redis, shared by a cluster.

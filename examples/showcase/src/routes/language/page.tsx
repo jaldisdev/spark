@@ -17,13 +17,14 @@
 // limitations under the License.
 //
 
-import { dimensions } from '@jaldis/spark/server';
+import { attributes, dimensions } from '@jaldis/spark/server';
 
 export default function LanguageHome() {
   return (
     <>
       <h1>Language home</h1>
       <p id="page-language">Rendered for {dimensions().language}</p>
+      <p id="chosen-by">Chosen by {attributes().visitor?.chosenBy}</p>
     </>
   );
 }

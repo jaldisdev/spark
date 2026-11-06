@@ -764,7 +764,7 @@ export default function handler(request: Request, context: ServerContext = {}): 
     const reason = unprerenderable(context, path);
     if (reason !== undefined) return Promise.resolve(new Response(reason, { status: 500 }));
   }
-  const store = createRequestStore(request, context.dimensions);
+  const store = createRequestStore(request, context.dimensions, context.attributes);
   if (context.prerender === true) return prerendered(request, context, store);
   return requestStorage.run(store, () =>
     failures.run([], async () => {

@@ -140,7 +140,9 @@ parameters: `middleware(request, context, next)`.
 
 Middleware sets [request dimensions](middleware.md#request-dimensions) with
 `spark::dimensions::set(&mut request, name, value)` and reads those set so far
-with `spark::dimensions::of(&request)`. A directory holds either a
+with `spark::dimensions::of(&request)`. It hands other values to the
+application as [request attributes](middleware.md#request-attributes) with
+`spark::attributes::set(&mut request, name, value)`. A directory holds either a
 `middleware.ts` or a `middleware.rs`.
 
 ## Commands

@@ -165,6 +165,50 @@ A server action that changes what they come from, such as the cookie, still
 renders with the old values; the next navigation, or `router.refresh()`,
 shows the new ones.
 
+## Request attributes
+
+Middleware often works out more than what should keep pages apart: the
+visitor's session, a fresh access token, the address the request came from.
+Rust middleware hands such values to the application as _request attributes_:
+
+```rust
+// src/middleware.rs
+use spark::route::{Next, Request, Response};
+
+pub async fn middleware(mut request: Request, next: Next) -> Response {
+    let session = load_session(&request).await;
+    if let Err(error) = spark::attributes::set(&mut request, "session", &session) {
+        tracing::error!(%error, "the session could not be handed on");
+    }
+    next.run(request).await
+}
+```
+
+Any value that serializes to JSON will do. Server components, actions and
+route handlers read them with `attributes()`, typed by declaration merging:
+
+```ts
+import { attributes } from '@jaldis/spark/server';
+
+declare module '@jaldis/spark/server' {
+  interface Attributes {
+    session?: { account: string; accessToken: string };
+  }
+}
+
+const session = attributes().session;
+```
+
+`route.rs` handlers and route middleware read them with
+`context.attribute("session")`.
+
+Unlike [dimensions](#request-dimensions), attributes keep nothing apart: the
+data cache and the client router ignore them. They are for server code only
+and are never sent to the browser unless the application passes them on.
+They travel beside the request rather than in its headers, so a client cannot
+forge them. Prerendered pages cannot read them, as they are rendered once
+for every visitor.
+
 ## Streaming
 
 A page streams: when middleware gets the response from `next`, the head is

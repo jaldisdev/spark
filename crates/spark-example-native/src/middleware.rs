@@ -31,6 +31,9 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
     if let Some(language) = language {
         spark::dimensions::set(&mut request, "language", language);
     }
+    if let Err(error) = spark::attributes::set(&mut request, "served-by", "global middleware") {
+        tracing::error!(%error, "the attribute could not be set");
+    }
     let mut response = next.run(request).await;
     response
         .headers_mut()

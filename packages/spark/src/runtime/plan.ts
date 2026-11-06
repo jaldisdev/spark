@@ -66,6 +66,8 @@ export type ServerContext = {
   middleware?: number[];
   /** The request dimensions Rust middleware set, by name. */
   dimensions?: Record<string, string>;
+  /** The request attributes Rust middleware set, by name. */
+  attributes?: Record<string, unknown>;
   /** Set while `spark build` prerenders pages: requests carry nothing of a visitor. */
   prerender?: boolean;
 };
