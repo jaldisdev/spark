@@ -168,8 +168,8 @@ Object.defineProperties(globalThis, {
   WritableStreamDefaultWriter: nonEnumerable(streams.WritableStreamDefaultWriter),
   atob: nonEnumerable(base64.atob),
   btoa: nonEnumerable(base64.btoa),
-  clearInterval: nonEnumerable(timers.clearInterval),
-  clearTimeout: nonEnumerable(timers.clearTimeout),
+  clearInterval: nonEnumerable(clearInterval),
+  clearTimeout: nonEnumerable(clearTimeout),
   console: nonEnumerable(printer),
   crypto: readOnly(crypto.crypto),
   fetch: nonEnumerable(memoizedFetch),
@@ -177,13 +177,71 @@ Object.defineProperties(globalThis, {
   reportError: nonEnumerable(event.reportError),
   self: getter(() => globalThis),
   setInterval: nonEnumerable(timers.setInterval),
-  setTimeout: nonEnumerable(timers.setTimeout),
+  setTimeout: nonEnumerable(setTimeout),
   structuredClone: nonEnumerable(structuredClone.structuredClone),
 });
 
 event.setEventTargetData(globalThis);
 event.saveGlobalThisReference(globalThis);
 performance.setTimeOrigin();
+
+// Timers without a delay run as immediate tasks, once the current task and
+// its microtasks are done. Through Deno's timers they would wait for the next
+// tick of the millisecond timer wheel, about 2 ms each, and React schedules
+// its renders and flushes that way: a streamed Suspense boundary waits for
+// several such timers before it reaches the network. The timer spec allows it:
+// zero-delay timers still run in order, before any later timer with a delay.
+// Their ids are negative, apart from the ids Deno's timers hand out.
+const immediateTimers = new Map();
+let lastImmediateTimer = 0;
+// Unbound: Deno's timers refuse a `this` other than the global object.
+const {
+  setTimeout: delayedTimeout,
+  clearTimeout: clearDelayed,
+  clearInterval: clearRepeating,
+} = timers;
+
+function setTimeout(callback, delay, ...parameters) {
+  if (typeof callback !== 'function' || (delay !== undefined && Number(delay) > 0)) {
+    return delayedTimeout(callback, delay, ...parameters);
+  }
+  lastImmediateTimer -= 1;
+  const id = lastImmediateTimer;
+  const run = AsyncLocalStorage.bind(callback);
+  const immediate = {
+    _idleNext: null,
+    _idlePrev: null,
+    _onImmediate() {
+      immediateTimers.delete(id);
+      run(...parameters);
+    },
+    _destroyed: false,
+    asyncId: 0,
+    triggerAsyncId: 0,
+  };
+  // Referenced, so the event loop runs it rather than idling without it.
+  immediate[core.kRefed] = true;
+  core.immediateRefCount(true);
+  core.queueImmediate(immediate);
+  immediateTimers.set(id, immediate);
+  return id;
+}
+
+function clearTimeout(id) {
+  const immediate = immediateTimers.get(id);
+  if (immediate === undefined) {
+    clearDelayed(id);
+    return;
+  }
+  immediateTimers.delete(id);
+  core.clearImmediate(immediate);
+}
+
+// Browsers share one id space between timeouts and intervals.
+function clearInterval(id) {
+  if (immediateTimers.has(id)) clearTimeout(id);
+  else clearRepeating(id);
+}
 
 // Picked up and removed by the Rust side right after start-up.
 Object.defineProperty(globalThis, Symbol.for('spark.serve'), { value: serve, configurable: true });

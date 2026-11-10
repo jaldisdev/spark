@@ -16,7 +16,9 @@ The first release.
 - Rendering: React Server Components rendered in a pool of V8 isolates inside
   a Rust server (HTTP/1.1, HTTP/2, HTTP/3), streaming with Suspense and
   `loading.tsx`, layouts, templates, metadata, fonts, scripts, client-only
-  components.
+  components. Timers without a delay run as soon as the current task is done
+  rather than on the next tick of the timer wheel, so a streamed boundary
+  reaches the network without waiting for the renderers' scheduling timers.
 - Fonts: `localFont` with paths relative to the calling file and
   `googleFont`, downloaded while building and served by the application; both
   with a fallback face sized from the font's metrics.

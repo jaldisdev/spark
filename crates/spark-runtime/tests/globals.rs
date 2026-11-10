@@ -85,3 +85,48 @@ async fn streams_timers_and_crypto_work_together() {
         .await
         .expect("the async work must have succeeded");
 }
+
+#[tokio::test]
+async fn zero_delay_timers_run_as_soon_as_the_current_task_is_done() {
+    let mut runtime = SparkRuntime::new().expect("the runtime must start");
+    runtime
+        .run_script(
+            "timers.js",
+            r#"
+            const storage = new AsyncLocalStorage();
+            const order = [];
+            storage.run('request', () => {
+              setTimeout(() => order.push('delayed'), 5);
+              setTimeout((first, second) => {
+                order.push(`zero:${storage.getStore()}:${first}${second}`);
+                setTimeout(() => order.push('nested'));
+              }, 0, 'a', 'b');
+              const cancelled = setTimeout(() => order.push('cancelled'), 0);
+              if (typeof cancelled !== 'number') throw new Error('timer ids are numbers');
+              clearTimeout(cancelled);
+              setTimeout(() => order.push('second'));
+              Promise.resolve().then(() => order.push('microtask'));
+              order.push('current');
+            });
+            (async () => {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              const started = performance.now();
+              for (let round = 0; round < 200; round++) {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+              // A tick of the timer wheel would take a millisecond or more.
+              const each = (performance.now() - started) / 200;
+              globalThis.result = `${order.join(' ')} | ${each < 0.5 ? 'fast' : `${each} ms`}`;
+            })();
+            "#,
+        )
+        .await
+        .expect("the script must run");
+    runtime
+        .run_script(
+            "check.js",
+            "const expected = 'current microtask zero:request:ab second nested delayed | fast'; if (globalThis.result !== expected) throw new Error(String(globalThis.result));",
+        )
+        .await
+        .expect("zero-delay timers must run in order, in their context, without waiting for a tick");
+}
