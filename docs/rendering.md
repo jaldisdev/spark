@@ -6,7 +6,7 @@ Components marked `'use client'` render on the server too and then hydrate in
 the browser.
 
 ```tsx
-// src/routes/page.tsx — a server component
+// src/app/page.tsx — a server component
 import { Counter } from '../components/counter';
 
 export default async function Home() {
@@ -62,7 +62,7 @@ A page that is the same for every visitor can be rendered once, by
 `spark build`, and served as a file afterwards:
 
 ```tsx
-// src/routes/handbook/[chapter]/page.tsx
+// src/app/handbook/[chapter]/page.tsx
 import type { PageProps } from '@jaldis/spark/routes';
 
 export const prerender = true;
@@ -92,7 +92,8 @@ render per request.
   rendered and served without it, which lets catch-all middleware leave them
   alone (see [middleware](middleware.md#prerendered-pages)). The build refuses
   to prerender a page that other JavaScript middleware applies to.
-- Pages of host groups are prerendered for each of the group's hosts.
+- Pages of a configured host's tree are prerendered for each of its host
+  names.
 
 ### Revalidation
 
@@ -113,7 +114,7 @@ a shared key-value store; each instance renders its own copy again.
 
 ## The root layout
 
-`src/routes/layout.tsx` renders the document:
+`src/app/layout.tsx` renders the document:
 
 ```tsx
 export default function Root({ children }: { children: React.ReactNode }) {
@@ -135,14 +136,14 @@ levels below it.
 import type { Metadata, Viewport } from '@jaldis/spark/metadata';
 import type { PageProps } from '@jaldis/spark/routes';
 
-// src/routes/layout.tsx
+// src/app/layout.tsx
 export const metadata: Metadata = {
   title: { template: '%s · Example', default: 'Example' },
   description: 'An example application.',
 };
 export const viewport: Viewport = { themeColor: '#ffffff' };
 
-// src/routes/blog/[id:int]/page.tsx
+// src/app/blog/[id:int]/page.tsx
 export async function generateMetadata({ params }: PageProps<'/blog/[id:int]'>): Promise<Metadata> {
   const { id } = await params;
   return { title: `Post ${String(id)}`, openGraph: { type: 'article' } };
@@ -175,7 +176,7 @@ export const inter = googleFont('Inter', { subsets: ['latin'], variable: '--font
 ```
 
 ```tsx
-// src/routes/layout.tsx
+// src/app/layout.tsx
 import { inter, mona } from '../fonts';
 
 export default function Root({ children }: { children: React.ReactNode }) {

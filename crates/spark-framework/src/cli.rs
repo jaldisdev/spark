@@ -206,13 +206,10 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
 
     fn walk(node: &RouteNode, url: &str, host: &str, lines: &mut Vec<[String; 4]>) {
         let name = node.directory.rsplit('/').next().unwrap_or("");
-        let (url, host) = match &node.segment {
-            Segment::Root | Segment::Group { .. } | Segment::Slot { .. } => {
-                (url.to_owned(), host.to_owned())
-            }
-            Segment::Host { hosts } => (url.to_owned(), hosts.join(",")),
+        let url = match &node.segment {
+            Segment::Root | Segment::Group { .. } | Segment::Slot { .. } => url.to_owned(),
             Segment::Static { .. } | Segment::Dynamic { .. } | Segment::CatchAll { .. } => {
-                (format!("{url}/{name}"), host.to_owned())
+                format!("{url}/{name}")
             }
         };
         let shown = if url.is_empty() {
@@ -231,14 +228,14 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
                 } else {
                     label.to_owned()
                 };
-                lines.push([host.clone(), shown.clone(), label, file.to_owned()]);
+                lines.push([host.to_owned(), shown.clone(), label, file.to_owned()]);
             }
         }
         for child in &node.children {
-            walk(child, &url, &host, lines);
+            walk(child, &url, host, lines);
         }
         for slot in node.slots.values() {
-            walk(slot, &url, &host, lines);
+            walk(slot, &url, host, lines);
         }
     }
 
@@ -248,7 +245,14 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
         "ANSWERED BY".to_owned(),
         "FILE".to_owned(),
     ]];
-    walk(&tree.root, "", "*", &mut lines);
+    for tree in &tree.trees {
+        let host = if tree.hosts.is_empty() {
+            "*".to_owned()
+        } else {
+            tree.hosts.join(",")
+        };
+        walk(&tree.root, "", &host, &mut lines);
+    }
     let widths: Vec<usize> = (0..3)
         .map(|column| {
             lines
@@ -562,8 +566,12 @@ mod rules {
         let rules = Rules::new(&input.config, &converters).map_err(|error| error.to_string())?;
         let resolver = match &input.routes {
             Some(files) => {
-                let manifest = discover(files.iter().map(String::as_str), &converters)
-                    .map_err(|error| error.to_string())?;
+                let manifest = discover(
+                    files.iter().map(String::as_str),
+                    &converters,
+                    &input.config.hosts,
+                )
+                .map_err(|error| error.to_string())?;
                 Some(Resolver::new(&manifest).map_err(|error| error.to_string())?)
             }
             None => None,

@@ -17,25 +17,15 @@
 // limitations under the License.
 //
 
-import type { ReactNode } from 'react';
+import { ErrorButtons, HydrationMismatch } from '../../../components/error-buttons';
 
-import { ConsoleSegments } from '../../components/where-am-i';
-
-export default function WorkspaceLayout({
-  children,
-  console,
-  dialog,
-}: {
-  children: ReactNode;
-  console: ReactNode;
-  dialog: ReactNode;
-}) {
+export default function DevErrors() {
   return (
-    <section>
-      <div id="workspace">{children}</div>
-      <aside id="console">{console}</aside>
-      {dialog}
-      <ConsoleSegments />
-    </section>
+    <main>
+      <h1>Errors in development</h1>
+      <p>Each button fails in a different way; the overlay collects them all.</p>
+      <ErrorButtons />
+      <HydrationMismatch />
+    </main>
   );
 }

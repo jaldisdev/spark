@@ -6,7 +6,7 @@ Functions marked `'use server'` run on the server and are called from the
 browser like ordinary functions. Forms post to them directly.
 
 ```ts
-// src/routes/guestbook/actions.ts
+// src/app/guestbook/actions.ts
 'use server';
 
 import { revalidatePath } from '@jaldis/spark/cache';
@@ -111,7 +111,7 @@ declare module '@jaldis/spark/server' {
 `route.ts` answers a URL with a function per method, returning a `Response`:
 
 ```ts
-// src/routes/api/hello/[name]/route.ts
+// src/app/api/hello/[name]/route.ts
 export async function GET(_request: Request, { params }: { params: Promise<{ name: string }> }) {
   const { name } = await params;
   return Response.json({ greeting: `Hello, ${name}!` });

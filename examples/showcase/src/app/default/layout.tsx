@@ -19,8 +19,8 @@
 
 import { Link } from '@jaldis/spark/link';
 
-import { CollectedStyles } from '../components/collected-styles';
-import { WhereAmI } from '../components/where-am-i';
+import { CollectedStyles } from '../../components/collected-styles';
+import { WhereAmI } from '../../components/where-am-i';
 import type { Metadata, Viewport } from '@jaldis/spark/metadata';
 import type { ReactNode } from 'react';
 

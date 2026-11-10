@@ -9,7 +9,7 @@ with Vite. When an application needs native code, it adds `route.rs` handlers,
 Rust middleware and commands that server components call directly.
 
 ```tsx
-// src/routes/blog/[id:int]/page.tsx
+// src/app/blog/[id:int]/page.tsx
 import type { PageProps } from '@jaldis/spark/routes';
 
 export default async function Post({ params }: PageProps<'/blog/[id:int]'>) {
@@ -22,7 +22,7 @@ export default async function Post({ params }: PageProps<'/blog/[id:int]'>) {
 ```
 
 ```rust
-// src/routes/api/health/route.rs: answered in Rust, without entering V8
+// src/app/api/health/route.rs: answered in Rust, without entering V8
 use spark::route::{Json, Request};
 
 pub async fn get(_request: Request) -> Json<&'static str> {

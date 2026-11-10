@@ -20,14 +20,15 @@ The first release.
 - Fonts: `localFont` with paths relative to the calling file and
   `googleFont`, downloaded while building and served by the application; both
   with a fallback face sized from the font's metrics.
-- Routing: a route tree from `src/routes` and `src/routes.ts`, typed
-  converters (`[id:int]`, custom ones), groups, parallel routes, host groups,
-  typed routes and `href()`.
+- Routing: a route tree from the `src/app` directory, or declared in code in
+  `src/routes.ts` (or `src/routes/index.ts`) instead, typed converters
+  (`[id:int]`, custom ones), groups, parallel routes, a tree of its own per
+  configured host, typed routes and `href()`.
 - Pre-rendering: pages with `export const prerender = true` (and
   `generateStaticParams()`) are rendered by `spark build` and served from
   files by Rust; they are rendered again in the background after
   `revalidate` seconds or when their data's tags or their path are
-  invalidated; host groups are prerendered per host; middleware with
+  invalidated; pages of a host's tree are prerendered per host name; middleware with
   `prerendered: false` leaves them alone.
 - Navigation: `<Link>` and the client router keeping layouts and parallel
   routes, navigation hooks, prefetching.

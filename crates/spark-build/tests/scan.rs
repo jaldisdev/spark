@@ -32,7 +32,7 @@ fn write(root: &Path, file: &str, content: &str) {
 #[test]
 fn handlers_are_found_and_registered() {
     let source = tempfile::tempdir().expect("a directory");
-    let routes = source.path().join("routes");
+    let routes = source.path().join("app");
     write(
         &routes,
         "api/users/[id:int]/route.rs",
@@ -96,7 +96,7 @@ fn mistakes_are_reported_with_the_file() {
     ];
     for (content, expected) in cases {
         let source = tempfile::tempdir().expect("a directory");
-        write(source.path(), "routes/a/route.rs", content);
+        write(source.path(), "app/a/route.rs", content);
         let error = scan(source.path())
             .expect_err("the file must be refused")
             .to_string();
@@ -125,7 +125,7 @@ fn middleware_and_commands_are_registered() {
     );
     write(
         source.path(),
-        "routes/(admin)/middleware.rs",
+        "app/(admin)/middleware.rs",
         "pub async fn middleware(request: Request, context: RouteContext, next: Next) -> Response { next.run(request).await }\n",
     );
     write(
@@ -151,7 +151,7 @@ fn middleware_and_commands_are_registered() {
 fn middleware_and_command_mistakes_are_reported() {
     let cases = [
         (
-            "routes/a/middleware.rs",
+            "app/a/middleware.rs",
             "pub const MATCHER: &[&str] = &[];\npub async fn middleware(request: Request, next: Next) {}",
             "only src/middleware.rs takes a MATCHER",
         ),
@@ -184,5 +184,29 @@ fn middleware_and_command_mistakes_are_reported() {
             .expect_err("the file must be refused")
             .to_string();
         assert!(error.contains(expected), "{file}: {error}");
+    }
+}
+
+#[test]
+fn routes_declared_in_code_replace_the_app_directory() {
+    let source = tempfile::tempdir().expect("a directory");
+    write(
+        source.path(),
+        "app/api/route.rs",
+        "pub async fn get(request: spark::route::Request) -> &'static str { \"\" }\n",
+    );
+    assert_eq!(scan(source.path()).expect("scanned").routes.len(), 1);
+    for declaration in ["routes.ts", "routes/index.ts"] {
+        let declared = tempfile::tempdir().expect("a directory");
+        write(
+            declared.path(),
+            "app/api/route.rs",
+            "pub async fn get(request: spark::route::Request) -> &'static str { \"\" }\n",
+        );
+        write(declared.path(), declaration, "export default [];");
+        assert!(
+            scan(declared.path()).expect("scanned").routes.is_empty(),
+            "{declaration}"
+        );
     }
 }

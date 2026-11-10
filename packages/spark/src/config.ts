@@ -105,10 +105,12 @@ export type MiddlewareEntry = string | { module: string; matcher?: Matcher; prer
 type Resolvable<T> = T | (() => T | Promise<T>);
 
 export type SparkConfig = {
-  /** Where the application's routes live, relative to the project root. */
-  routesDirectory?: string;
-  /** Routes declared in code with `defineRoutes()`, relative to the project root. */
-  routesFile?: string;
+  /**
+   * Sites served by one application, by host: `src/app/<name>` holds the
+   * routes for the host names listed, and `src/app/default` those for every
+   * other host. `default` is therefore not a name to configure.
+   */
+  hosts?: Record<string, string | readonly string[]>;
   converters?: Record<string, ConverterConfig>;
   redirects?: Resolvable<Redirect[]>;
   /** A list is the same as `{ afterFiles: list }`. */
@@ -168,6 +170,7 @@ export function defineConfig(config: SparkConfig): SparkConfig {
 
 /** The parts of the configuration the server applies, as it reads them. */
 export type ServerConfig = {
+  hosts: Record<string, string[]>;
   converters: Record<string, { pattern: string; rank: number; type: 'text' | 'integer' }>;
   redirects: {
     source: string;
@@ -208,8 +211,6 @@ export const IMAGE_DEFAULTS: ServerConfig['images'] = {
 
 /** The configuration with every setting checked and defaulted. */
 export type ResolvedConfig = {
-  routesDirectory: string;
-  routesFile: string;
   /** `undefined` when the configuration leaves the stack to `src/middleware.ts`. */
   middleware:
     | {
@@ -597,6 +598,45 @@ export function normalizeMatcher(value: unknown, where: string): NormalizedMatch
   });
 }
 
+const HOST_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+
+function hosts(value: unknown): ServerConfig['hosts'] {
+  if (value === undefined) return {};
+  const claimed = new Map<string, string>();
+  return Object.fromEntries(
+    Object.entries(record(value, 'hosts')).map(([name, names]) => {
+      const at = `hosts.${name}`;
+      if (name === 'default') {
+        fail(at, 'is not configured: src/app/default answers every host the setting does not name');
+      }
+      if (!/^[a-z0-9-]+$/.test(name)) {
+        fail(
+          at,
+          'must be named with lowercase letters, digits and "-": it is the directory under src/app',
+        );
+      }
+      const listed = typeof names === 'string' ? [names] : list(names, at);
+      if (listed.length === 0) fail(at, 'must list at least one host name');
+      const checked = listed.map((host, index) => {
+        const where = typeof names === 'string' ? at : `${at}[${String(index)}]`;
+        const text = string(host, where);
+        if (!HOST_NAME.test(text)) {
+          fail(
+            where,
+            `(${JSON.stringify(text)}) must be a host name in lower case, without a port`,
+          );
+        }
+        const other = claimed.get(text);
+        if (other !== undefined)
+          fail(where, `(${JSON.stringify(text)}) is already one of hosts.${other}`);
+        claimed.set(text, name);
+        return text;
+      });
+      return [name, checked];
+    }),
+  );
+}
+
 function middlewareStack(value: unknown): ResolvedConfig['middleware'] {
   if (value === undefined) return undefined;
   return list(value, 'middleware').map((entry, index) => {
@@ -628,8 +668,7 @@ function middlewareStack(value: unknown): ResolvedConfig['middleware'] {
 export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> {
   const config = exported === undefined ? {} : record(exported, 'the default export');
   checkKeys(config, '', [
-    'routesDirectory',
-    'routesFile',
+    'hosts',
     'converters',
     'redirects',
     'rewrites',
@@ -641,10 +680,9 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'server',
   ]);
   return {
-    routesDirectory: optionalString(config['routesDirectory'], 'routesDirectory') ?? 'src/routes',
-    routesFile: optionalString(config['routesFile'], 'routesFile') ?? 'src/routes.ts',
     middleware: middlewareStack(config['middleware']),
     server: {
+      hosts: hosts(config['hosts']),
       converters: converters(config['converters']),
       redirects: redirects(await resolve(config['redirects'], 'redirects')),
       rewrites: rewrites(await resolve(config['rewrites'], 'rewrites')),

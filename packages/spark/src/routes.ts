@@ -17,10 +17,9 @@
 // limitations under the License.
 //
 
-// Routes declared in code, as an alternative or a complement to the routes
-// directory. They become the same tree a directory would: `route('/about',
-// { page: './about.tsx' })` is the file `about/page.tsx`, so both kinds of
-// route follow one set of rules and a clash between them is reported.
+// Routes declared in code, instead of the `src/app` directory. They become
+// the tree the directory would: `route('/about', { page: './about.tsx' })` is
+// the file `about/page.tsx`, so both ways follow one set of rules.
 
 import type { ReactNode } from 'react';
 
@@ -38,13 +37,14 @@ export type RouteFileKind =
   | 'route'
   | 'middleware';
 
-/** Modules for the convention files of one place in the tree, as paths relative to `routes.ts`. */
+/** Modules for the convention files of one place in the tree, relative to the declaring module. */
 export type RouteFiles = Partial<Record<RouteFileKind, string>>;
 
 export type RouteEntry =
   | { kind: 'route'; path: string; files: RouteFiles; children: readonly RouteEntry[] }
   | { kind: 'group'; name: string; files: RouteFiles; children: readonly RouteEntry[] }
-  | { kind: 'slot'; name: string; files: RouteFiles; children: readonly RouteEntry[] };
+  | { kind: 'slot'; name: string; files: RouteFiles; children: readonly RouteEntry[] }
+  | { kind: 'host'; name: string; files: RouteFiles; children: readonly RouteEntry[] };
 
 /** A path in Spark's route syntax (`/blog/[id:int]`), relative to where it is nested. */
 export function route(
@@ -65,22 +65,12 @@ export function group(
 }
 
 /**
- * Like a `(host=docs.example.com)` directory: routes that answer only
- * requests for these hosts, ahead of every other route. Adds nothing to URLs.
+ * The routes for a host configured in `spark.config.ts` (`hosts: { docs:
+ * [...] }`), like the directory `src/app/docs`. Routes outside every `host()`
+ * answer all other hosts, like `src/app/default`. Only at the top level.
  */
-export function host(
-  names: string | readonly string[],
-  files: RouteFiles,
-  children: readonly RouteEntry[],
-): RouteEntry {
-  const list = typeof names === 'string' ? [names] : names;
-  const invalid = list.find((name) => !/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name));
-  if (list.length === 0 || invalid !== undefined) {
-    throw new Error(
-      `host(): ${JSON.stringify(invalid ?? '')} is not a host name; write it in lower case, without a port`,
-    );
-  }
-  return { kind: 'group', name: `host=${list.join(',')}`, files, children };
+export function host(name: string, files: RouteFiles, children: readonly RouteEntry[]): RouteEntry {
+  return { kind: 'host', name, files, children };
 }
 
 /** Like an `@name` directory: a parallel route passed to the enclosing layout as `name`. */
@@ -100,19 +90,47 @@ export function defineRoutes(entries: readonly RouteEntry[]): readonly RouteEntr
 export type VirtualRouteFile = { path: string; module: string };
 
 /**
- * Lay the entries out as the files a routes directory would contain.
- * `resolveModule` turns a path written in `routes.ts` into one the bundler
- * can import.
+ * Lay the entries out as the files `src/app` would contain. `resolveModule`
+ * turns a path written in the declarations into one the bundler can import;
+ * `hosts` are the names configured in `spark.config.ts`.
  */
 export function flattenRoutes(
   entries: readonly RouteEntry[],
   resolveModule: (written: string) => string,
-  directory = '',
+  hosts: ReadonlySet<string> = new Set(),
+): VirtualRouteFile[] {
+  const files: VirtualRouteFile[] = [];
+  for (const entry of entries) {
+    if (entry.kind === 'host') {
+      if (!hosts.has(entry.name)) {
+        const configured = [...hosts].map((name) => JSON.stringify(name)).join(', ');
+        throw new Error(
+          `host(${JSON.stringify(entry.name)}): ${
+            hosts.size === 0
+              ? 'spark.config.ts configures no hosts'
+              : `spark.config.ts configures only ${configured}`
+          }`,
+        );
+      }
+      files.push(...layOut([{ ...entry, kind: 'route', path: '/' }], resolveModule, entry.name));
+    } else {
+      files.push(...layOut([entry], resolveModule, hosts.size === 0 ? '' : 'default'));
+    }
+  }
+  return files;
+}
+
+function layOut(
+  entries: readonly RouteEntry[],
+  resolveModule: (written: string) => string,
+  directory: string,
 ): VirtualRouteFile[] {
   const files: VirtualRouteFile[] = [];
   for (const entry of entries) {
     let location: string;
-    if (entry.kind === 'route') {
+    if (entry.kind === 'host') {
+      throw new Error(`host(${JSON.stringify(entry.name)}) can only be at the top level`);
+    } else if (entry.kind === 'route') {
       const segments = entry.path.split('/').filter((segment) => segment !== '');
       location = [directory, ...segments].filter((part) => part !== '').join('/');
     } else {
@@ -127,7 +145,7 @@ export function flattenRoutes(
         module: resolveModule(written),
       });
     }
-    files.push(...flattenRoutes(entry.children, resolveModule, location));
+    files.push(...layOut(entry.children, resolveModule, location));
   }
   return files;
 }
@@ -217,18 +235,22 @@ export function href<Pattern extends RoutePattern>(
 }
 
 /**
- * The registry of URL patterns for route files laid out as a routes directory,
- * as TypeScript source. `integerConverters` names the configured converters
- * whose values are numbers, besides `int`.
+ * The registry of URL patterns for route files laid out as in `src/app`, as
+ * TypeScript source. `integerConverters` names the configured converters
+ * whose values are numbers, besides `int`; `hostTrees` says the files sit in
+ * the trees of configured hosts.
  */
 export function routeRegistrySource(
   files: readonly string[],
   integerConverters: ReadonlySet<string> = new Set(),
+  hostTrees = false,
 ): string {
   const patterns = new Map<string, string>();
   const slots = new Set<string>();
   for (const file of files) {
-    const parts = file.split('/');
+    // With hosts configured, the first directory names the tree, not a
+    // segment; a URL in several trees is one pattern.
+    const parts = file.split('/').slice(hostTrees ? 1 : 0);
     for (const part of parts) if (part.startsWith('@')) slots.add(part.slice(1));
     const name = parts.pop() ?? '';
     const base = name.slice(0, name.lastIndexOf('.'));

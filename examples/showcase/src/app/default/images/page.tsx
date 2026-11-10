@@ -19,8 +19,8 @@
 
 import { Image } from '@jaldis/spark/image';
 
-import landscape from '../../images/landscape.jpg?image';
-import small from '../../images/landscape-small.png?image';
+import landscape from '../../../images/landscape.jpg?image';
+import small from '../../../images/landscape-small.png?image';
 import type { Metadata } from '@jaldis/spark/metadata';
 
 export const metadata: Metadata = { title: 'Images' };

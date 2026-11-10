@@ -107,6 +107,23 @@ fn invalid_configurations_are_refused() {
             "unknown variant",
         ),
         (json!({ "server": { "isolates": 0 } }), "server.isolates"),
+        (
+            json!({ "hosts": { "default": ["www.example.com"] } }),
+            "src/app/default answers every host",
+        ),
+        (
+            json!({ "hosts": { "Docs": ["docs.example.com"] } }),
+            "directory under src/app",
+        ),
+        (json!({ "hosts": { "docs": [] } }), "at least one host name"),
+        (
+            json!({ "hosts": { "docs": ["docs.example.com:8080"] } }),
+            "without a port",
+        ),
+        (
+            json!({ "hosts": { "docs": ["docs.example.com"], "help": ["docs.example.com"] } }),
+            "already one of hosts.docs",
+        ),
     ];
     for (value, expected) in cases {
         let error = parsed(value.clone()).expect_err(&format!("{value} must be refused"));

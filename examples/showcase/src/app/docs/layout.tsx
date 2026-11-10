@@ -17,24 +17,23 @@
 // limitations under the License.
 //
 
-import { Suspense } from 'react';
+import type { Metadata } from '@jaldis/spark/metadata';
+import type { ReactNode } from 'react';
 
-import { Counter } from '../components/counter';
+export const metadata: Metadata = {
+  title: { template: '%s · Spark docs', default: 'Spark docs' },
+};
 
-async function ServerClock() {
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return <p>Rendered on the server at {new Date().toISOString()}.</p>;
-}
-
-export default function Page() {
+// docs.localhost is a site of its own: its tree starts with its own document.
+export default function DocsLayout({ children }: { children: ReactNode }) {
   return (
-    <>
-      <h1>Hello from Spark</h1>
-      <p>This page is a server component. The button below is a client component.</p>
-      <Counter initial={1} />
-      <Suspense fallback={<p>Waiting for the server clock…</p>}>
-        <ServerClock />
-      </Suspense>
-    </>
+    <html lang="en">
+      <body>
+        <header>
+          <strong>Spark docs</strong>
+        </header>
+        {children}
+      </body>
+    </html>
   );
 }

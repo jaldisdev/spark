@@ -17,7 +17,12 @@
 // limitations under the License.
 //
 
-//! The route tree of an application, discovered from its routes directory.
+//! The route trees of an application, discovered from its `src/app`
+//! directory.
+//!
+//! Without configured hosts, `src/app` is the one tree. With them, every host
+//! has its tree in `src/app/<name>`, and `src/app/default` answers every other
+//! host.
 //!
 //! Every directory is a node. Its name decides what it contributes to a URL:
 //!
@@ -132,11 +137,6 @@ pub enum Segment {
     Group {
         name: String,
     },
-    /// `(host=docs.example.com,docs.example.org)`: a group whose routes
-    /// answer only requests for one of these hosts, ahead of the others.
-    Host {
-        hosts: Vec<String>,
-    },
     Slot {
         name: String,
     },
@@ -147,11 +147,9 @@ impl Segment {
     /// ordered by what they contain, so they sort with fixed text.
     fn rank(&self) -> SegmentRank {
         match self {
-            Self::Root
-            | Self::Static { .. }
-            | Self::Group { .. }
-            | Self::Host { .. }
-            | Self::Slot { .. } => SegmentRank(0),
+            Self::Root | Self::Static { .. } | Self::Group { .. } | Self::Slot { .. } => {
+                SegmentRank(0)
+            }
             Self::Dynamic { rank, .. } | Self::CatchAll { rank, .. } => SegmentRank(*rank),
         }
     }
@@ -185,10 +183,34 @@ impl RouteNode {
     }
 }
 
-/// The route tree.
+/// The configured hosts: a tree's name, and the host names it answers.
+pub type Hosts = BTreeMap<String, Vec<String>>;
+
+/// The name of the tree that answers hosts not configured.
+pub const DEFAULT_TREE: &str = "default";
+
+/// The routes for some hosts, or for all of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tree {
+    /// The tree's directory: empty without configured hosts, otherwise a
+    /// configured name or `default`.
+    pub name: String,
+    /// The host names it answers; empty for the tree answering all others.
+    pub hosts: Vec<String>,
+    pub root: RouteNode,
+}
+
+/// The route trees of an application.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    pub root: RouteNode,
+    pub trees: Vec<Tree>,
+}
+
+impl Manifest {
+    /// The tree answering hosts without a tree of their own, if any.
+    pub fn fallback(&self) -> Option<&Tree> {
+        self.trees.iter().find(|tree| tree.hosts.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -222,11 +244,11 @@ pub enum ManifestError {
     #[error("{directory:?} has parallel routes ({slots}) but no layout to place them in")]
     SlotsWithoutLayout { directory: String, slots: String },
     #[error(
-        "{directory:?}: {host:?} is not a host name; write lowercase names separated by commas, as in (host=docs.example.com)"
+        "{file:?} is outside the hosts' directories: with hosts configured, routes live in {trees}"
     )]
-    HostName { directory: String, host: String },
-    #[error("{directory:?}: a host group cannot be inside another one or inside a slot")]
-    NestedHost { directory: String },
+    OutsideHosts { file: String, trees: String },
+    #[error("the host {name:?} is configured, but src/app/{name} holds no routes")]
+    EmptyHost { name: String },
     #[error("{first:?} and {second:?} both answer {path:?}")]
     Ambiguous {
         path: String,
@@ -237,11 +259,13 @@ pub enum ManifestError {
     Io { path: String, message: String },
 }
 
-/// Build the route tree from the files under the routes directory, given as
-/// `/`-separated paths relative to it.
+/// Build the route trees from the files under `src/app`, given as
+/// `/`-separated paths relative to it. With `hosts`, each file belongs to the
+/// tree its first directory names.
 pub fn discover<'a>(
     files: impl IntoIterator<Item = &'a str>,
     converters: &Converters,
+    hosts: &Hosts,
 ) -> Result<Manifest, ManifestError> {
     let mut root = Draft::default();
     for file in files {
@@ -269,6 +293,23 @@ pub fn discover<'a>(
             }
             continue;
         }
+        if !hosts.is_empty() {
+            let inside = parts
+                .first()
+                .is_some_and(|tree| *tree == DEFAULT_TREE || hosts.contains_key(*tree));
+            if !inside {
+                let trees: Vec<String> = hosts
+                    .keys()
+                    .map(String::as_str)
+                    .chain([DEFAULT_TREE])
+                    .map(|tree| format!("src/app/{tree}"))
+                    .collect();
+                return Err(ManifestError::OutsideHosts {
+                    file: file.to_owned(),
+                    trees: trees.join(", "),
+                });
+            }
+        }
         let mut draft = &mut root;
         for part in &parts {
             draft = draft.children.entry((*part).to_owned()).or_default();
@@ -283,23 +324,49 @@ pub fn discover<'a>(
         draft.files.insert(kind, file.to_owned());
     }
 
-    let root = build(String::new(), Segment::Root, root, converters)?;
-    let manifest = Manifest { root };
-    validate(&manifest.root, None)?;
-    check_hosts(&manifest.root, false)?;
-    check_ambiguity(&manifest.root)?;
-    Ok(manifest)
+    let mut trees = Vec::new();
+    if hosts.is_empty() {
+        trees.push(Tree {
+            name: String::new(),
+            hosts: Vec::new(),
+            root: build(String::new(), Segment::Root, root, converters)?,
+        });
+    } else {
+        for (name, names) in hosts {
+            let Some(draft) = root.children.remove(name) else {
+                return Err(ManifestError::EmptyHost { name: name.clone() });
+            };
+            trees.push(Tree {
+                name: name.clone(),
+                hosts: names.clone(),
+                root: build(name.clone(), Segment::Root, draft, converters)?,
+            });
+        }
+        if let Some(draft) = root.children.remove(DEFAULT_TREE) {
+            trees.push(Tree {
+                name: DEFAULT_TREE.to_owned(),
+                hosts: Vec::new(),
+                root: build(DEFAULT_TREE.to_owned(), Segment::Root, draft, converters)?,
+            });
+        }
+    }
+    for tree in &trees {
+        validate(&tree.root, None)?;
+        check_ambiguity(&tree.root)?;
+    }
+    Ok(Manifest { trees })
 }
 
 /// Discover the route tree from a directory on disk.
 pub fn discover_directory(
     directory: &Path,
     converters: &Converters,
+    hosts: &Hosts,
 ) -> Result<Manifest, ManifestError> {
     let mut files = Vec::new();
     collect(directory, directory, &mut files)?;
     files.sort();
-    discover(files.iter().map(String::as_str), converters)
+    discover(files.iter().map(String::as_str), converters, hosts)
 }
 
 fn collect(root: &Path, directory: &Path, files: &mut Vec<String>) -> Result<(), ManifestError> {
@@ -389,16 +456,6 @@ fn classify(
         .strip_prefix('(')
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        if let Some(list) = group.strip_prefix("host=") {
-            let hosts: Vec<String> = list.split(',').map(str::to_owned).collect();
-            if let Some(bad) = hosts.iter().find(|host| !is_host_name(host)) {
-                return Err(ManifestError::HostName {
-                    directory: directory.to_owned(),
-                    host: bad.clone(),
-                });
-            }
-            return Ok(Segment::Host { hosts });
-        }
         return Ok(Segment::Group {
             name: group.to_owned(),
         });
@@ -499,7 +556,8 @@ fn validate(node: &RouteNode, slot: Option<&str>) -> Result<(), ManifestError> {
     Ok(())
 }
 
-fn is_host_name(host: &str) -> bool {
+/// A host name as requests carry it: lowercase, without a port.
+pub fn is_host_name(host: &str) -> bool {
     !host.is_empty()
         && host.split('.').all(|label| {
             !label.is_empty()
@@ -509,24 +567,6 @@ fn is_host_name(host: &str) -> bool {
                     character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
                 })
         })
-}
-
-/// Host groups sit outside slots and each other: which host a request is for
-/// is decided once, for the whole page.
-fn check_hosts(node: &RouteNode, inside: bool) -> Result<(), ManifestError> {
-    let is_host = matches!(node.segment, Segment::Host { .. });
-    if is_host && inside {
-        return Err(ManifestError::NestedHost {
-            directory: node.directory.clone(),
-        });
-    }
-    for child in &node.children {
-        check_hosts(child, inside || is_host)?;
-    }
-    for slot in node.slots.values() {
-        check_hosts(slot, true)?;
-    }
-    Ok(())
 }
 
 /// Two leaves (pages or route handlers) that answer the same URL from the
@@ -579,8 +619,6 @@ fn collect_leaves(
     for child in &node.children {
         let child_shape = match &child.segment {
             Segment::Group { .. } | Segment::Root | Segment::Slot { .. } => shape.clone(),
-            // A host's routes only meet the routes of the same hosts.
-            Segment::Host { hosts } => format!("{}{shape}", hosts.join(",")),
             Segment::Static { text } => format!("{shape}/{text}"),
             Segment::Dynamic { expression, .. } | Segment::CatchAll { expression, .. } => {
                 format!("{shape}/{}", shape_of(expression))

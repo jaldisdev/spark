@@ -31,8 +31,10 @@ declare module 'virtual:spark/middleware' {
 }
 
 declare module 'virtual:spark/routes' {
-  /** Convention files under the routes directory, relative to it. */
+  /** Convention files of the route tree, relative to `src/app`. */
   export const files: string[];
+  /** The configured hosts: each tree's name and the host names it answers. */
+  export const hosts: Record<string, string[]>;
   /** A loader for each of those files. */
   export const modules: Record<string, () => Promise<Record<string, unknown>>>;
 }

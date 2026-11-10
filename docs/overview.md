@@ -47,13 +47,13 @@ my-app/
 ├─ spark.config.ts       # redirects, rewrites, headers, converters, …
 ├─ vite.config.ts        # spark() plus any Vite plugins
 └─ src/
-   └─ routes/
+   └─ app/
       ├─ layout.tsx      # <html> and <body>
       └─ page.tsx        # /
 ```
 
 ```tsx
-// src/routes/page.tsx
+// src/app/page.tsx
 export default async function Home() {
   const response = await fetch('https://api.example.com/news', {
     spark: { revalidate: 60, tags: ['news'] },
@@ -77,7 +77,7 @@ export default async function Home() {
 ## Topics
 
 - [Routing](routing.md): the route tree, converters, groups, parallel routes,
-  host routing, `routes.ts`, typed links.
+  hosts, routes in code, typed links.
 - [Rendering](rendering.md): server and client components, streaming,
   metadata, fonts, scripts.
 - [Navigation](navigation.md): `<Link>`, the client router, hooks.

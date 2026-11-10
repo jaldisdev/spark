@@ -17,7 +17,9 @@
 // limitations under the License.
 //
 
-export default async function Legal({ params }: { params: Promise<{ document: string }> }) {
+import type { PageProps } from '@jaldis/spark/routes';
+
+export default async function Legal({ params }: PageProps<'/legal/[document:slug]'>) {
   const { document } = await params;
   return <h1>Legal document: {document}</h1>;
 }

@@ -88,7 +88,7 @@ after the global stack, parents first. It sees the route's parameters and
 may change headers, but not the URL: the route is already chosen.
 
 ```ts
-// src/routes/(admin)/middleware.ts
+// src/app/(admin)/middleware.ts
 import type { RouteMiddleware } from '@jaldis/spark/middleware';
 import { forbidden } from '@jaldis/spark/navigation';
 

@@ -23,12 +23,16 @@
 //! native files, checks them, and writes the code that registers them, which
 //! `spark::include_native!()` pulls into the crate:
 //!
-//! - `src/routes/**/route.rs`: route handlers;
-//! - `src/routes/**/middleware.rs`: middleware for the routes of a directory;
+//! - `src/app/**/route.rs`: route handlers;
+//! - `src/app/**/middleware.rs`: middleware for the routes of a directory;
 //! - `src/middleware.rs`: middleware for every request, optionally limited by
 //!   `pub const MATCHER: &[&str]`;
 //! - `src/commands/<name>.rs`: `#[spark::command]` functions that server
 //!   JavaScript imports from `spark:native/<name>`.
+//!
+//! An application that declares its routes in code (`src/routes.ts` or
+//! `src/routes/index.ts`) has no `src/app` tree, so its route handlers and
+//! route middleware are JavaScript.
 //!
 //! ```ignore
 //! // build.rs
@@ -44,6 +48,25 @@ use std::path::{Path, PathBuf};
 
 /// The name of the generated file in `OUT_DIR`.
 pub const GENERATED: &str = "spark_native.rs";
+
+/// Set by `spark` to the paths of [`WATCHED`] that exist, so the build script
+/// runs again when one is added or removed.
+pub const SOURCE_LAYOUT_VARIABLE: &str = "SPARK_SOURCE_LAYOUT";
+
+/// The paths under `src` whose contents decide the native files.
+pub const WATCHED: [&str; 11] = [
+    "app",
+    "routes.ts",
+    "routes.tsx",
+    "routes.js",
+    "routes.jsx",
+    "routes/index.ts",
+    "routes/index.tsx",
+    "routes/index.js",
+    "routes/index.jsx",
+    "commands",
+    "middleware.rs",
+];
 
 /// Handler names, lowercase as Rust names its functions, and the HTTP method
 /// each one answers.
@@ -92,7 +115,7 @@ pub struct Handler {
 /// A `route.rs` file and its handlers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteFile {
-    /// Relative to the routes directory, with `/` separators, as the route
+    /// Relative to `src/app`, with `/` separators, as the route
     /// tree names files: `api/users/[id:int]/route.rs`.
     pub path: String,
     pub absolute: PathBuf,
@@ -102,7 +125,7 @@ pub struct RouteFile {
 /// A `middleware.rs` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MiddlewareFile {
-    /// Relative to the routes directory for route middleware; `middleware.rs`
+    /// Relative to `src/app` for route middleware; `middleware.rs`
     /// for the global one.
     pub path: String,
     pub absolute: PathBuf,
@@ -151,11 +174,18 @@ pub fn generate() -> Result<(), BuildError> {
     let out = std::env::var_os("OUT_DIR").ok_or(BuildError::Environment("OUT_DIR"))?;
     let source = Path::new(&manifest).join("src");
     // Directories make Cargo rerun the script when anything inside changes.
+    // A path that does not exist would make it rerun on every build, so
+    // only existing ones are watched; `spark` names the ones that exist in
+    // `SPARK_SOURCE_LAYOUT`, which reruns the script when one appears or goes.
     // Build scripts talk to Cargo through standard output.
     #[allow(clippy::print_stdout)]
     {
-        for watched in ["routes", "commands", "middleware.rs"] {
-            println!("cargo::rerun-if-changed={}", source.join(watched).display());
+        println!("cargo::rerun-if-env-changed={SOURCE_LAYOUT_VARIABLE}");
+        for watched in WATCHED {
+            let path = source.join(watched);
+            if path.exists() {
+                println!("cargo::rerun-if-changed={}", path.display());
+            }
         }
     }
     let project = scan(&source)?;
@@ -169,9 +199,9 @@ pub fn generate() -> Result<(), BuildError> {
 /// The native files under `source` (the application's `src`), checked.
 pub fn scan(source: &Path) -> Result<Project, BuildError> {
     let mut project = Project::default();
-    let routes = source.join("routes");
-    if routes.is_dir() {
-        walk(&routes, "", &mut project)?;
+    let app = source.join("app");
+    if app.is_dir() && !declares_routes(source) {
+        walk(&app, "", &mut project)?;
     }
     let global = source.join("middleware.rs");
     if global.is_file() {
@@ -189,6 +219,15 @@ pub fn scan(source: &Path) -> Result<Project, BuildError> {
         .middleware
         .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(project)
+}
+
+/// Whether the application declares its routes in code, which replaces the
+/// `src/app` directory.
+pub fn declares_routes(source: &Path) -> bool {
+    ["ts", "tsx", "js", "jsx"].iter().any(|extension| {
+        source.join(format!("routes.{extension}")).is_file()
+            || source.join(format!("routes/index.{extension}")).is_file()
+    })
 }
 
 /// Directories the route tree leaves out, as the bundler does.

@@ -95,7 +95,11 @@ async fn the_handler_receives_the_resolved_route() {
         json!({ "kind": "unmatched", "default": "(shop)/@cart/default.tsx" })
     );
 
-    assert_eq!(context("/nowhere").await, json!({ "route": null }));
+    // Without a route, the request still names the tree whose root says so.
+    assert_eq!(
+        context("/nowhere").await,
+        json!({ "route": null, "tree": "" })
+    );
     server.shutdown().await.expect("the server must stop");
 }
 
@@ -110,8 +114,12 @@ async fn a_bundle_with_an_ambiguous_tree_fails_startup() {
 }
 
 #[tokio::test]
-async fn a_host_group_answers_requests_for_its_host() {
+async fn a_configured_host_is_answered_by_its_own_tree() {
+    let config: spark::config::AppConfig =
+        serde_json::from_value(serde_json::json!({ "hosts": { "docs": ["docs.example.com"] } }))
+            .expect("a valid configuration");
     let server = server("hosted")
+        .config(config)
         .start()
         .await
         .expect("the server must start");
@@ -139,15 +147,15 @@ async fn a_host_group_answers_requests_for_its_host() {
                 .to_owned()
         }
     };
-    assert_eq!(leaf("www.example.com", "/about").await, "about/page.tsx");
-    assert_eq!(leaf("www.example.com:8080", "/").await, "page.tsx");
     assert_eq!(
-        leaf("docs.example.com:8080", "/").await,
-        "(host=docs.example.com)/page.tsx"
+        leaf("www.example.com", "/about").await,
+        "default/about/page.tsx"
     );
+    assert_eq!(leaf("www.example.com:8080", "/").await, "default/page.tsx");
+    assert_eq!(leaf("docs.example.com:8080", "/").await, "docs/page.tsx");
     assert_eq!(
         leaf("Docs.Example.com", "/about").await,
-        "(host=docs.example.com)/[...slug]/page.tsx"
+        "docs/[...slug]/page.tsx"
     );
     server.shutdown().await.expect("the server must stop");
 }

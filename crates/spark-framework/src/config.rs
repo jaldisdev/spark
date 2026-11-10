@@ -61,6 +61,10 @@ fn invalid(setting: impl Into<String>, reason: impl Into<String>) -> AppConfigEr
 pub struct AppConfig {
     #[serde(default)]
     pub converters: BTreeMap<String, ConverterConfig>,
+    /// Trees of routes for some hosts: `src/app/<name>` answers the names
+    /// listed, `src/app/default` every other host.
+    #[serde(default)]
+    pub hosts: spark_router::manifest::Hosts,
     #[serde(default)]
     pub redirects: Vec<Redirect>,
     #[serde(default)]
@@ -275,6 +279,45 @@ impl AppConfig {
                     format!("does not compile: {error}"),
                 )
             })?;
+        }
+        let mut claimed: BTreeMap<&str, &str> = BTreeMap::new();
+        for (name, names) in &self.hosts {
+            let setting = format!("hosts.{name}");
+            if name == spark_router::manifest::DEFAULT_TREE {
+                return Err(invalid(
+                    setting,
+                    "`default` is not configured: src/app/default answers every host the setting does not name",
+                ));
+            }
+            let directory_name = !name.is_empty()
+                && name.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+                });
+            if !directory_name {
+                return Err(invalid(
+                    setting,
+                    "name it with lowercase letters, digits and `-`: it is the directory under src/app",
+                ));
+            }
+            if names.is_empty() {
+                return Err(invalid(setting, "must list at least one host name"));
+            }
+            for host in names {
+                if !spark_router::manifest::is_host_name(host) {
+                    return Err(invalid(
+                        setting,
+                        format!(
+                            "{host:?} is not a host name; write it in lower case, without a port"
+                        ),
+                    ));
+                }
+                if let Some(other) = claimed.insert(host, name) {
+                    return Err(invalid(
+                        setting,
+                        format!("{host:?} is already one of hosts.{other}"),
+                    ));
+                }
+            }
         }
         for (index, redirect) in self.redirects.iter().enumerate() {
             if !REDIRECT_STATUSES.contains(&redirect.status_code) {

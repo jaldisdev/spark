@@ -110,23 +110,48 @@ describe('routeRegistrySource', () => {
 });
 
 describe('host', () => {
-  it('lays routes out in a host group', () => {
+  it('lays a host out as its tree, and everything else as the default one', () => {
     const files = flattenRoutes(
       [
-        host(['docs.example.com', 'docs.example.org'], { layout: './docs/layout.tsx' }, [
-          route('/', { page: './docs/home.tsx' }),
-        ]),
+        route('/', { layout: './layout.tsx', page: './home.tsx' }),
+        host('docs', { layout: './docs/layout.tsx' }, [route('/', { page: './docs/home.tsx' })]),
       ],
       (written) => written,
+      new Set(['docs']),
     );
     expect(files.map((file) => file.path)).toEqual([
-      '(host=docs.example.com,docs.example.org)/layout.tsx',
-      '(host=docs.example.com,docs.example.org)/page.tsx',
+      'default/layout.tsx',
+      'default/page.tsx',
+      'docs/layout.tsx',
+      'docs/page.tsx',
     ]);
   });
 
-  it('refuses what is not a host name', () => {
-    expect(() => host('Docs.example.com:8080', {}, [])).toThrow('is not a host name');
+  it('refuses hosts the configuration does not name, and hosts below the top', () => {
+    expect(() => flattenRoutes([host('docs', {}, [])], (written) => written)).toThrow(
+      'configures no hosts',
+    );
+    expect(() =>
+      flattenRoutes([host('help', {}, [])], (written) => written, new Set(['docs'])),
+    ).toThrow('configures only "docs"');
+    expect(() =>
+      flattenRoutes(
+        [route('/a', {}, [host('docs', {}, [])])],
+        (written) => written,
+        new Set(['docs']),
+      ),
+    ).toThrow('can only be at the top level');
+  });
+
+  it('keeps the tree out of the URL patterns', () => {
+    const source = routeRegistrySource(
+      ['default/page.tsx', 'docs/page.tsx', 'docs/[...topic]/page.tsx'],
+      new Set(),
+      true,
+    );
+    expect(source).toContain('    "/": Record<string, never>;');
+    expect(source).toContain('    "/[...topic]": { topic: string[] };');
+    expect(source).not.toContain('/docs');
   });
 });
 

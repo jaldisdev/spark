@@ -17,7 +17,24 @@
 // limitations under the License.
 //
 
-import { defineRoutes, route } from '@jaldis/spark/routes';
+import { Suspense } from 'react';
 
-// Routes declared in code sit in the same tree as the ones in src/routes/.
-export default defineRoutes([route('/legal/[document:slug]', { page: './views/legal.tsx' })]);
+import { Counter } from '../../components/counter';
+
+async function ServerClock() {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  return <p>Rendered on the server at {new Date().toISOString()}.</p>;
+}
+
+export default function Page() {
+  return (
+    <>
+      <h1>Hello from Spark</h1>
+      <p>This page is a server component. The button below is a client component.</p>
+      <Counter initial={1} />
+      <Suspense fallback={<p>Waiting for the server clock…</p>}>
+        <ServerClock />
+      </Suspense>
+    </>
+  );
+}

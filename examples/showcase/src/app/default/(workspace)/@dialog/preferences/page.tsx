@@ -17,21 +17,19 @@
 // limitations under the License.
 //
 
-import type { Metadata } from '@jaldis/spark/metadata';
-import { Script } from '@jaldis/spark/script';
+import { Link } from '@jaldis/spark/link';
 
-import { BrowserClock } from '../../components/browser-only';
+import { CloseButton } from '../../../../../components/close-button';
 
-export const metadata: Metadata = { title: 'About' };
+// Opened directly, the dialog shows over the projects.
+export const background = '/projects';
 
-export default function About() {
+export default function Preferences() {
   return (
-    <>
-      <h1>About this demo</h1>
-      <BrowserClock />
-      <Script id="greeting" strategy="afterInteractive">
-        {"document.body.dataset['greeted'] = 'yes';"}
-      </Script>
-    </>
+    <div role="dialog" aria-label="Preferences" id="preferences">
+      <h2>Preferences</h2>
+      <Link href="/preferences/advanced">Advanced</Link> <Link dismiss="dialog">Close</Link>{' '}
+      <CloseButton slot="dialog" />
+    </div>
   );
 }

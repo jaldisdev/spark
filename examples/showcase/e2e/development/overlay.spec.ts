@@ -35,7 +35,9 @@ test('a server error opens the overlay with its source', async ({ page }) => {
   await page.goto('/broken');
   await expect.poll(() => overlayText(page, '.badge')).toBe('Server error');
   expect(await overlayText(page, '.exception-value')).toBe('This page is broken on purpose.');
-  expect(await overlayText(page, '.frame--error .frame-file')).toBe('src/routes/broken/page.tsx');
+  expect(await overlayText(page, '.frame--error .frame-file')).toBe(
+    'src/app/default/broken/page.tsx',
+  );
   expect((await overlayText(page, '.context-line.current .context-code'))?.trim()).toBe(
     "throw new Error('This page is broken on purpose.');",
   );

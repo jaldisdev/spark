@@ -75,3 +75,8 @@ test('search parameters keep repeated keys', async ({ page }) => {
   await page.goto('/search?tag=a&tag=b&q=spark');
   await expect(page.locator('#query')).toHaveText('{"tag":["a","b"],"q":"spark"}');
 });
+
+test('a slug parameter reaches its page', async ({ page }) => {
+  await page.goto('/legal/privacy-policy');
+  await expect(page.getByRole('heading', { name: 'Legal document: privacy-policy' })).toBeVisible();
+});

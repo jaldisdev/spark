@@ -18,18 +18,27 @@
 //
 
 import { Link } from '@jaldis/spark/link';
+import { dimensions } from '@jaldis/spark/server';
 
-import { CloseButton } from '../../../../components/close-button';
+import { LanguageSwitch } from '../../../components/language-switch';
+import type { ReactNode } from 'react';
 
-// Opened directly, the dialog shows over the projects.
-export const background = '/projects';
+const GREETINGS = new Map([
+  ['en', 'Hello'],
+  ['de', 'Hallo'],
+]);
 
-export default function Preferences() {
+export default function LanguageLayout({ children }: { children: ReactNode }) {
+  const language = dimensions().language ?? 'en';
   return (
-    <div role="dialog" aria-label="Preferences" id="preferences">
-      <h2>Preferences</h2>
-      <Link href="/preferences/advanced">Advanced</Link> <Link dismiss="dialog">Close</Link>{' '}
-      <CloseButton slot="dialog" />
-    </div>
+    <section>
+      <p id="layout-greeting">{GREETINGS.get(language) ?? 'Hello'}</p>
+      <nav>
+        <Link href="/language">Language home</Link> ·{' '}
+        <Link href="/language/other">Other language page</Link>
+      </nav>
+      <LanguageSwitch />
+      {children}
+    </section>
   );
 }

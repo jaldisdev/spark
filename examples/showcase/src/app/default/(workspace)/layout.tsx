@@ -17,24 +17,25 @@
 // limitations under the License.
 //
 
-import { inter } from '../../fonts/inter';
-import { lobster } from '../../fonts/lobster/font';
-import type { Metadata } from '@jaldis/spark/metadata';
+import type { ReactNode } from 'react';
 
-export const metadata: Metadata = { title: 'Fonts' };
+import { ConsoleSegments } from '../../../components/where-am-i';
 
-export default function Fonts() {
+export default function WorkspaceLayout({
+  children,
+  console,
+  dialog,
+}: {
+  children: ReactNode;
+  console: ReactNode;
+  dialog: ReactNode;
+}) {
   return (
-    <div className={`${lobster.variable} ${inter.variable}`}>
-      <h1 id="local-font" className={lobster.className}>
-        A local font
-      </h1>
-      <p id="google-font" className={inter.className}>
-        A font from Google Fonts, served by the application.
-      </p>
-      <p id="variable-font" style={{ fontFamily: 'var(--font-lobster)' }}>
-        Through its CSS variable.
-      </p>
-    </div>
+    <section>
+      <div id="workspace">{children}</div>
+      <aside id="console">{console}</aside>
+      {dialog}
+      <ConsoleSegments />
+    </section>
   );
 }

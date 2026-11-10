@@ -20,9 +20,14 @@
 import { expect, test } from '../fixtures';
 
 // Browsers resolve *.localhost to this machine.
-test('a host group answers its host, on the client too', async ({ page, documents }) => {
+test('a configured host is answered by its own tree, on the client too', async ({
+  page,
+  documents,
+}) => {
   await page.goto('http://docs.localhost:3100/');
   await expect(page.getByRole('heading', { name: 'Spark docs' })).toBeVisible();
+  // The tree has its own root layout: nothing of the default site's.
+  await expect(page.getByText('Spark demo')).toHaveCount(0);
   await page.getByRole('link', { name: 'Installing' }).click();
   await expect(page.getByRole('heading', { name: 'Docs: guide / install' })).toBeVisible();
   expect(documents()).toBe(1);

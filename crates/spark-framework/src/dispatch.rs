@@ -21,6 +21,7 @@
 //! redirects and rewrites, static files, native routes and finally the
 //! application's server handler.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -118,27 +119,64 @@ impl Dispatch for Pipeline {
 }
 
 /// Pages for the failures the application cannot render itself, written at
-/// build time.
+/// build time from each route tree's `global-error`.
 #[derive(Clone, Default)]
 pub(crate) struct ErrorPages {
+    /// By the directory of the tree's root: empty without configured hosts.
+    trees: BTreeMap<String, TreeErrorPages>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct TreeErrorPages {
     internal: Option<Bytes>,
     unavailable: Option<Bytes>,
 }
 
+static NO_ERROR_PAGES: TreeErrorPages = TreeErrorPages {
+    internal: None,
+    unavailable: None,
+};
+
 impl ErrorPages {
-    /// Load `500.html` and `503.html` from `directory`; either may be absent.
+    /// Load `500.html` and `503.html` from `directory` for a single tree, and
+    /// from its subdirectories for the trees of configured hosts; any may be
+    /// absent.
     pub(crate) fn load(directory: &std::path::Path) -> std::io::Result<Self> {
-        let read = |name: &str| match std::fs::read(directory.join(name)) {
-            Ok(content) => Ok(Some(Bytes::from(content))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+        fn read(directory: &std::path::Path) -> std::io::Result<TreeErrorPages> {
+            let read = |name: &str| match std::fs::read(directory.join(name)) {
+                Ok(content) => Ok(Some(Bytes::from(content))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            };
+            Ok(TreeErrorPages {
+                internal: read("500.html")?,
+                unavailable: read("503.html")?,
+            })
+        }
+        let mut trees = BTreeMap::from([(String::new(), read(directory)?)]);
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self { trees });
+            }
+            Err(error) => return Err(error),
         };
-        Ok(Self {
-            internal: read("500.html")?,
-            unavailable: read("503.html")?,
-        })
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                trees.insert(name, read(&entry.path())?);
+            }
+        }
+        Ok(Self { trees })
     }
 
+    fn of(&self, tree: &str) -> &TreeErrorPages {
+        self.trees.get(tree).unwrap_or(&NO_ERROR_PAGES)
+    }
+}
+
+impl TreeErrorPages {
     fn response(&self, status: StatusCode) -> Response {
         let page = if status == StatusCode::SERVICE_UNAVAILABLE {
             &self.unavailable
@@ -212,13 +250,25 @@ impl Terminal for Finish {
     }
 }
 
-/// The URL pattern a route file answers: its directories without groups,
-/// host groups and slots. `(shop)/@cart/items/[id:int]/page.tsx` answers
-/// `/items/[id:int]`.
-fn route_pattern(file: &str) -> String {
+/// The URL pattern the route file that answers `plan` is for: its
+/// directories below the tree's root, without groups and slots.
+/// `(shop)/@cart/items/[id:int]/page.tsx` answers `/items/[id:int]`.
+fn route_pattern(plan: &Plan) -> Option<String> {
+    let file = plan.leaf_file()?;
     let directories = file
         .rsplit_once('/')
         .map_or("", |(directories, _)| directories);
+    let tree = plan.root.directory.as_str();
+    let directories = if tree.is_empty() {
+        directories
+    } else if directories == tree {
+        ""
+    } else {
+        directories
+            .strip_prefix(tree)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(directories)
+    };
     let segments: Vec<&str> = directories
         .split('/')
         .filter(|segment| {
@@ -227,13 +277,7 @@ fn route_pattern(file: &str) -> String {
                 && !(segment.starts_with('(') && segment.ends_with(')'))
         })
         .collect();
-    format!("/{}", segments.join("/"))
-}
-
-/// Whether the page the plan leads to belongs to a host group.
-fn in_host_group(plan: &Plan) -> bool {
-    plan.leaf_file()
-        .is_some_and(|file| file.split('/').any(|part| part.starts_with("(host=")))
+    Some(format!("/{}", segments.join("/")))
 }
 
 /// Whether a JavaScript `middleware.ts` applies to any level of the plan.
@@ -347,7 +391,18 @@ impl Application {
         }
     }
 
+    /// The error pages of the tree that answers the request's host.
+    fn errors_for(&self, request: &Request) -> &TreeErrorPages {
+        let tree = self
+            .resolver
+            .as_ref()
+            .and_then(|resolver| resolver.root_directory(host_of(request).as_deref()))
+            .unwrap_or("");
+        self.errors.of(tree)
+    }
+
     async fn answer_with_rules(self: &Arc<Self>, request: Request, facts: &mut Facts) -> Response {
+        let errors = self.errors_for(&request);
         if let Some(redirect) = self.rules.redirect(facts) {
             let mut response = http::Response::new(Body::Empty);
             *response.status_mut() = redirect.status;
@@ -359,7 +414,7 @@ impl Application {
                 }
                 Err(error) => {
                     tracing::error!(%error, location = redirect.location, "a configured redirect led to an invalid location");
-                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                    return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             }
             spark_http::label(&mut response, "redirect");
@@ -371,7 +426,7 @@ impl Application {
             request = match rewrite(request, &target, facts) {
                 Ok(request) => request,
                 Err(RewriteFailed) => {
-                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                    return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             };
         }
@@ -384,7 +439,7 @@ impl Application {
             request = match rewrite(request, &target, facts) {
                 Ok(request) => request,
                 Err(RewriteFailed) => {
-                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                    return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             };
             if let Some(response) = self.static_file(&request).await {
@@ -404,7 +459,7 @@ impl Application {
             let request = match rewrite(request, &target, facts) {
                 Ok(request) => request,
                 Err(RewriteFailed) => {
-                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                    return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             };
             return self.answer(request).await;
@@ -460,7 +515,7 @@ impl Application {
                     .collect()
             })
             .unwrap_or_default();
-        let pattern = plan.as_ref().and_then(Plan::leaf_file).map(route_pattern);
+        let pattern = plan.as_ref().and_then(route_pattern);
         let mut response = if scoped.is_empty() {
             self.finish(request, plan).await
         } else {
@@ -483,6 +538,7 @@ impl Application {
     /// otherwise in JavaScript.
     async fn finish(&self, request: Request, plan: Option<Plan>) -> Response {
         let path = request.uri().path().to_owned();
+        let errors = self.errors_for(&request);
         if let Some(plan) = &plan
             && let Some(file) = plan.leaf_file().filter(|file| file.ends_with(".rs"))
         {
@@ -502,7 +558,7 @@ impl Application {
             && self.serves_prerendered(&request, plan)
             && let Some(key) = prerendered.key(
                 &request,
-                in_host_group(plan).then(|| host_of(&request)).flatten(),
+                plan.host.is_some().then(|| host_of(&request)).flatten(),
             )
             && let Some((response, stale)) = prerendered.serve(&request, &key).await
         {
@@ -513,13 +569,19 @@ impl Application {
         }
         let route = plan
             .as_ref()
-            .and_then(Plan::leaf_file)
-            .map_or_else(|| "unmatched".to_owned(), route_pattern);
+            .and_then(route_pattern)
+            .unwrap_or_else(|| "unmatched".to_owned());
         let mut bridged = describe(&request);
         let original = request.extensions().get::<Rewritten>();
         let mut context = serde_json::Map::new();
-        if self.resolver.is_some() {
+        if let Some(resolver) = &self.resolver {
             context.insert("route".to_owned(), serde_json::json!(plan));
+            // Without a route, the page that says so comes from the root of
+            // the request's tree.
+            if plan.is_none() {
+                let tree = resolver.root_directory(host_of(&request).as_deref());
+                context.insert("tree".to_owned(), serde_json::json!(tree));
+            }
         }
         let dimensions = crate::dimensions::of(&request);
         if !dimensions.is_empty() {
@@ -560,7 +622,7 @@ impl Application {
                 Ok(context) => bridged.context = Some(context),
                 Err(error) => {
                     tracing::error!(%error, path, "the resolved route could not be serialized");
-                    return self.errors.response(StatusCode::INTERNAL_SERVER_ERROR);
+                    return errors.response(StatusCode::INTERNAL_SERVER_ERROR);
                 }
             }
         }
@@ -573,10 +635,10 @@ impl Application {
                 Ok(pending) => pending,
                 Err(error) => {
                     tracing::error!(%error, path, "no isolate could take the request");
-                    return self.errors.response(StatusCode::SERVICE_UNAVAILABLE);
+                    return errors.response(StatusCode::SERVICE_UNAVAILABLE);
                 }
             };
-            respond(pending, &path, &self.errors).await
+            respond(pending, &path, errors).await
         };
         let response = rendering
             .instrument(tracing::debug_span!("render", route = route.as_str()))
@@ -689,7 +751,7 @@ fn forward_request_body(mut body: RequestBody) -> mpsc::Receiver<Result<Bytes, S
     receiver
 }
 
-async fn respond(pending: PendingResponse, path: &str, errors: &ErrorPages) -> Response {
+async fn respond(pending: PendingResponse, path: &str, errors: &TreeErrorPages) -> Response {
     let PendingResponse { head, body } = pending;
     let head = match head.await {
         Ok(Ok(head)) => head,

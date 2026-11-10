@@ -50,6 +50,8 @@ export type PlanNode = {
 };
 
 export type Plan = {
+  /** The configured host whose tree answered; `null` for the tree answering every other host. */
+  host: string | null;
   leaf: 'page' | 'route';
   params: Array<[string, ParamValue]>;
   root: PlanNode;
@@ -57,6 +59,12 @@ export type Plan = {
 
 export type ServerContext = {
   route?: Plan | null;
+  /**
+   * Without a route, the directory of the tree the request's host is
+   * answered by, whose root renders the not-found page; `null` when no tree
+   * answers the host.
+   */
+  tree?: string | null;
   /**
    * The path and query a configured rewrite led to. The request keeps the URL
    * the browser shows; the route and its search parameters come from here.

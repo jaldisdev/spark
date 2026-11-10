@@ -83,7 +83,7 @@ export default defineConfig({
   headers: [],
 });
 `,
-    'src/routes/layout.tsx': `import type { Metadata } from '@jaldis/spark/metadata';
+    'src/app/layout.tsx': `import type { Metadata } from '@jaldis/spark/metadata';
 import type { ReactNode } from 'react';
 
 export const metadata: Metadata = {
@@ -98,14 +98,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   );
 }
 `,
-    'src/routes/page.tsx': `import { Counter } from '../components/counter';
+    'src/app/page.tsx': `import { Counter } from '../components/counter';
 
 export default function Home() {
   return (
     <main>
       <h1>${name}</h1>
       <p>
-        This page is a server component in <code>src/routes/page.tsx</code>. The button is a
+        This page is a server component in <code>src/app/page.tsx</code>. The button is a
         client component.
       </p>
       <Counter />
@@ -113,7 +113,7 @@ export default function Home() {
   );
 }
 `,
-    'src/routes/not-found.tsx': `export default function NotFound() {
+    'src/app/not-found.tsx': `export default function NotFound() {
   return <h1>Nothing here</h1>;
 }
 `,
@@ -160,7 +160,7 @@ fn main() -> std::process::ExitCode {
     spark::cli::run(|builder| builder.native(native()))
 }
 `,
-    'src/routes/api/health/route.rs': `use spark::route::{Json, Request};
+    'src/app/api/health/route.rs': `use spark::route::{Json, Request};
 
 #[derive(serde::Serialize)]
 pub struct Health {

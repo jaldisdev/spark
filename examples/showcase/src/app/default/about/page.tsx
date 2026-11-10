@@ -17,28 +17,21 @@
 // limitations under the License.
 //
 
-import { Link } from '@jaldis/spark/link';
-import { dimensions } from '@jaldis/spark/server';
+import type { Metadata } from '@jaldis/spark/metadata';
+import { Script } from '@jaldis/spark/script';
 
-import { LanguageSwitch } from '../../components/language-switch';
-import type { ReactNode } from 'react';
+import { BrowserClock } from '../../../components/browser-only';
 
-const GREETINGS = new Map([
-  ['en', 'Hello'],
-  ['de', 'Hallo'],
-]);
+export const metadata: Metadata = { title: 'About' };
 
-export default function LanguageLayout({ children }: { children: ReactNode }) {
-  const language = dimensions().language ?? 'en';
+export default function About() {
   return (
-    <section>
-      <p id="layout-greeting">{GREETINGS.get(language) ?? 'Hello'}</p>
-      <nav>
-        <Link href="/language">Language home</Link> ·{' '}
-        <Link href="/language/other">Other language page</Link>
-      </nav>
-      <LanguageSwitch />
-      {children}
-    </section>
+    <>
+      <h1>About this demo</h1>
+      <BrowserClock />
+      <Script id="greeting" strategy="afterInteractive">
+        {"document.body.dataset['greeted'] = 'yes';"}
+      </Script>
+    </>
   );
 }

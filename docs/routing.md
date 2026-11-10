@@ -1,12 +1,19 @@
 # Routing
 
-The route tree comes from the files under `src/routes`, from `src/routes.ts`,
-or from both. Rust matches every request against it; the result, a _plan_,
-says which page, layouts and parallel routes answer.
+The route tree comes from one of two places, never both:
+
+- **Directories**: the files under `src/app`.
+- **Code**: `src/routes.ts`, or `src/routes/index.ts` when the declarations
+  are split across the modules of `src/routes`. When either exists, it
+  declares every route and `src/app` is not read.
+
+Rust matches every request against the tree; the result, a _plan_, says which
+page, layouts and parallel routes answer.
 
 ## Files
 
-A directory is a URL segment; files with conventional names give it meaning.
+A directory under `src/app` is a URL segment; files with conventional names
+give it meaning.
 
 | File                                                 | Role                                                              |
 | ---------------------------------------------------- | ----------------------------------------------------------------- |
@@ -31,11 +38,11 @@ kind: `route.rs` beside `route.ts` is refused.
 ## Dynamic segments
 
 ```
-src/routes/blog/[slug]/page.tsx            /blog/hello-world
-src/routes/blog/[id:int]/page.tsx          /blog/42
-src/routes/docs/[...path]/page.tsx         /docs/a/b/c
-src/routes/shop/[[...filters]]/page.tsx    /shop and /shop/red/large
-src/routes/files/report-[year:int].pdf/…   /files/report-2026.pdf
+src/app/blog/[slug]/page.tsx               /blog/hello-world
+src/app/blog/[id:int]/page.tsx             /blog/42
+src/app/docs/[...path]/page.tsx            /docs/a/b/c
+src/app/shop/[[...filters]]/page.tsx       /shop and /shop/red/large
+src/app/files/report-[year:int].pdf/…      /files/report-2026.pdf
 ```
 
 `[name]` captures a segment, `[name:converter]` captures it through a
@@ -82,10 +89,10 @@ ranks cannot order are a build error.
 URL:
 
 ```
-src/routes/(marketing)/layout.tsx
-src/routes/(marketing)/pricing/page.tsx      /pricing
-src/routes/(workspace)/layout.tsx
-src/routes/(workspace)/projects/page.tsx     /projects
+src/app/(marketing)/layout.tsx
+src/app/(marketing)/pricing/page.tsx         /pricing
+src/app/(workspace)/layout.tsx
+src/app/(workspace)/projects/page.tsx        /projects
 ```
 
 Group names appear in `useSelectedLayoutSegments()`, so a layout can tell
@@ -97,14 +104,14 @@ which group it renders.
 independently.
 
 ```
-src/routes/(workspace)/layout.tsx
-src/routes/(workspace)/projects/page.tsx
-src/routes/(workspace)/@console/default.tsx
-src/routes/(workspace)/@console/cockpit/[pane]/page.tsx
+src/app/(workspace)/layout.tsx
+src/app/(workspace)/projects/page.tsx
+src/app/(workspace)/@console/default.tsx
+src/app/(workspace)/@console/cockpit/[pane]/page.tsx
 ```
 
 ```tsx
-// src/routes/(workspace)/layout.tsx
+// src/app/(workspace)/layout.tsx
 import type { LayoutProps } from '@jaldis/spark/routes';
 
 export default function Workspace({ children, console }: LayoutProps<'/projects', 'console'>) {
@@ -127,7 +134,7 @@ A slot used as a modal leaves the layout's page empty when its URL is opened
 directly: nothing is behind it. A page in a slot can name what should be:
 
 ```tsx
-// src/routes/(workspace)/@dialog/preferences/page.tsx
+// src/app/(workspace)/@dialog/preferences/page.tsx
 import type { RoutePattern } from '@jaldis/spark/routes';
 
 export const background: RoutePattern = '/projects';
@@ -140,44 +147,77 @@ URL's parameters (`'/projects/[project:slug]'`). Arriving from a page of the
 layout, the page behind stays what it was. To close the modal, see
 [navigation](navigation.md#closing-a-modal).
 
-## Host routing
+## Hosts
 
-A `(host=…)` group holds routes for some hosts only:
+One application can serve several sites, each under host names of its own.
+`hosts` in `spark.config.ts` names them:
+
+```ts
+export default defineConfig({
+  hosts: {
+    docs: ['docs.example.com', 'docs.localhost'],
+  },
+});
+```
+
+Each name is a directory under `src/app` holding that site's whole tree, root
+layout included. `src/app/default` holds the tree for every host the setting
+does not list, so configuring hosts moves the application's own routes there:
 
 ```
-src/routes/(host=docs.example.com,docs.example.org)/layout.tsx
-src/routes/(host=docs.example.com,docs.example.org)/page.tsx
-src/routes/(host=docs.example.com,docs.example.org)/[...topic]/page.tsx
+src/app/docs/layout.tsx              docs.example.com/
+src/app/docs/[...topic]/page.tsx     docs.example.com/guide/install
+src/app/default/layout.tsx           www.example.com/, and every other host
+src/app/default/page.tsx
 ```
 
-Requests for those hosts are answered by the group first, even where a route
-for all hosts would be more specific; other hosts never see it. Host names are
-lowercase, without a port. Host groups cannot sit inside slots or each other.
-For rule-based cases, redirects and rewrites can also test the host (see
-[configuration](configuration.md)).
+A request sees only the tree its host picks: routes are not looked up in the
+other trees, so the same URL can be a different page on each site. Without a
+`default` tree, other hosts find no routes. Host names are matched in lower
+case, without the port. With hosts configured, a route file outside their
+directories and `default` is an error, and so is a configured name without a
+directory. `default` is not a name to configure.
+
+Every tree has its own `layout.tsx`, `not-found.tsx` and `global-error.tsx`,
+the last also for the pages the server sends when JavaScript cannot answer at
+all. Redirects, rewrites and headers can also test the host, for rule-based
+cases (see [configuration](configuration.md)).
 
 ## Routes in code
 
-`src/routes.ts` declares routes in code, as an alternative to directories or
-beside them. Each entry becomes the files a directory would have, so the same
-rules apply and a clash with a file is reported.
+`src/routes.ts` declares the routes in code instead of directories. Each entry
+becomes the files a directory would have, so the same rules apply:
 
 ```ts
 // src/routes.ts
-import { defineRoutes, group, host, route, slot } from '@jaldis/spark/routes';
+import { defineRoutes, group, route } from '@jaldis/spark/routes';
 
 export default defineRoutes([
+  route('/', { layout: './views/layout.tsx', page: './views/home.tsx' }),
   route('/legal/[document:slug]', { page: './views/legal.tsx' }),
   group('admin', { layout: './admin/layout.tsx' }, [
     route('/admin/users', { page: './admin/users.tsx' }),
   ]),
-  host('status.example.com', { layout: './status/layout.tsx' }, [
-    route('/', { page: './status/page.tsx' }),
-  ]),
 ]);
 ```
 
-Paths are relative to `routes.ts`.
+Paths are relative to the declaring module. A larger application can split
+the declarations into modules of `src/routes` and combine them in
+`src/routes/index.ts`:
+
+```ts
+// src/routes/index.ts
+import { defineRoutes } from '@jaldis/spark/routes';
+import { admin } from './admin';
+import { site } from './site';
+
+export default defineRoutes([...site, ...admin]);
+```
+
+With hosts configured, `host('docs', files, children)` holds the routes of
+the `docs` site, and everything outside a `host()` is the default tree. Routes
+declared in code are JavaScript or TypeScript; `route.rs` handlers and
+`middleware.rs` for a directory need `src/app`.
 
 ## Typed routes
 

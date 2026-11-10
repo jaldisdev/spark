@@ -67,11 +67,12 @@ async function exists(file: string): Promise<boolean> {
 function run(
   command: string,
   arguments_: readonly string[],
-  options: { cwd: string; capture?: boolean },
+  options: { cwd: string; capture?: boolean; env?: Record<string, string> },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, arguments_, {
       cwd: options.cwd,
+      env: options.env === undefined ? process.env : { ...process.env, ...options.env },
       stdio: ['inherit', options.capture === true ? 'pipe' : 'inherit', 'inherit'],
     });
     const output: Buffer[] = [];
@@ -86,6 +87,35 @@ function run(
         reject(new CommandFailed(`${command} ${arguments_.join(' ')} failed with ${how}`));
       }
     });
+  });
+}
+
+// The paths under `src` that decide which native files the build script
+// registers; it watches those that exist, and this variable tells Cargo when
+// one appears or goes.
+const WATCHED_SOURCES = [
+  'app',
+  'routes.ts',
+  'routes.tsx',
+  'routes.js',
+  'routes.jsx',
+  'routes/index.ts',
+  'routes/index.tsx',
+  'routes/index.js',
+  'routes/index.jsx',
+  'commands',
+  'middleware.rs',
+];
+
+/** Build the native code with Cargo. */
+async function cargoBuild(root: string, profile: 'release' | 'debug'): Promise<void> {
+  const present: string[] = [];
+  for (const source of WATCHED_SOURCES) {
+    if (await exists(path.join(root, 'src', source))) present.push(source);
+  }
+  await run('cargo', profile === 'release' ? ['build', '--release'] : ['build'], {
+    cwd: root,
+    env: { SPARK_SOURCE_LAYOUT: present.join(',') },
   });
 }
 
@@ -163,7 +193,7 @@ async function build(root: string): Promise<void> {
     await builder.buildApp();
     if (await exists(path.join(root, 'Cargo.toml'))) {
       console.log('spark: compiling the native code');
-      await run('cargo', ['build', '--release'], { cwd: root });
+      await cargoBuild(root, 'release');
       const target = path.join(release, APPLICATION_SERVER);
       await mkdir(path.dirname(target), { recursive: true });
       await copyFile(await nativeBinary(root, 'release'), target);
@@ -220,15 +250,19 @@ function portOption(arguments_: readonly string[]): number {
   return port;
 }
 
-/** Files whose appearance or disappearance changes the route tree. */
-function changesRouteTree(file: string, routes: string, root: string): boolean {
-  const name = path.basename(file);
+/**
+ * Files whose appearance or disappearance changes the route tree: convention
+ * files in `src/app`, the global middleware, and the modules declaring routes
+ * in code, whose arrival or departure switches between the two.
+ */
+function changesRouteTree(file: string, root: string): boolean {
+  const relative = path.relative(root, file).split(path.sep).join('/');
   return (
-    (file.startsWith(routes + path.sep) &&
-      /^(page|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|route|middleware)\.(tsx|ts|jsx|js|rs)$/.test(
-        name,
-      )) ||
-    /^src[\\/]middleware\.(ts|tsx|js|rs)$/.test(path.relative(root, file))
+    /^src\/app\/(.+\/)?(page|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|route|middleware)\.(tsx|ts|jsx|js|rs)$/.test(
+      relative,
+    ) ||
+    /^src\/middleware\.(ts|tsx|js|rs)$/.test(relative) ||
+    /^src\/routes(\/index)?\.(ts|tsx|js|jsx)$/.test(relative)
   );
 }
 
@@ -239,7 +273,7 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
 
   const compile = async (): Promise<string> => {
     console.log('spark: compiling the native code');
-    await run('cargo', ['build'], { cwd: root });
+    await cargoBuild(root, 'debug');
     const binary = await nativeBinary(root, 'debug');
     await run(binary, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
       cwd: root,
@@ -309,12 +343,20 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
     if (name === 'ready') restart('the dev runner changed');
   });
 
-  const routes = path.join(root, 'src/routes');
   const changed = (file: string): void => {
-    if (changesRouteTree(file, routes, root)) restart('the route tree changed');
+    if (changesRouteTree(file, root)) restart('the route tree changed');
   };
   vite.watcher.on('add', changed);
   vite.watcher.on('unlink', changed);
+  // Routes declared in code may change with any edit to their modules.
+  const declarations = path.join(root, 'src/routes');
+  vite.watcher.on('change', (file) => {
+    const declaring =
+      file.startsWith(declarations + path.sep) ||
+      (path.dirname(file) === path.dirname(declarations) &&
+        /^routes\.[jt]sx?$/.test(path.basename(file)));
+    if (declaring) restart('the route declarations changed');
+  });
   if (native) {
     vite.watcher.add([path.join(root, 'Cargo.toml')]);
     vite.watcher.on('change', (file) => {

@@ -28,7 +28,7 @@ import {
   renderToReadableStream,
 } from '@vitejs/plugin-rsc/rsc';
 import { Suspense, type ComponentType, type ReactNode } from 'react';
-import { files, modules } from 'virtual:spark/routes';
+import { files, hosts, modules } from 'virtual:spark/routes';
 
 import {
   MetadataFailure,
@@ -697,13 +697,16 @@ function refusedSearchParams(file: string): Promise<SearchParams> {
 /** Where `spark build` asks for the pages to prerender. */
 const PRERENDER_TARGETS = '/__spark/prerender';
 
-/** The pattern of a page file: its directories without groups. */
+/**
+ * The pattern of a page file: its directories without groups, and without
+ * the tree's directory when hosts are configured.
+ */
 function pagePattern(file: string): string {
-  const directories = file.split('/').slice(0, -1);
+  const directories = file.split('/').slice(Object.keys(hosts).length === 0 ? 0 : 1, -1);
   return `/${directories.filter((part) => !/^\(.*\)$/.test(part)).join('/')}`;
 }
 
-/** A page to prerender: its path, and the host it is for in a host group. */
+/** A page to prerender: its path, and the host it is for in a host's tree. */
 type PrerenderTarget = { path: string; host?: string };
 
 /** The URLs of every page that exports `prerender = true`. */
@@ -715,12 +718,10 @@ async function prerenderTargets(): Promise<PrerenderTarget[]> {
     if (file.split('/').some((part) => part.startsWith('@'))) continue;
     const module = await load(file);
     if (module?.['prerender'] !== true) continue;
-    // A host group's page is rendered for each of its hosts.
-    const group = file.split('/').find((part) => part.startsWith('(host='));
-    const hosts: Array<string | undefined> =
-      group === undefined ? [undefined] : group.slice('(host='.length, -1).split(',');
+    // A page of a host's tree is rendered for each of the tree's hosts.
+    const names: Array<string | undefined> = hosts[file.slice(0, file.indexOf('/'))] ?? [undefined];
     const add = (path: string): void => {
-      for (const host of hosts) targets.push(host === undefined ? { path } : { path, host });
+      for (const host of names) targets.push(host === undefined ? { path } : { path, host });
     };
     const pattern = pagePattern(file);
     if (!pattern.includes('[')) {
@@ -960,7 +961,7 @@ async function respond(
   };
   const slotsOpen = plan === null ? undefined : await openSlots(plan);
   if (slotsOpen !== undefined) rendering.backgrounds = slotsOpen.backgrounds;
-  const root = plan?.root ?? rootOnly();
+  const root = plan?.root ?? rootOnly(context.tree ?? '');
   const found =
     plan !== null &&
     (wantsComponents ||
@@ -1061,10 +1062,13 @@ async function respond(
   return htmlResponse(markLateFailures(html, recorded, recorded.length), 200);
 }
 
-/** The root level alone, for rendering not-found when no plan exists. */
-function rootOnly(): PlanNode {
+/**
+ * The root level of a tree alone (`''` without configured hosts), for
+ * rendering not-found when no plan exists.
+ */
+function rootOnly(tree: string): PlanNode {
   const root: PlanNode = {
-    directory: '',
+    directory: tree,
     files: {},
     segment: '',
     params: [],
@@ -1072,20 +1076,25 @@ function rootOnly(): PlanNode {
     children: null,
     slots: {},
   };
+  const prefix = tree === '' ? '' : `${tree}/`;
   for (const file of files) {
-    if (file.includes('/')) continue;
-    const kind = file.slice(0, file.lastIndexOf('.')) as keyof PlanNode['files'];
+    if (!file.startsWith(prefix)) continue;
+    const name = file.slice(prefix.length);
+    if (name.includes('/')) continue;
+    // The tree's own files are named after their conventions.
+    const kind = name.slice(0, name.lastIndexOf('.')) as keyof PlanNode['files'];
     root.files[kind] = file;
   }
   return root;
 }
 
 /**
- * A complete page for `status`, from `global-error.tsx`, written at build time
- * for the server to send when JavaScript itself cannot answer.
+ * A complete page for `status`, from the `global-error.tsx` of `tree` (`''`
+ * without configured hosts), written at build time for the server to send
+ * when JavaScript itself cannot answer.
  */
-export async function renderStaticError(status: number): Promise<string> {
-  const root = rootOnly();
+export async function renderStaticError(status: number, tree = ''): Promise<string> {
+  const root = rootOnly(tree);
   const GlobalError = await component(root.files['global-error']);
   const element =
     GlobalError === undefined ? (

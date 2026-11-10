@@ -337,9 +337,28 @@ async function listRouteFiles(directory: string, prefix = ''): Promise<string[]>
   return files.sort();
 }
 
-/** Routes declared in `routes.ts`, laid out as the files a directory would hold. */
-async function declaredRouteFiles(file: string): Promise<VirtualRouteFile[]> {
-  if (!(await exists(file))) return [];
+const ROUTE_MODULE_EXTENSIONS = ['ts', 'tsx', 'js', 'jsx'];
+
+/**
+ * The module declaring the application's routes in code, if there is one:
+ * `src/routes.ts`, or `src/routes/index.ts` when the declarations are split
+ * across the modules of `src/routes`. Its presence replaces `src/app`.
+ */
+async function routesDeclaration(root: string): Promise<string | undefined> {
+  for (const base of ['src/routes', 'src/routes/index']) {
+    for (const extension of ROUTE_MODULE_EXTENSIONS) {
+      const file = path.join(root, `${base}.${extension}`);
+      if (await exists(file)) return file;
+    }
+  }
+  return undefined;
+}
+
+/** Routes declared in code, laid out as the files `src/app` would hold. */
+async function declaredRouteFiles(
+  file: string,
+  hostNames: ReadonlySet<string>,
+): Promise<VirtualRouteFile[]> {
   const { module } = await runnerImport<{ default?: unknown }>(file, {
     configFile: false,
     logLevel: 'silent',
@@ -350,7 +369,18 @@ async function declaredRouteFiles(file: string): Promise<VirtualRouteFile[]> {
     );
   }
   const base = path.dirname(file);
-  return flattenRoutes(module.default as RouteEntry[], (written) => path.resolve(base, written));
+  const declared = flattenRoutes(
+    module.default as RouteEntry[],
+    (written) => path.resolve(base, written),
+    hostNames,
+  );
+  const native = declared.find((entry) => entry.module.endsWith('.rs'));
+  if (native !== undefined) {
+    throw new Error(
+      `${file}: ${native.module} is Rust; routes declared in code are JavaScript or TypeScript, and Rust handlers live in src/app`,
+    );
+  }
+  return declared;
 }
 
 async function writeIfChanged(file: string, content: string): Promise<void> {
@@ -364,17 +394,15 @@ async function writeIfChanged(file: string, content: string): Promise<void> {
 }
 
 function routesModule(loaded: LoadedConfig, buildDirectory: string): Plugin {
-  let directory = '';
-  let declarations = '';
-  let integerConverters = new Set<string>();
   let root = process.cwd();
+  let integerConverters = new Set<string>();
+  let hostNames = new Set<string>();
   return {
     name: 'spark:routes',
     configResolved(config) {
       const settings = loadedConfig(loaded);
       root = config.root;
-      directory = path.resolve(config.root, settings.routesDirectory);
-      declarations = path.resolve(config.root, settings.routesFile);
+      hostNames = new Set(Object.keys(settings.server.hosts));
       integerConverters = new Set(
         Object.entries(settings.server.converters)
           .filter(([, converter]) => converter.type === 'integer')
@@ -382,17 +410,28 @@ function routesModule(loaded: LoadedConfig, buildDirectory: string): Plugin {
       );
     },
     configureServer(server) {
-      const changed = (file: string): void => {
-        if (!file.startsWith(directory + path.sep) && file !== declarations) return;
+      const app = path.join(root, 'src/app') + path.sep;
+      const routes = path.join(root, 'src/routes');
+      const invalidate = (): void => {
         for (const environment of Object.values(server.environments)) {
           const module = environment.moduleGraph.getModuleById(RESOLVED_ROUTES_MODULE);
           if (module !== undefined) environment.moduleGraph.invalidateModule(module);
         }
       };
-      server.watcher.on('add', changed);
-      server.watcher.on('unlink', changed);
+      // Files appearing in src/app change its tree; any change to the
+      // declarations may change theirs, and adding or removing them switches
+      // between the two.
+      const declaration = (file: string): boolean =>
+        file.startsWith(routes + path.sep) ||
+        ROUTE_MODULE_EXTENSIONS.some((extension) => file === `${routes}.${extension}`);
+      server.watcher.on('add', (file) => {
+        if (file.startsWith(app) || declaration(file)) invalidate();
+      });
+      server.watcher.on('unlink', (file) => {
+        if (file.startsWith(app) || declaration(file)) invalidate();
+      });
       server.watcher.on('change', (file) => {
-        if (file === declarations) changed(file);
+        if (declaration(file)) invalidate();
       });
     },
     resolveId(id) {
@@ -400,34 +439,43 @@ function routesModule(loaded: LoadedConfig, buildDirectory: string): Plugin {
     },
     async load(id) {
       if (id !== RESOLVED_ROUTES_MODULE) return undefined;
-      const listed = await listRouteFiles(directory);
-      const native = listed.filter((file) => file.endsWith('.rs'));
-      const found = listed
-        .filter((file) => !file.endsWith('.rs'))
-        .map((file) => ({ path: file, module: path.join(directory, file) }));
-      const declared = await declaredRouteFiles(declarations);
-      this.addWatchFile(declarations);
-      const known = new Map(found.map((file) => [file.path, file.module]));
-      for (const file of declared) {
-        const existing = known.get(file.path);
-        if (existing !== undefined) {
-          throw new Error(
-            `${file.path} is defined twice: by ${existing} and by ${file.module} in ${declarations}`,
-          );
+      const declaration = await routesDeclaration(root);
+      let modules: Map<string, string>;
+      let native: string[] = [];
+      if (declaration === undefined) {
+        const app = path.join(root, 'src/app');
+        const listed = await listRouteFiles(app);
+        native = listed.filter((file) => file.endsWith('.rs'));
+        modules = new Map(
+          listed
+            .filter((file) => !file.endsWith('.rs'))
+            .map((file) => [file, path.join(app, file)]),
+        );
+      } else {
+        this.addWatchFile(declaration);
+        modules = new Map();
+        for (const file of await declaredRouteFiles(declaration, hostNames)) {
+          const existing = modules.get(file.path);
+          if (existing !== undefined) {
+            throw new Error(
+              `${file.path} is declared twice in ${declaration}: by ${existing} and by ${file.module}`,
+            );
+          }
+          modules.set(file.path, file.module);
         }
-        known.set(file.path, file.module);
       }
-      const files = [...known.keys()].sort();
+      const files = [...modules.keys()].sort();
       // Native routes are part of the tree the application links to.
       await writeIfChanged(
         path.resolve(root, buildDirectory, 'types/routes.d.ts'),
-        routeRegistrySource([...files, ...native].sort(), integerConverters),
+        routeRegistrySource([...files, ...native].sort(), integerConverters, hostNames.size > 0),
       );
       const entries = files.map(
-        (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(known.get(file))}),`,
+        (file) => `  ${JSON.stringify(file)}: () => import(${JSON.stringify(modules.get(file))}),`,
       );
       return [
         `export const files = ${JSON.stringify(files)};`,
+        `export const hosts = ${JSON.stringify(loadedConfig(loaded).server.hosts)};`,
         `export const modules = {\n${entries.join('\n')}\n};`,
         '',
       ].join('\n');
@@ -534,7 +582,7 @@ function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Rele
         await precompress(path.join(outputDirectory, 'client'));
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {
-          renderStaticError?: (status: number) => Promise<string>;
+          renderStaticError?: (status: number, tree?: string) => Promise<string>;
           routeFiles?: string[];
         };
         // `spark routes` reads the tree without starting the application.
@@ -542,14 +590,20 @@ function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Rele
           path.join(outputDirectory, 'routes.json'),
           `${JSON.stringify(bundle.routeFiles ?? [], null, 2)}\n`,
         );
-        if (bundle.renderStaticError !== undefined) {
-          const directory = path.join(outputDirectory, 'errors');
-          await mkdir(directory, { recursive: true });
-          for (const status of STATIC_ERROR_STATUSES) {
-            await writeFile(
-              path.join(directory, `${String(status)}.html`),
-              await bundle.renderStaticError(status),
-            );
+        const { renderStaticError } = bundle;
+        if (renderStaticError !== undefined) {
+          // Each host's tree has its own global-error, and with it its own pages.
+          const configured = Object.keys(loadedConfig(loaded).server.hosts);
+          const trees = configured.length === 0 ? [''] : [...configured, 'default'];
+          for (const tree of trees) {
+            const directory = path.join(outputDirectory, 'errors', tree);
+            await mkdir(directory, { recursive: true });
+            for (const status of STATIC_ERROR_STATUSES) {
+              await writeFile(
+                path.join(directory, `${String(status)}.html`),
+                await renderStaticError(status, tree),
+              );
+            }
           }
         }
         if (release.publish) {

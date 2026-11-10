@@ -17,15 +17,24 @@
 // limitations under the License.
 //
 
-import { ErrorButtons, HydrationMismatch } from '../../components/error-buttons';
+import { inter } from '../../../fonts/inter';
+import { lobster } from '../../../fonts/lobster/font';
+import type { Metadata } from '@jaldis/spark/metadata';
 
-export default function DevErrors() {
+export const metadata: Metadata = { title: 'Fonts' };
+
+export default function Fonts() {
   return (
-    <main>
-      <h1>Errors in development</h1>
-      <p>Each button fails in a different way; the overlay collects them all.</p>
-      <ErrorButtons />
-      <HydrationMismatch />
-    </main>
+    <div className={`${lobster.variable} ${inter.variable}`}>
+      <h1 id="local-font" className={lobster.className}>
+        A local font
+      </h1>
+      <p id="google-font" className={inter.className}>
+        A font from Google Fonts, served by the application.
+      </p>
+      <p id="variable-font" style={{ fontFamily: 'var(--font-lobster)' }}>
+        Through its CSS variable.
+      </p>
+    </div>
   );
 }

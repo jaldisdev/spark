@@ -18,9 +18,12 @@ my-app/
    ├─ main.rs
    ├─ middleware.rs              # optional: global Rust middleware
    ├─ commands/text.rs           # optional: spark:native/text
-   └─ routes/
+   └─ app/
       └─ api/stats/route.rs
 ```
+
+`route.rs` and directory `middleware.rs` files live in `src/app`, so an
+application declaring its routes in code (`src/routes.ts`) has none.
 
 ```toml
 # Cargo.toml
@@ -64,7 +67,7 @@ the conventions below fail the build with a message naming the file.
 `route.rs` answers a URL, with one lowercase `pub async fn` per method:
 
 ```rust
-// src/routes/api/users/[id:int]/route.rs
+// src/app/api/users/[id:int]/route.rs
 use spark::route::{Error, Json, Request, Result, RouteContext, StatusCode};
 
 #[derive(serde::Deserialize)]

@@ -20,6 +20,8 @@
 import { defineConfig } from '@jaldis/spark/config';
 
 export default defineConfig({
+  // src/app/docs answers docs.localhost; src/app/default every other host.
+  hosts: { docs: ['docs.localhost'] },
   converters: {
     year: { pattern: '[0-9]{4}', rank: 5, type: 'integer' },
   },

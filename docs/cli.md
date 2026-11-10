@@ -87,11 +87,11 @@ Lists the routes of the current release in the order they are matched:
 
 ```
 HOST            URL                       ANSWERED BY   FILE
-*               /                         page          page.tsx
-docs.localhost  /                         page          (host=docs.localhost)/page.tsx
-*               /api/stats                route (rust)  api/stats/route.rs
-*               /blog/[id:int]            page          blog/[id:int]/page.tsx
-*               /blog/[slug:slug]         page          blog/[slug:slug]/page.tsx
+docs.localhost  /                         page          docs/page.tsx
+*               /                         page          default/page.tsx
+*               /api/stats                route (rust)  default/api/stats/route.rs
+*               /blog/[id:int]            page          default/blog/[id:int]/page.tsx
+*               /blog/[slug:slug]         page          default/blog/[slug:slug]/page.tsx
 ```
 
 `--check` only validates the tree; `spark build` runs it before publishing a

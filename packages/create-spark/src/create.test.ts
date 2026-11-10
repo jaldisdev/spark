@@ -35,7 +35,7 @@ describe('create', () => {
   it('writes an application that depends on this release of Spark', async () => {
     const directory = path.join(await scratch(), 'My App');
     const files = await create({ directory, native: false }, versions);
-    expect(files).toContain('src/routes/page.tsx');
+    expect(files).toContain('src/app/page.tsx');
     expect(files).not.toContain('Cargo.toml');
     const manifest = JSON.parse(await readFile(path.join(directory, 'package.json'), 'utf8')) as {
       name: string;

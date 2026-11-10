@@ -19,6 +19,9 @@
 
 //! Which parts of the route tree answer a URL.
 //!
+//! The request's host picks the tree: its own, if hosts are configured and
+//! it is one of them, or the one answering all others.
+//!
 //! At every node the remaining path is matched against `children` and each
 //! `@slot` independently. The result is a plan: for each level, the page or
 //! route handler that matched, and for each slot either what matched in it or
@@ -32,7 +35,7 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::manifest::{FileKind, Manifest, Parameter, RouteNode, Segment};
+use crate::manifest::{FileKind, Manifest, Parameter, RouteNode, Segment, Tree};
 use crate::pattern::{ParamKind, STATIC_RANK};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -105,6 +108,9 @@ impl From<&str> for ParamValue {
 /// A URL resolved against the route tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Plan {
+    /// The configured host whose tree answered; `None` for the tree that
+    /// answers every other host.
+    pub host: Option<String>,
     pub leaf: Leaf,
     pub params: Vec<(String, ParamValue)>,
     pub root: PlanNode,
@@ -154,8 +160,6 @@ impl Plan {
 
 enum Matcher {
     Transparent,
-    /// Transparent, for requests to one of these hosts only.
-    Host(Vec<String>),
     Static(String),
     Dynamic(Regex, Vec<Parameter>),
     CatchAll(Regex, String, bool),
@@ -174,9 +178,15 @@ struct Compiled {
     slots: Vec<(String, Compiled)>,
 }
 
-/// The route tree, compiled for matching.
-pub struct Resolver {
+struct CompiledTree {
+    name: String,
+    hosts: Vec<String>,
     root: Compiled,
+}
+
+/// The route trees, compiled for matching.
+pub struct Resolver {
+    trees: Vec<CompiledTree>,
 }
 
 /// A match and how specific it was: one rank per URL segment it consumed.
@@ -189,32 +199,61 @@ struct Found {
 
 impl Resolver {
     pub fn new(manifest: &Manifest) -> Result<Self, ResolverError> {
+        let compile_tree = |tree: &Tree| {
+            Ok(CompiledTree {
+                name: tree.name.clone(),
+                hosts: tree.hosts.clone(),
+                root: compile(&tree.root)?,
+            })
+        };
         Ok(Self {
-            root: compile(&manifest.root)?,
+            trees: manifest
+                .trees
+                .iter()
+                .map(compile_tree)
+                .collect::<Result<_, ResolverError>>()?,
         })
     }
 
-    /// The plan for `path` on no particular host: host groups never match.
+    /// The plan for `path` on no particular host: the tree for hosts without
+    /// one of their own answers.
     pub fn resolve(&self, path: &str) -> Option<Plan> {
         self.resolve_for(path, None)
     }
 
-    /// The plan for `path` requested from `host` (without its port). Routes
-    /// in a host group for that host are preferred to all others.
+    /// The plan for `path` requested from `host` (without its port), from
+    /// the tree for that host.
     pub fn resolve_for(&self, path: &str, host: Option<&str>) -> Option<Plan> {
+        let tree = self.tree_for(host)?;
         let segments: Vec<&str> = path
             .split('/')
             .filter(|segment| !segment.is_empty())
             .collect();
-        let host = host.map(str::to_ascii_lowercase);
-        let found = enter(&self.root, "", &[], &segments, host.as_deref())?;
+        let found = enter(&tree.root, "", &[], &segments)?;
         let leaf = if found.route { Leaf::Route } else { Leaf::Page };
         Some(Plan {
+            host: (!tree.hosts.is_empty()).then(|| tree.name.clone()),
             leaf,
             exact: found.score.iter().all(|rank| *rank == STATIC_RANK),
             params: found.params,
             root: found.node,
         })
+    }
+
+    /// The directory of the tree's root that answers `host`, for rendering
+    /// its not-found page when no route matches; `None` when no tree does.
+    pub fn root_directory(&self, host: Option<&str>) -> Option<&str> {
+        self.tree_for(host).map(|tree| tree.root.directory.as_str())
+    }
+
+    fn tree_for(&self, host: Option<&str>) -> Option<&CompiledTree> {
+        let host = host.map(str::to_ascii_lowercase);
+        let own = host.as_deref().and_then(|host| {
+            self.trees
+                .iter()
+                .find(|tree| tree.hosts.iter().any(|candidate| candidate == host))
+        });
+        own.or_else(|| self.trees.iter().find(|tree| tree.hosts.is_empty()))
     }
 }
 
@@ -226,11 +265,6 @@ fn compile(node: &RouteNode) -> Result<Compiled, ResolverError> {
     let (matcher, group, rank) = match &node.segment {
         Segment::Root | Segment::Slot { .. } => (Matcher::Transparent, None, 0),
         Segment::Group { name } => (Matcher::Transparent, Some(name.clone()), 0),
-        Segment::Host { hosts } => (
-            Matcher::Host(hosts.clone()),
-            Some(format!("host={}", hosts.join(","))),
-            0,
-        ),
         Segment::Static { text } => (Matcher::Static(text.clone()), None, 0),
         Segment::Dynamic {
             expression,
@@ -291,40 +325,19 @@ fn enter(
     segment: &str,
     scope: &[(String, ParamValue)],
     rest: &[&str],
-    host: Option<&str>,
 ) -> Option<Found> {
     let mut params: Params = Vec::new();
     let mut score = Vec::new();
     let mut route = false;
 
-    // A host's own routes answer its requests before everything else at this
-    // level, the level's own page and more specific routes for all hosts
-    // included: that is what giving a host routes means.
-    let for_host = host.and_then(|_| {
-        node.children
-            .iter()
-            .filter(|child| matches!(child.matcher, Matcher::Host(_)))
-            .filter_map(|child| try_child(child, scope, rest, host))
-            .min_by(|left, right| left.score.cmp(&right.score))
-    });
-    let (leaf, children) = if let Some(found) = for_host {
-        params.extend(found.params);
-        score = found.score;
-        route = found.route;
-        (
-            None,
-            Some(PlanSlot::Matched {
-                node: Box::new(found.node),
-            }),
-        )
-    } else if rest.is_empty() && (node.page || node.route) {
+    let (leaf, children) = if rest.is_empty() && (node.page || node.route) {
         route = node.route;
         (
             Some(if node.route { Leaf::Route } else { Leaf::Page }),
             None,
         )
     } else {
-        match best_child(node, scope, rest, host) {
+        match best_child(node, scope, rest) {
             Some(found) => {
                 params.extend(found.params);
                 score = found.score;
@@ -349,7 +362,7 @@ fn enter(
     let mut slots = BTreeMap::new();
     let mut slot_matched = false;
     for (name, slot) in &node.slots {
-        let plan = match enter(slot, "", scope, rest, host) {
+        let plan = match enter(slot, "", scope, rest) {
             Some(found) => {
                 slot_matched = true;
                 if !children_matched && score.is_empty() {
@@ -393,20 +406,11 @@ fn enter(
     })
 }
 
-/// The most specific child that answers `rest`. Host groups are not among
-/// them: [`enter`] tries those first, and gets here only when none matched.
-fn best_child(
-    node: &Compiled,
-    scope: &[(String, ParamValue)],
-    rest: &[&str],
-    host: Option<&str>,
-) -> Option<Found> {
+/// The most specific child that answers `rest`.
+fn best_child(node: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) -> Option<Found> {
     let mut best: Option<Found> = None;
     for child in &node.children {
-        if matches!(child.matcher, Matcher::Host(_)) {
-            continue;
-        }
-        let Some(found) = try_child(child, scope, rest, host) else {
+        let Some(found) = try_child(child, scope, rest) else {
             continue;
         };
         let better = best
@@ -423,12 +427,7 @@ fn with(scope: &[(String, ParamValue)], own: &[(String, ParamValue)]) -> Params 
     scope.iter().chain(own).cloned().collect()
 }
 
-fn try_child(
-    child: &Compiled,
-    scope: &[(String, ParamValue)],
-    rest: &[&str],
-    host: Option<&str>,
-) -> Option<Found> {
+fn try_child(child: &Compiled, scope: &[(String, ParamValue)], rest: &[&str]) -> Option<Found> {
     let label = || {
         child
             .group
@@ -437,20 +436,13 @@ fn try_child(
             .unwrap_or_default()
     };
     match &child.matcher {
-        Matcher::Transparent => enter(child, &label(), scope, rest, host),
-        Matcher::Host(hosts) => {
-            let host = host?;
-            if !hosts.iter().any(|candidate| candidate == host) {
-                return None;
-            }
-            enter(child, &label(), scope, rest, Some(host))
-        }
+        Matcher::Transparent => enter(child, &label(), scope, rest),
         Matcher::Static(text) => {
             let (first, after) = rest.split_first()?;
             if first != text {
                 return None;
             }
-            let mut found = enter(child, first, scope, after, host)?;
+            let mut found = enter(child, first, scope, after)?;
             found.score.insert(0, child.rank);
             Some(found)
         }
@@ -470,7 +462,7 @@ fn try_child(
                     Some((parameter.name.clone(), value))
                 })
                 .collect();
-            let mut found = enter(child, &decode(first), &with(scope, &own), after, host)?;
+            let mut found = enter(child, &decode(first), &with(scope, &own), after)?;
             let mut params = own;
             params.append(&mut found.params);
             found.params = params;
@@ -482,7 +474,7 @@ fn try_child(
                 if !optional {
                     return None;
                 }
-                let mut found = enter(child, "", scope, rest, host)?;
+                let mut found = enter(child, "", scope, rest)?;
                 found.score.insert(0, child.rank);
                 return Some(found);
             }
@@ -492,7 +484,7 @@ fn try_child(
             }
             let parts: Vec<String> = rest.iter().map(|part| decode(part)).collect();
             let own = vec![(name.clone(), ParamValue::List(parts.clone()))];
-            let mut found = enter(child, &parts.join("/"), &with(scope, &own), &[], host)?;
+            let mut found = enter(child, &parts.join("/"), &with(scope, &own), &[])?;
             found
                 .params
                 .insert(0, (name.clone(), ParamValue::List(parts)));

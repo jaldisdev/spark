@@ -39,8 +39,7 @@ and writes the result into the release, where the server checks it again. In
 
 | Setting                            |                                                                                                                              |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `routesDirectory`                  | Default `src/routes`.                                                                                                        |
-| `routesFile`                       | Routes in code; default `src/routes.ts`. See [routing](routing.md).                                                          |
+| `hosts`                            | Sites by host: `{ docs: ['docs.example.com'] }` serves `src/app/docs` there. See [routing](routing.md#hosts).                |
 | `converters`                       | Custom converters: `pattern` (a regular expression in Rust syntax), `rank` (1–89, default 30), `type` (`text` or `integer`). |
 | `redirects`, `rewrites`, `headers` | Below. A value or a function returning one, which may be async.                                                              |
 | `middleware`                       | The global middleware stack; see [middleware](middleware.md).                                                                |

@@ -18,12 +18,12 @@
 //
 
 export const routeFiles = [
-  'layout.tsx',
-  'page.tsx',
-  'about/page.tsx',
-  '(host=docs.example.com)/layout.tsx',
-  '(host=docs.example.com)/page.tsx',
-  '(host=docs.example.com)/[...slug]/page.tsx',
+  'default/layout.tsx',
+  'default/page.tsx',
+  'default/about/page.tsx',
+  'docs/layout.tsx',
+  'docs/page.tsx',
+  'docs/[...slug]/page.tsx',
 ];
 
 export default async function handler(_request, context) {

@@ -326,7 +326,7 @@ impl SparkBuilder {
             .iter()
             .map(String::as_str)
             .chain(self.native.paths());
-        Ok(discover(files, &converters)?)
+        Ok(discover(files, &converters, &self.config.hosts)?)
     }
 
     /// TypeScript declarations for the modules server JavaScript may import
@@ -508,7 +508,7 @@ impl SparkBuilder {
         };
         let resolver = match route_files {
             Some(files) => {
-                let manifest = discover(files, &converters)?;
+                let manifest = discover(files, &converters, &self.config.hosts)?;
                 let resolver = Arc::new(Resolver::new(&manifest)?);
                 if routes_lookup.0.set(Arc::clone(&resolver)).is_err() {
                     return Err(ServeError::Startup(

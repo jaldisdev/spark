@@ -20,7 +20,7 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use spark_router::Converters;
-use spark_router::manifest::{FileKind, ManifestError, discover};
+use spark_router::manifest::{FileKind, Hosts, ManifestError, discover};
 use spark_router::resolve::{Leaf, ParamValue, Plan, PlanNode, PlanSlot, Resolver};
 
 /// A tree shaped like an application with a console beside its main view.
@@ -54,7 +54,8 @@ const APPLICATION: &[&str] = &[
 ];
 
 fn resolver(files: &[&str]) -> Resolver {
-    let manifest = discover(files.iter().copied(), &Converters::default()).expect("a valid tree");
+    let manifest = discover(files.iter().copied(), &Converters::default(), &Hosts::new())
+        .expect("a valid tree");
     Resolver::new(&manifest).expect("compiles")
 }
 
@@ -219,12 +220,17 @@ fn route_handlers_and_catch_alls_resolve() {
 
 #[test]
 fn private_and_unrelated_files_stay_out_of_the_tree() {
-    let manifest = discover(APPLICATION.iter().copied(), &Converters::default()).expect("valid");
+    let manifest = discover(
+        APPLICATION.iter().copied(),
+        &Converters::default(),
+        &Hosts::new(),
+    )
+    .expect("valid");
     let json = serde_json::to_string(&manifest).expect("serializes");
     assert!(!json.contains("_components"));
     assert!(!json.contains(".cache"));
     assert!(!json.contains("brand-card"));
-    let workspace = manifest
+    let workspace = manifest.trees[0]
         .root
         .children
         .iter()
@@ -242,7 +248,8 @@ fn private_and_unrelated_files_stay_out_of_the_tree() {
 }
 
 fn rejected(files: &[&str]) -> ManifestError {
-    discover(files.iter().copied(), &Converters::default()).expect_err("the tree must be rejected")
+    discover(files.iter().copied(), &Converters::default(), &Hosts::new())
+        .expect_err("the tree must be rejected")
 }
 
 #[test]
@@ -397,36 +404,52 @@ fn leaf_file(plan: &Plan) -> String {
     walk(&plan.root).unwrap_or_default()
 }
 
+fn docs_hosts() -> Hosts {
+    Hosts::from([(
+        "docs".to_owned(),
+        vec!["docs.example.com".to_owned(), "docs.example.org".to_owned()],
+    )])
+}
+
 #[test]
-fn a_host_group_answers_its_hosts_before_all_other_routes() {
-    let resolver = resolver(&[
-        "layout.tsx",
-        "page.tsx",
-        "about/page.tsx",
-        "(host=docs.example.com,docs.example.org)/layout.tsx",
-        "(host=docs.example.com,docs.example.org)/page.tsx",
-        "(host=docs.example.com,docs.example.org)/[...slug]/page.tsx",
-    ]);
+fn a_host_is_answered_by_its_own_tree_and_others_by_the_default_one() {
+    let manifest = discover(
+        [
+            "default/layout.tsx",
+            "default/page.tsx",
+            "default/about/page.tsx",
+            "docs/layout.tsx",
+            "docs/page.tsx",
+            "docs/[...slug]/page.tsx",
+        ],
+        &Converters::default(),
+        &docs_hosts(),
+    )
+    .expect("valid trees");
+    let resolver = Resolver::new(&manifest).expect("compiles");
     let on = |host: Option<&str>, path: &str| {
         resolver
             .resolve_for(path, host)
             .map(|plan| leaf_file(&plan))
             .unwrap_or_default()
     };
-    assert_eq!(on(None, "/"), "page.tsx");
-    assert_eq!(on(Some("www.example.com"), "/about"), "about/page.tsx");
+    assert_eq!(on(None, "/"), "default/page.tsx");
     assert_eq!(
-        on(Some("docs.example.com"), "/"),
-        "(host=docs.example.com,docs.example.org)/page.tsx"
+        on(Some("www.example.com"), "/about"),
+        "default/about/page.tsx"
     );
-    // The host's catch-all wins over the more specific route for all hosts.
+    assert_eq!(on(Some("docs.example.com"), "/"), "docs/page.tsx");
+    // A host's tree is all it sees: the other tree's more specific route
+    // does not compete.
     assert_eq!(
         on(Some("DOCS.example.org"), "/about"),
-        "(host=docs.example.com,docs.example.org)/[...slug]/page.tsx"
+        "docs/[...slug]/page.tsx"
     );
     let plan = resolver
         .resolve_for("/guide/install", Some("docs.example.com"))
         .expect("a plan");
+    assert_eq!(plan.host.as_deref(), Some("docs"));
+    assert_eq!(plan.root.directory, "docs");
     assert_eq!(
         plan.params,
         vec![(
@@ -434,37 +457,43 @@ fn a_host_group_answers_its_hosts_before_all_other_routes() {
             spark_router::resolve::ParamValue::List(vec!["guide".to_owned(), "install".to_owned()])
         )]
     );
+    assert_eq!(resolver.resolve("/").and_then(|plan| plan.host), None);
+    assert_eq!(
+        resolver.root_directory(Some("docs.example.org")),
+        Some("docs")
+    );
+    assert_eq!(
+        resolver.root_directory(Some("example.com")),
+        Some("default")
+    );
 }
 
 #[test]
-fn host_groups_are_checked_for_their_own_hosts() {
+fn without_a_default_tree_other_hosts_find_no_routes() {
+    let manifest =
+        discover(["docs/page.tsx"], &Converters::default(), &docs_hosts()).expect("valid trees");
+    let resolver = Resolver::new(&manifest).expect("compiles");
+    assert!(
+        resolver
+            .resolve_for("/", Some("docs.example.com"))
+            .is_some()
+    );
+    assert!(resolver.resolve_for("/", Some("www.example.com")).is_none());
+    assert_eq!(resolver.root_directory(Some("www.example.com")), None);
+}
+
+#[test]
+fn host_trees_are_checked_on_their_own() {
     let refused = |files: &[&str]| {
-        discover(files.iter().copied(), &Converters::default())
+        discover(files.iter().copied(), &Converters::default(), &docs_hosts())
             .err()
             .map(|error| error.to_string())
             .unwrap_or_default()
     };
-    assert!(
-        refused(&[
-            "(host=a.example.com)/page.tsx",
-            "(host=a.example.com)/(x)/page.tsx"
-        ])
-        .contains("both answer"),
-    );
-    assert!(refused(&["(host=Docs.example.com)/page.tsx"]).contains("is not a host name"));
-    assert!(
-        refused(&[
-            "layout.tsx",
-            "@panel/(host=a.example.com)/page.tsx",
-            "page.tsx"
-        ])
-        .contains("cannot be inside")
-    );
-    assert!(
-        discover(
-            ["page.tsx", "(host=a.example.com)/page.tsx"].into_iter(),
-            &Converters::default()
-        )
-        .is_ok()
-    );
+    assert!(refused(&["docs/page.tsx", "docs/(x)/page.tsx"]).contains("both answer"));
+    assert!(refused(&["docs/page.tsx", "page.tsx"]).contains("outside the hosts' directories"));
+    assert!(refused(&["docs/page.tsx", "blog/page.tsx"]).contains("src/app/docs, src/app/default"));
+    assert!(refused(&["default/page.tsx"]).contains("src/app/docs holds no routes"));
+    // The same URL in two trees is two routes, not a clash.
+    assert!(refused(&["docs/page.tsx", "default/page.tsx"]).is_empty());
 }

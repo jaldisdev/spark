@@ -24,10 +24,9 @@ import { ConfigError, defineConfig, resolveConfig, IMAGE_DEFAULTS } from './conf
 describe('resolveConfig', () => {
   it('defaults everything when there is no configuration', async () => {
     expect(await resolveConfig(undefined)).toEqual({
-      routesDirectory: 'src/routes',
-      routesFile: 'src/routes.ts',
       middleware: undefined,
       server: {
+        hosts: {},
         converters: {},
         redirects: [],
         rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
@@ -38,6 +37,26 @@ describe('resolveConfig', () => {
         images: IMAGE_DEFAULTS,
       },
     });
+  });
+
+  it('checks the hosts', async () => {
+    const resolved = await resolveConfig({
+      hosts: { docs: ['docs.example.com', 'docs.localhost'], status: 'status.example.com' },
+    });
+    expect(resolved.server.hosts).toEqual({
+      docs: ['docs.example.com', 'docs.localhost'],
+      status: ['status.example.com'],
+    });
+    const refusals: Array<[unknown, string]> = [
+      [{ default: ['www.example.com'] }, 'hosts.default is not configured'],
+      [{ Docs: ['docs.example.com'] }, 'it is the directory under src/app'],
+      [{ docs: [] }, 'hosts.docs must list at least one host name'],
+      [{ docs: 'docs.example.com:8080' }, 'without a port'],
+      [{ docs: ['docs.example.com'], help: ['docs.example.com'] }, 'is already one of hosts.docs'],
+    ];
+    for (const [hosts, message] of refusals) {
+      await expect(resolveConfig({ hosts })).rejects.toThrow(message);
+    }
   });
 
   it('checks the image settings', async () => {

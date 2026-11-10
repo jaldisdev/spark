@@ -22,7 +22,7 @@ import path from 'node:path';
 
 import { expect, test } from '@playwright/test';
 
-const page = path.resolve(import.meta.dirname, '../../src/routes/page.tsx');
+const page = path.resolve(import.meta.dirname, '../../src/app/default/page.tsx');
 
 test('editing a server component updates the open page and keeps client state', async ({
   page: browser,
