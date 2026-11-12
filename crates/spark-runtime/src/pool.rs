@@ -127,6 +127,9 @@ struct Health {
     busy_micros: AtomicU64,
     /// Whether JavaScript kept the isolate busy for most of the last interval.
     saturated: AtomicBool,
+    /// Whether the isolate has had nothing to do for a while, which leaves
+    /// its compiled code and caches cold and its heap collected.
+    rested: AtomicBool,
 }
 
 struct Worker {
@@ -300,7 +303,9 @@ impl RuntimePool {
     }
 
     /// The isolate with the fewest requests in flight, preferring those with
-    /// time to spare. The scan starts at a rotating position so ties are
+    /// time to spare, then those that have not rested: light traffic stays on
+    /// the isolates it keeps warm instead of visiting each in turn and finding
+    /// it cold. The scan starts at a rotating position so remaining ties are
     /// shared out rather than always going to the first isolate.
     fn least_loaded(&self) -> usize {
         let count = self.workers.len();
@@ -310,10 +315,11 @@ impl RuntimePool {
             .min_by_key(|&index| {
                 self.workers
                     .get(index)
-                    .map_or((true, usize::MAX), |worker| {
+                    .map_or((true, usize::MAX, true), |worker| {
                         (
                             worker.health.saturated.load(Ordering::Relaxed),
                             worker.health.in_flight.current(),
+                            worker.health.rested.load(Ordering::Relaxed),
                         )
                     })
             })
@@ -589,6 +595,8 @@ async fn serve_jobs(
     health: &Health,
     epoch: Instant,
 ) -> Outcome {
+    // A runtime that has not served yet is as cold as one that has rested.
+    health.rested.store(true, Ordering::Relaxed);
     let mut busy = false;
     // Set once the isolate has worked since it last gave memory back.
     let mut worked = false;
@@ -633,9 +641,11 @@ async fn serve_jobs(
                 }
                 busy = true;
                 worked = true;
+                health.rested.store(false, Ordering::Relaxed);
             }
             Event::Idle => {
                 worked = false;
+                health.rested.store(true, Ordering::Relaxed);
                 // A burst of requests leaves the heap grown; with nothing to
                 // do for a while, the isolate collects in full and gives the
                 // memory back instead of holding it until the next burst.

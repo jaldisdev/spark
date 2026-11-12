@@ -274,3 +274,18 @@ async fn requests_that_only_wait_are_not_held_back() {
         started.elapsed()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_one_at_a_time_stay_on_the_isolate_that_is_warm() {
+    let pool = RuntimePool::start(&config("identity", 4)).expect("the pool must start");
+    let mut answered_by = std::collections::BTreeSet::new();
+    for _ in 0..6 {
+        let pending = pool.dispatch(get("/"), None).await.expect("dispatched");
+        answered_by.insert(body_of(pending).await);
+    }
+    assert_eq!(
+        answered_by.len(),
+        1,
+        "sequential requests visited several cold isolates"
+    );
+}
