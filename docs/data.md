@@ -58,6 +58,17 @@ while an invalidation was happening is stored as already stale.
 Call these from server actions, route handlers or middleware; after an action,
 the page renders again with fresh data.
 
+From outside the application, such as a deploy script or after editing
+content elsewhere, `spark revalidate` does the same for every server sharing
+the store:
+
+```sh
+spark revalidate --tag catalog --path /blog/42 --layout /blog
+```
+
+It needs the shared store (`--kv` or `SPARK_KV_URL`): servers without one keep
+their cache in their own memory. See [CLI](cli.md#spark-revalidate).
+
 ## The key-value store
 
 ```ts

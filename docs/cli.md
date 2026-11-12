@@ -77,6 +77,24 @@ the prebuilt one.
 `export const prerender = true` into its `prerendered/` directory. `spark
 build` runs it; see [rendering](rendering.md#pre-rendering).
 
+## `spark revalidate`
+
+```sh
+spark revalidate [--tag <tag>]... [--path <path>]... [--layout <path>]... [--build <directory>] [--kv <url>]
+```
+
+Marks cached data and prerendered pages as stale on every server sharing the
+key-value store, as `revalidateTag()` and `revalidatePath()` do inside the
+application: `--tag` for data fetched with that tag, `--path` for the page at
+a path, `--layout` for everything at and below it. Each may be given several
+times. It reads the key prefix from the build (`.build` by default) and
+connects to `--kv` or `SPARK_KV_URL`. Without a shared store it refuses:
+servers without one keep their cache in their own memory, where no other
+process reaches it.
+
+This replaces an HTTP endpoint for revalidation: nothing to protect with a
+token, and nothing the public can reach.
+
 ## `spark routes`
 
 ```sh

@@ -184,3 +184,79 @@ async fn a_prefix_separates_applications_on_one_server() {
     first.shutdown().await.expect("the server must stop");
     second.shutdown().await.expect("the server must stop");
 }
+
+#[tokio::test]
+async fn spark_revalidate_invalidates_for_every_server_sharing_the_store() {
+    let Some(redis) = redis_server().await else {
+        return;
+    };
+    let build = tempfile::tempdir().expect("a directory");
+    std::fs::create_dir_all(build.path().join("production")).expect("created");
+    std::fs::write(
+        build.path().join("production/config.json"),
+        r#"{ "kv": { "prefix": "shop:" } }"#,
+    )
+    .expect("written");
+    let connect = || async { Kv::connect(&redis.url).await.expect("connected") };
+    let watcher = Invalidations::start(connect().await.with_prefix("shop:"))
+        .await
+        .expect("started");
+    let neighbour = Invalidations::start(connect().await.with_prefix("blog:"))
+        .await
+        .expect("started");
+    let tags = ["catalog", "layout:/blog", "path:/news"].map(str::to_owned);
+    let before: Vec<_> = tags
+        .iter()
+        .map(|tag| watcher.stamp(std::slice::from_ref(tag)))
+        .collect();
+    let neighbour_before = neighbour.shared_stamp(&tags).await.expect("read");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_spark"))
+        .args(["revalidate", "--tag", "catalog", "--layout", "/blog/"])
+        .args(["--path", "news", "--kv", &redis.url, "--build"])
+        .arg(build.path())
+        .output()
+        .expect("spark ran");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "revalidated catalog, layout:/blog, path:/news"
+    );
+
+    // Each tag on its own, so one late message cannot hide another missing.
+    for (tag, before) in tags.iter().zip(before) {
+        let mut changed = false;
+        for _ in 0..100 {
+            if watcher.stamp(std::slice::from_ref(tag)) != before {
+                changed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(changed, "the invalidation of {tag} never arrived");
+    }
+    // An application with another prefix on the same server is left alone.
+    assert_eq!(
+        neighbour.shared_stamp(&tags).await.expect("read"),
+        neighbour_before
+    );
+}
+
+#[test]
+fn spark_revalidate_refuses_without_a_shared_store() {
+    let output = Command::new(env!("CARGO_BIN_EXE_spark"))
+        .args(["revalidate", "--tag", "catalog"])
+        .env_remove("SPARK_KV_URL")
+        .output()
+        .expect("spark ran");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("shared key-value store"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

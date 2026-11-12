@@ -56,6 +56,9 @@ The first release.
   client router.
 - Request attributes: values Rust middleware hands to server code (such as
   the session), read with `attributes()`, without keeping anything apart.
+- `spark revalidate --tag/--path/--layout` invalidates cached data and
+  prerendered pages on every server sharing the key-value store, from outside
+  the application.
 - Data: `fetch` memoization, cross-isolate deduplication and a data cache
   with stale-while-revalidate, tags and paths; a key-value store in memory or
   Redis, shared by a cluster.

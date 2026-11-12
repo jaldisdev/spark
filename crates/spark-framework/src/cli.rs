@@ -41,6 +41,8 @@ Usage: spark start [options]
        spark routes [--directory <release>] [--check]
        spark prerender --directory <release>
        spark rules
+       spark revalidate [--tag <tag>]... [--path <path>]... [--layout <path>]...
+                        [--build <directory>] [--kv <url>]
        spark types [--out <file>]
 
 spark start serves an application's production build. spark dev serves the
@@ -67,6 +69,13 @@ request, read as JSON from standard input, and writes the outcome as JSON.
 
 spark prerender renders the pages of a release that export `prerender = true`
 into its prerendered/ directory; spark build runs it.
+
+spark revalidate marks cached data and prerendered pages as stale on every
+server sharing the key-value store, as revalidateTag() and revalidatePath() do
+from inside the application: --tag for data fetched with that tag, --path for
+the page at a path, --layout for everything at and below it. It reads the key
+prefix from the build and needs the shared store (--kv or $SPARK_KV_URL):
+servers without one keep their cache where no other process reaches it.
 
 spark routes lists the routes of the production build in the order they
 are matched, JavaScript and Rust alike; with --check it only validates them.
@@ -117,6 +126,18 @@ pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
         Some((command, rest)) if command == "prerender" => {
             return match prerender(rest, configure) {
                 Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some((command, rest)) if command == "revalidate" => {
+            return match revalidate(rest) {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
                 Err(message) => {
                     eprintln!("{message}");
                     ExitCode::FAILURE
@@ -276,6 +297,59 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
         ));
     }
     table
+}
+
+/// Invalidate tags and paths for every server sharing the key-value store.
+fn revalidate(arguments: &[String]) -> Result<String, String> {
+    let usage = "usage: spark revalidate [--tag <tag>]... [--path <path>]... [--layout <path>]... [--build <directory>] [--kv <url>]";
+    let mut tags = Vec::new();
+    let mut build = PathBuf::from(".build");
+    let mut kv_url = None;
+    let mut remaining = arguments.iter();
+    while let Some(flag) = remaining.next() {
+        let mut value = || {
+            remaining
+                .next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value\n{usage}"))
+        };
+        match flag.as_str() {
+            "--tag" => tags.push(value()?),
+            "--path" => tags.push(crate::cache::revalidated_path_tag(&value()?, false)),
+            "--layout" => tags.push(crate::cache::revalidated_path_tag(&value()?, true)),
+            "--build" => build = PathBuf::from(value()?),
+            "--kv" => kv_url = Some(value()?),
+            other => return Err(format!("unknown option {other}\n{usage}")),
+        }
+    }
+    if tags.is_empty() {
+        return Err(format!(
+            "name at least one --tag, --path or --layout\n{usage}"
+        ));
+    }
+    let Some(url) = kv_url.or_else(|| std::env::var("SPARK_KV_URL").ok()) else {
+        return Err(
+            "spark revalidate reaches the servers through their shared key-value store: pass --kv or set SPARK_KV_URL. Servers without one keep their cache in their own memory, which only they can invalidate".to_owned(),
+        );
+    };
+    let release = build.join("production");
+    let config = AppConfig::load(&release.join("config.json"))
+        .map_err(|error| format!("{error}\n(is {} a Spark build?)", build.display()))?;
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    executor.block_on(async {
+        let kv = Kv::connect(&url).await.map_err(|error| error.to_string())?;
+        let kv = match &config.kv.prefix {
+            Some(prefix) => kv.with_prefix(prefix),
+            None => kv,
+        };
+        crate::cache::announce(&kv, &tags)
+            .await
+            .map_err(|error| format!("the invalidation could not be stored: {error}"))
+    })?;
+    Ok(format!("revalidated {}", tags.join(", ")))
 }
 
 /// Write the declarations of the modules Rust provides to JavaScript.

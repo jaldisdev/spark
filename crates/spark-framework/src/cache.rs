@@ -74,6 +74,18 @@ fn normalize(path: &str) -> String {
     }
 }
 
+/// Invalidate `tags` for every instance sharing `kv`: their shared versions
+/// go up, and the instances hear of it and count it for their own memory.
+/// Also what `spark revalidate` does from outside any server.
+pub async fn announce(kv: &Kv, tags: &[String]) -> Result<(), KvError> {
+    for tag in tags {
+        kv.increment(&format!("{VERSION_PREFIX}{tag}")).await?;
+    }
+    let payload = serde_json::to_vec(tags)
+        .map_err(|error| KvError::Command(format!("encoding the tags failed: {error}")))?;
+    kv.publish(CHANNEL, Bytes::from(payload)).await
+}
+
 /// The versions of some tags at one moment, kept with cached data.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
@@ -155,12 +167,7 @@ impl Invalidations {
         if !self.kv.is_shared() {
             return Ok(());
         }
-        for tag in tags {
-            self.kv.increment(&format!("{VERSION_PREFIX}{tag}")).await?;
-        }
-        let payload = serde_json::to_vec(tags)
-            .map_err(|error| KvError::Command(format!("encoding the tags failed: {error}")))?;
-        self.kv.publish(CHANNEL, Bytes::from(payload)).await
+        announce(&self.kv, tags).await
     }
 
     /// The local versions of `tags`, for data kept in this instance.
