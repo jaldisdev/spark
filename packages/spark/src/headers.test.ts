@@ -79,6 +79,19 @@ describe('headers and cookies', () => {
     ]);
   });
 
+  it('take the cookie as one object', async () => {
+    const store = createRequestStore(new Request('https://example.test/'));
+    store.phase = 'action';
+    await requestStorage.run(store, async () => {
+      const jar = await cookies();
+      jar.set({ name: 'tkn', value: 'token', path: '/', maxAge: 900 });
+      expect(jar.get('tkn')?.value).toBe('token');
+    });
+    expect(withCookies(new Response('ok'), store).headers.getSetCookie()).toEqual([
+      'tkn=token; Path=/; Max-Age=900',
+    ]);
+  });
+
   it('refuse to work outside a request', () => {
     expect(() => cookies()).toThrow('only be used while the server handles a request');
   });

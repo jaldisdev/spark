@@ -70,6 +70,7 @@ jar.get('session')?.value;
 jar.getAll();
 jar.has('session');
 jar.set('session', token, { httpOnly: true, secure: true, sameSite: 'lax', maxAge: 3600 });
+jar.set({ name: 'session', value: token, httpOnly: true }); // the same, as one object
 jar.delete('session');
 
 const requestHeaders = await headers();

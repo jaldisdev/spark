@@ -45,8 +45,12 @@ export type Cookies = {
   get(name: string): Cookie | undefined;
   getAll(): Cookie[];
   has(name: string): boolean;
-  /** Only in server actions and route handlers: rendering has already sent its headers. */
+  /**
+   * Only in server actions and route handlers: rendering has already sent its headers. Also
+   * takes the cookie as one object, `{ name, value, ...options }`.
+   */
   set(name: string, value: string, options?: CookieOptions): void;
+  set(cookie: Cookie & CookieOptions): void;
   delete(name: string, options?: Pick<CookieOptions, 'path' | 'domain'>): void;
 };
 
@@ -115,10 +119,21 @@ export function cookies(): Promise<Cookies> {
     has(name) {
       return values().has(name);
     },
-    set(name, value, options = {}) {
+    set(
+      nameOrCookie: string | (Cookie & CookieOptions),
+      value?: string,
+      options: CookieOptions = {},
+    ) {
       mutable('set');
-      store.setCookies.set(name, serialize(name, value, options));
-      store.cookieValues.set(name, value);
+      const {
+        name,
+        value: cookieValue,
+        ...cookieOptions
+      } = typeof nameOrCookie === 'string'
+        ? { name: nameOrCookie, value: value ?? '', ...options }
+        : nameOrCookie;
+      store.setCookies.set(name, serialize(name, cookieValue, cookieOptions));
+      store.cookieValues.set(name, cookieValue);
     },
     delete(name, options = {}) {
       mutable('delete');

@@ -56,6 +56,8 @@ The first release.
   client router.
 - Request attributes: values Rust middleware hands to server code (such as
   the session), read with `attributes()`, without keeping anything apart.
+- For applications moving over from other frameworks: `cookies().set()` takes
+  the cookie as one object.
 - Hosts only known at runtime, such as customers' own domains: a tree with an
   empty host list is assigned by Rust middleware with
   `spark::hosts::answer_with`.
