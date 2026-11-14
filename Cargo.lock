@@ -4539,6 +4539,7 @@ dependencies = [
  "deno_web",
  "deno_webidl",
  "futures-util",
+ "libc",
  "serde",
  "serde_json",
  "sys_traits",

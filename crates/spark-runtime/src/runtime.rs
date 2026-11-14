@@ -254,6 +254,7 @@ impl SparkRuntime {
         let isolate = self.runtime.v8_isolate();
         if isolate.get_heap_statistics().total_heap_size() > above {
             isolate.low_memory_notification();
+            release_allocator_memory();
         }
     }
 
@@ -377,4 +378,30 @@ fn as_function(
     let function =
         v8::Local::<v8::Function>::try_from(local).map_err(|_| RuntimeError::NotAFunction(what))?;
     Ok(v8::Global::new(scope, function))
+}
+
+/// Hand the memory the C allocator kept after frees back to the system. V8's
+/// own allocations and Rust's both go through it, and it holds on to what a
+/// burst of requests freed: on macOS until the system runs short, with glibc
+/// for as long as the process lives.
+fn release_allocator_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means every zone and a goal of zero as much as
+        // possible; the call only returns pages that hold no allocation.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: trimming only returns free memory at the top of the heaps
+        // and unused pages inside them; live allocations stay where they are.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
 }
