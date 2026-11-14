@@ -179,8 +179,13 @@ describe('middleware', () => {
     };
     const invokeSync = vi.fn(() => resolved);
     vi.stubGlobal(Symbol.for('spark.commands'), { invokeSync });
-    const { seen } = await run('http://localhost/old', { middleware: [2], route: null });
-    expect(invokeSync).toHaveBeenCalledWith('spark', 'resolve', ['/new']);
+    // Answered from a tree Rust middleware assigned, the rewrite stays in it
+    const { seen } = await run('http://localhost/old', {
+      middleware: [2],
+      route: null,
+      tree: 'standalone',
+    });
+    expect(invokeSync).toHaveBeenCalledWith('spark', 'resolve', ['/new', 'standalone']);
     expect(seen?.url).toBe('http://localhost/old');
     expect(seen?.context.route).toBe(resolved);
     expect(seen?.context.rewrite).toBe('/new?from=old');

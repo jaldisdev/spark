@@ -47,10 +47,13 @@ describe('resolveConfig', () => {
       docs: ['docs.example.com', 'docs.localhost'],
       status: ['status.example.com'],
     });
+    // A tree only middleware assigns
+    expect((await resolveConfig({ hosts: { standalone: [] } })).server.hosts).toEqual({
+      standalone: [],
+    });
     const refusals: Array<[unknown, string]> = [
       [{ default: ['www.example.com'] }, 'hosts.default is not configured'],
       [{ Docs: ['docs.example.com'] }, 'it is the directory under src/app'],
-      [{ docs: [] }, 'hosts.docs must list at least one host name'],
       [{ docs: 'docs.example.com:8080' }, 'without a port'],
       [{ docs: ['docs.example.com'], help: ['docs.example.com'] }, 'is already one of hosts.docs'],
     ];

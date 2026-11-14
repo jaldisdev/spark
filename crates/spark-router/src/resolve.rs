@@ -20,7 +20,8 @@
 //! Which parts of the route tree answer a URL.
 //!
 //! The request's host picks the tree: its own, if hosts are configured and
-//! it is one of them, or the one answering all others.
+//! it is one of them, or the default one answering all others. Rust middleware
+//! may pick a tree itself instead, for hosts no configuration can list.
 //!
 //! At every node the remaining path is matched against `children` and each
 //! `@slot` independently. The result is a plan: for each level, the page or
@@ -35,7 +36,7 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::manifest::{FileKind, Manifest, Parameter, RouteNode, Segment, Tree};
+use crate::manifest::{DEFAULT_TREE, FileKind, Manifest, Parameter, RouteNode, Segment, Tree};
 use crate::pattern::{ParamKind, STATIC_RANK};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -108,8 +109,8 @@ impl From<&str> for ParamValue {
 /// A URL resolved against the route tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Plan {
-    /// The configured host whose tree answered; `None` for the tree that
-    /// answers every other host.
+    /// The tree that answered when it is not the default one: a configured
+    /// host's, or one middleware picked.
     pub host: Option<String>,
     pub leaf: Leaf,
     pub params: Vec<(String, ParamValue)>,
@@ -224,7 +225,13 @@ impl Resolver {
     /// The plan for `path` requested from `host` (without its port), from
     /// the tree for that host.
     pub fn resolve_for(&self, path: &str, host: Option<&str>) -> Option<Plan> {
-        let tree = self.tree_for(host)?;
+        self.resolve_in(path, host, None)
+    }
+
+    /// The plan for `path` from the tree named `tree` when one is given, as
+    /// middleware may choose, otherwise from the tree for `host`.
+    pub fn resolve_in(&self, path: &str, host: Option<&str>, tree: Option<&str>) -> Option<Plan> {
+        let tree = self.tree_for(host, tree)?;
         let segments: Vec<&str> = path
             .split('/')
             .filter(|segment| !segment.is_empty())
@@ -232,7 +239,7 @@ impl Resolver {
         let found = enter(&tree.root, "", &[], &segments)?;
         let leaf = if found.route { Leaf::Route } else { Leaf::Page };
         Some(Plan {
-            host: (!tree.hosts.is_empty()).then(|| tree.name.clone()),
+            host: (!is_default(&tree.name)).then(|| tree.name.clone()),
             leaf,
             exact: found.score.iter().all(|rank| *rank == STATIC_RANK),
             params: found.params,
@@ -240,21 +247,37 @@ impl Resolver {
         })
     }
 
-    /// The directory of the tree's root that answers `host`, for rendering
-    /// its not-found page when no route matches; `None` when no tree does.
-    pub fn root_directory(&self, host: Option<&str>) -> Option<&str> {
-        self.tree_for(host).map(|tree| tree.root.directory.as_str())
+    /// The directory of the root of the tree that answers, chosen as for
+    /// [`Self::resolve_in`], for rendering its not-found page when no route
+    /// matches; `None` when no tree does.
+    pub fn root_directory(&self, host: Option<&str>, tree: Option<&str>) -> Option<&str> {
+        self.tree_for(host, tree)
+            .map(|tree| tree.root.directory.as_str())
     }
 
-    fn tree_for(&self, host: Option<&str>) -> Option<&CompiledTree> {
+    /// Whether a tree of that name exists, for checking what middleware picks.
+    pub fn has_tree(&self, name: &str) -> bool {
+        self.trees.iter().any(|tree| tree.name == name)
+    }
+
+    fn tree_for(&self, host: Option<&str>, tree: Option<&str>) -> Option<&CompiledTree> {
+        if let Some(name) = tree {
+            return self.trees.iter().find(|tree| tree.name == name);
+        }
         let host = host.map(str::to_ascii_lowercase);
         let own = host.as_deref().and_then(|host| {
             self.trees
                 .iter()
                 .find(|tree| tree.hosts.iter().any(|candidate| candidate == host))
         });
-        own.or_else(|| self.trees.iter().find(|tree| tree.hosts.is_empty()))
+        own.or_else(|| self.trees.iter().find(|tree| is_default(&tree.name)))
     }
+}
+
+/// The tree answering hosts without one of their own: the only tree, or with
+/// configured hosts the one named `default`.
+fn is_default(name: &str) -> bool {
+    name.is_empty() || name == DEFAULT_TREE
 }
 
 fn compile(node: &RouteNode) -> Result<Compiled, ResolverError> {

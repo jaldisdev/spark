@@ -24,6 +24,8 @@ export const routeFiles = [
   'docs/layout.tsx',
   'docs/page.tsx',
   'docs/[...slug]/page.tsx',
+  'standalone/layout.tsx',
+  'standalone/page.tsx',
 ];
 
 export default async function handler(_request, context) {

@@ -115,7 +115,6 @@ fn invalid_configurations_are_refused() {
             json!({ "hosts": { "Docs": ["docs.example.com"] } }),
             "directory under src/app",
         ),
-        (json!({ "hosts": { "docs": [] } }), "at least one host name"),
         (
             json!({ "hosts": { "docs": ["docs.example.com:8080"] } }),
             "without a port",

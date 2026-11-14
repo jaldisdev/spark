@@ -365,7 +365,8 @@ async function openSlots(
       dismiss[name] = target;
       if (node.children?.kind !== 'unmatched') continue;
       const ownerKey = segmentKey(node);
-      const resolved = resolveRoute(target);
+      // In the tree this page is from, which `host` names unless it is the default
+      const resolved = resolveRoute(target, plan.host);
       const below = resolved === null ? undefined : pathTo(resolved.root, ownerKey);
       const children = below?.[below.length - 1]?.node.children;
       if (children?.kind !== 'matched') {

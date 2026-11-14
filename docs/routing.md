@@ -178,6 +178,32 @@ case, without the port. With hosts configured, a route file outside their
 directories and `default` is an error, and so is a configured name without a
 directory. `default` is not a name to configure.
 
+### Hosts no configuration can list
+
+Some host names are only known while a request is answered: a customer's own
+domain, say, registered in a database. Name a tree with an empty list, and
+let Rust middleware send such requests to it:
+
+```ts
+hosts: { standalone: [] },
+```
+
+```rust
+// src/middleware.rs
+pub async fn middleware(mut request: Request, next: Next) -> Response {
+    if let Some(site) = registry.site_for(&request).await {
+        spark::hosts::answer_with(&mut request, "standalone");
+        spark::attributes::set(&mut request, "site", &site)?;
+    }
+    next.run(request).await
+}
+```
+
+Requests the middleware leaves alone keep the tree their host picks, the
+default one for every host not configured. A request in such a tree sees only
+its routes, like any other; rewrites stay in it. Its pages are not
+prerendered, as no host is known to render them for.
+
 Every tree has its own `layout.tsx`, `not-found.tsx` and `global-error.tsx`,
 the last also for the pages the server sends when JavaScript cannot answer at
 all. Redirects, rewrites and headers can also test the host, for rule-based

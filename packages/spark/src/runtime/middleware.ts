@@ -89,10 +89,14 @@ export function scopedMiddleware(plan: Plan | null): string[] {
   return found;
 }
 
-/** The route a path leads to, asked of the server's route tree. */
-export function resolveRoute(path: string): Plan | null {
+/**
+ * The route a path leads to, asked of the server's route tree: of the tree
+ * the request is answered from (`tree`, from its context), so a rewrite stays
+ * where Rust middleware put the request.
+ */
+export function resolveRoute(path: string, tree?: string | null): Plan | null {
   // The server answers with a plan in the shape `Plan` describes, or null.
-  return commands('middleware').invokeSync('spark', 'resolve', [path]) as Plan | null;
+  return commands('middleware').invokeSync('spark', 'resolve', [path, tree ?? null]) as Plan | null;
 }
 
 /**
@@ -166,7 +170,11 @@ export async function runMiddleware(
       throw new Error(`middleware can only rewrite to a path on this server, not ${target.origin}`);
     }
     const rewrite = `${target.pathname}${target.search}`;
-    const routed: ServerContext = { ...context, route: resolveRoute(target.pathname), rewrite };
+    const routed: ServerContext = {
+      ...context,
+      route: resolveRoute(target.pathname, context.tree),
+      rewrite,
+    };
     // The page still renders under the URL the browser shows.
     return scoped(routed, new Request(request.url, incoming));
   };

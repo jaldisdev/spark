@@ -22,6 +22,10 @@ my-app/
       └─ api/stats/route.rs
 ```
 
+Global middleware can also choose the route tree a request is answered from
+(`spark::hosts::answer_with`), for hosts only known at runtime; see
+[routing](routing.md#hosts-no-configuration-can-list).
+
 `route.rs` and directory `middleware.rs` files live in `src/app`, so an
 application declaring its routes in code (`src/routes.ts`) has none.
 

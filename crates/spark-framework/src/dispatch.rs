@@ -391,14 +391,33 @@ impl Application {
         }
     }
 
-    /// The error pages of the tree that answers the request's host.
+    /// The error pages of the tree that answers the request.
     fn errors_for(&self, request: &Request) -> &TreeErrorPages {
-        let tree = self
-            .resolver
-            .as_ref()
-            .and_then(|resolver| resolver.root_directory(host_of(request).as_deref()))
-            .unwrap_or("");
-        self.errors.of(tree)
+        self.errors.of(self.tree_of(request).unwrap_or(""))
+    }
+
+    /// The directory of the root of the tree that answers the request: the
+    /// one middleware assigned, otherwise its host's.
+    fn tree_of(&self, request: &Request) -> Option<&str> {
+        self.resolver
+            .as_ref()?
+            .root_directory(host_of(request).as_deref(), crate::hosts::assigned(request))
+    }
+
+    /// The route `path` leads to for `request`, in the tree middleware
+    /// assigned or otherwise its host's.
+    fn resolve(&self, request: &Request, path: &str) -> Option<Plan> {
+        let resolver = self.resolver.as_ref()?;
+        let tree = crate::hosts::assigned(request);
+        if let Some(tree) = tree
+            && !resolver.has_tree(tree)
+        {
+            tracing::error!(
+                tree,
+                "middleware assigned a route tree that does not exist; add it to `hosts` in spark.config.ts"
+            );
+        }
+        resolver.resolve_in(path, host_of(request).as_deref(), tree)
     }
 
     async fn answer_with_rules(self: &Arc<Self>, request: Request, facts: &mut Facts) -> Response {
@@ -450,11 +469,8 @@ impl Application {
             Routed::Answered(response) => return response,
             Routed::Unmatched(request) => request,
         };
-        let unrouted = self.resolver.as_ref().is_some_and(|resolver| {
-            resolver
-                .resolve_for(request.uri().path(), host_of(&request).as_deref())
-                .is_none()
-        });
+        let unrouted =
+            self.resolver.is_some() && self.resolve(&request, request.uri().path()).is_none();
         if unrouted && let Some(target) = self.rules.rewrite(Phase::Fallback, facts) {
             let request = match rewrite(request, &target, facts) {
                 Ok(request) => request,
@@ -486,19 +502,13 @@ impl Application {
     fn answers_exactly(&self, request: &Request) -> bool {
         let path = request.uri().path();
         self.routes.answers_exactly(request.method().as_str(), path)
-            || self
-                .resolver
-                .as_ref()
-                .and_then(|resolver| resolver.resolve_for(path, host_of(request).as_deref()))
-                .is_some_and(|plan| plan.exact)
+            || self.resolve(request, path).is_some_and(|plan| plan.exact)
     }
 
     /// Resolve the route, then answer it through the Rust middleware of its
     /// directories.
     async fn render(self: &Arc<Self>, request: Request) -> Response {
-        let plan = self.resolver.as_ref().and_then(|resolver| {
-            resolver.resolve_for(request.uri().path(), host_of(&request).as_deref())
-        });
+        let plan = self.resolve(&request, request.uri().path());
         let scoped: Vec<Arc<dyn Middleware>> = plan
             .as_ref()
             .map(|plan| {
@@ -574,14 +584,12 @@ impl Application {
         let mut bridged = describe(&request);
         let original = request.extensions().get::<Rewritten>();
         let mut context = serde_json::Map::new();
-        if let Some(resolver) = &self.resolver {
+        if self.resolver.is_some() {
             context.insert("route".to_owned(), serde_json::json!(plan));
             // Without a route, the page that says so comes from the root of
-            // the request's tree.
-            if plan.is_none() {
-                let tree = resolver.root_directory(host_of(&request).as_deref());
-                context.insert("tree".to_owned(), serde_json::json!(tree));
-            }
+            // the request's tree; JavaScript middleware that rewrites also
+            // resolves within it.
+            context.insert("tree".to_owned(), serde_json::json!(self.tree_of(&request)));
         }
         let dimensions = crate::dimensions::of(&request);
         if !dimensions.is_empty() {

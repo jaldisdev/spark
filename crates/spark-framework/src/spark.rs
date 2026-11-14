@@ -32,6 +32,7 @@ pub mod dimensions;
 mod dispatch;
 pub mod fetch_cache;
 mod fetch_commands;
+pub mod hosts;
 pub mod http;
 pub mod images;
 mod metrics;

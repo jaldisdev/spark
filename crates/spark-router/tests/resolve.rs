@@ -459,11 +459,11 @@ fn a_host_is_answered_by_its_own_tree_and_others_by_the_default_one() {
     );
     assert_eq!(resolver.resolve("/").and_then(|plan| plan.host), None);
     assert_eq!(
-        resolver.root_directory(Some("docs.example.org")),
+        resolver.root_directory(Some("docs.example.org"), None),
         Some("docs")
     );
     assert_eq!(
-        resolver.root_directory(Some("example.com")),
+        resolver.root_directory(Some("example.com"), None),
         Some("default")
     );
 }
@@ -479,7 +479,7 @@ fn without_a_default_tree_other_hosts_find_no_routes() {
             .is_some()
     );
     assert!(resolver.resolve_for("/", Some("www.example.com")).is_none());
-    assert_eq!(resolver.root_directory(Some("www.example.com")), None);
+    assert_eq!(resolver.root_directory(Some("www.example.com"), None), None);
 }
 
 #[test]
@@ -496,4 +496,52 @@ fn host_trees_are_checked_on_their_own() {
     assert!(refused(&["default/page.tsx"]).contains("src/app/docs holds no routes"));
     // The same URL in two trees is two routes, not a clash.
     assert!(refused(&["docs/page.tsx", "default/page.tsx"]).is_empty());
+}
+
+#[test]
+fn middleware_can_assign_a_tree_no_host_name_reaches() {
+    let hosts = Hosts::from([("standalone".to_owned(), Vec::new())]);
+    let manifest = discover(
+        [
+            "default/page.tsx",
+            "default/about/page.tsx",
+            "standalone/layout.tsx",
+            "standalone/page.tsx",
+        ],
+        &Converters::default(),
+        &hosts,
+    )
+    .expect("valid trees");
+    let resolver = Resolver::new(&manifest).expect("compiles");
+
+    // Without an assignment every host, a customer's domain too, gets the default tree.
+    let plan = resolver
+        .resolve_for("/", Some("shop.customer.example"))
+        .expect("a plan");
+    assert_eq!(leaf_file(&plan), "default/page.tsx");
+    assert_eq!(plan.host, None);
+
+    let plan = resolver
+        .resolve_in("/", Some("shop.customer.example"), Some("standalone"))
+        .expect("a plan");
+    assert_eq!(leaf_file(&plan), "standalone/page.tsx");
+    assert_eq!(plan.host.as_deref(), Some("standalone"));
+    // A tree is all its requests see.
+    assert!(
+        resolver
+            .resolve_in("/about", None, Some("standalone"))
+            .is_none()
+    );
+    assert_eq!(
+        resolver.root_directory(None, Some("standalone")),
+        Some("standalone")
+    );
+    assert_eq!(
+        resolver.root_directory(None, Some("default")),
+        Some("default")
+    );
+
+    assert!(resolver.has_tree("standalone"));
+    assert!(!resolver.has_tree("elsewhere"));
+    assert!(resolver.resolve_in("/", None, Some("elsewhere")).is_none());
 }

@@ -267,10 +267,12 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
         "FILE".to_owned(),
     ]];
     for tree in &tree.trees {
-        let host = if tree.hosts.is_empty() {
+        let host = if !tree.hosts.is_empty() {
+            tree.hosts.join(",")
+        } else if tree.name.is_empty() || tree.name == spark_router::manifest::DEFAULT_TREE {
             "*".to_owned()
         } else {
-            tree.hosts.join(",")
+            format!("({}, by middleware)", tree.name)
         };
         walk(&tree.root, "", &host, &mut lines);
     }

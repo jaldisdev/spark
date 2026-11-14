@@ -108,7 +108,9 @@ export type SparkConfig = {
   /**
    * Sites served by one application, by host: `src/app/<name>` holds the
    * routes for the host names listed, and `src/app/default` those for every
-   * other host. `default` is therefore not a name to configure.
+   * other host. `default` is therefore not a name to configure. A name with
+   * an empty list is a tree only Rust middleware assigns requests to
+   * (`spark::hosts::answer_with`), for hosts no configuration can list.
    */
   hosts?: Record<string, string | readonly string[]>;
   converters?: Record<string, ConverterConfig>;
@@ -615,8 +617,8 @@ function hosts(value: unknown): ServerConfig['hosts'] {
           'must be named with lowercase letters, digits and "-": it is the directory under src/app',
         );
       }
+      // An empty list declares a tree only Rust middleware assigns requests to
       const listed = typeof names === 'string' ? [names] : list(names, at);
-      if (listed.length === 0) fail(at, 'must list at least one host name');
       const checked = listed.map((host, index) => {
         const where = typeof names === 'string' ? at : `${at}[${String(index)}]`;
         const text = string(host, where);

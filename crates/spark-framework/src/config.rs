@@ -299,9 +299,6 @@ impl AppConfig {
                     "name it with lowercase letters, digits and `-`: it is the directory under src/app",
                 ));
             }
-            if names.is_empty() {
-                return Err(invalid(setting, "must list at least one host name"));
-            }
             for host in names {
                 if !spark_router::manifest::is_host_name(host) {
                     return Err(invalid(

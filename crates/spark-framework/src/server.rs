@@ -129,24 +129,36 @@ fn framework_plugin(
             let lookup = context.state::<RouteLookup>()?;
             let path = match parameters.first() {
                 Some(serde_json::Value::String(path)) => path.clone(),
-                _ => return Err(CommandError::new("resolve takes a path")),
+                _ => {
+                    return Err(CommandError::new(
+                        "resolve takes a path, and the tree to resolve it in",
+                    ));
+                }
             };
-            // The rewritten request is for the same host as the original.
+            // The rewritten request is for the same host as the original, and
+            // stays in the tree the original was answered from.
             let host = context.request().and_then(|request| {
                 http::Uri::try_from(request.url.as_str())
                     .ok()
                     .and_then(|url| url.host().map(str::to_ascii_lowercase))
             });
+            let tree = match parameters.get(1) {
+                Some(serde_json::Value::String(tree)) if !tree.is_empty() => Some(tree.clone()),
+                _ => None,
+            };
             let plan = lookup
                 .0
                 .get()
-                .and_then(|resolver| resolver.resolve_for(&path, host.as_deref()));
+                .and_then(|resolver| resolver.resolve_in(&path, host.as_deref(), tree.as_deref()));
             serde_json::to_value(plan).map_err(|error| {
                 CommandError::new(format!("the plan could not be serialized: {error}"))
             })
         })),
         signature: Signature {
-            parameters: vec![("path".to_owned(), "string".to_owned())],
+            parameters: vec![
+                ("path".to_owned(), "string".to_owned()),
+                ("tree".to_owned(), "string | null".to_owned()),
+            ],
             returns: "unknown".to_owned(),
         },
     };

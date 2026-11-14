@@ -183,7 +183,8 @@ impl RouteNode {
     }
 }
 
-/// The configured hosts: a tree's name, and the host names it answers.
+/// The configured hosts: a tree's name, and the host names it answers. A tree
+/// without names answers only requests Rust middleware assigns to it.
 pub type Hosts = BTreeMap<String, Vec<String>>;
 
 /// The name of the tree that answers hosts not configured.
@@ -195,7 +196,8 @@ pub struct Tree {
     /// The tree's directory: empty without configured hosts, otherwise a
     /// configured name or `default`.
     pub name: String,
-    /// The host names it answers; empty for the tree answering all others.
+    /// The host names it answers; empty for the default tree and for trees
+    /// only middleware assigns.
     pub hosts: Vec<String>,
     pub root: RouteNode,
 }
@@ -209,7 +211,9 @@ pub struct Manifest {
 impl Manifest {
     /// The tree answering hosts without a tree of their own, if any.
     pub fn fallback(&self) -> Option<&Tree> {
-        self.trees.iter().find(|tree| tree.hosts.is_empty())
+        self.trees
+            .iter()
+            .find(|tree| tree.name.is_empty() || tree.name == DEFAULT_TREE)
     }
 }
 
