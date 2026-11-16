@@ -162,12 +162,39 @@ function outputLayout(buildDirectory: string, release: Release): Plugin {
           ? releaseDirectory(buildDirectory, release.id)
           : path.join(buildDirectory, 'production');
       const environment = (name: string) => ({ build: { outDir: path.join(production, name) } });
+      // The server's modules are named `.js` whatever the application's
+      // package says about modules, which would otherwise decide between
+      // `.js` and `.mjs`; the release's own package.json makes them modules.
+      const server = (name: string) => ({
+        // The server's runtime cannot load installed packages, so every
+        // dependency is bundled; Node built-ins and `spark:` modules stay
+        // imports, which the runtime provides.
+        // Packages' builds for web runtimes rather than for Node: the server
+        // runtime has the web platform, not Node's built-ins.
+        resolve: {
+          noExternal: true as const,
+          conditions: [
+            'workerd',
+            'worker',
+            'edge-light',
+            'browser',
+            'module',
+            'development|production',
+          ],
+        },
+        build: {
+          outDir: path.join(production, name),
+          rollupOptions: {
+            output: { entryFileNames: '[name].js', chunkFileNames: 'assets/[name]-[hash].js' },
+          },
+        },
+      });
       return {
         build: { outDir: production },
         environments: {
           client: environment('client'),
-          ssr: environment('ssr'),
-          rsc: environment('rsc'),
+          ssr: server('ssr'),
+          rsc: server('rsc'),
         },
         // A production build running beside the dev server must not count as
         // a source change and throw away the isolates' loaded modules.
@@ -181,12 +208,14 @@ function outputLayout(buildDirectory: string, release: Release): Plugin {
 // Spark's own entries import React too. When the framework is linked or
 // installed beside a different copy, two Reacts would meet in one render and
 // every hook would fail, so all of them resolve to the application's copy.
+// Spark itself resolves from the application as well: its transforms add
+// imports of it to modules wherever they live, outside the project included.
 function singleReact(): Plugin {
   return {
     name: 'spark:single-react',
     config() {
       return {
-        resolve: { dedupe: ['react', 'react-dom', 'react-server-dom-webpack'] },
+        resolve: { dedupe: ['react', 'react-dom', 'react-server-dom-webpack', '@jaldis/spark'] },
       };
     },
   };
@@ -579,6 +608,9 @@ function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Rele
           path.join(outputDirectory, 'config.json'),
           serverConfigSource(loadedConfig(loaded)),
         );
+        // Node reads the server's `.js` modules as ES modules only when the
+        // nearest package.json says so, and the application's may not.
+        await writeFile(path.join(outputDirectory, 'package.json'), '{ "type": "module" }\n');
         await precompress(path.join(outputDirectory, 'client'));
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {

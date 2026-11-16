@@ -115,3 +115,6 @@ export function Script(props: ScriptProps): ReactNode {
     <script {...attributes} dangerouslySetInnerHTML={{ __html: props.children }} />
   );
 }
+
+// Also the default export, so modules written to import it that way work unchanged.
+export default Script;

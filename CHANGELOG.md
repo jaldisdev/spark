@@ -13,6 +13,11 @@ The first release.
 
 ### Added
 
+- Builds bundle every server dependency, resolved through the packages'
+  builds for web runtimes (`workerd`, `worker`, `edge-light`, `browser`),
+  since the server runtime loads no installed packages and has no Node
+  built-ins; a release's server modules are ES modules whatever the
+  application's `package.json` says.
 - Rendering: React Server Components rendered in a pool of V8 isolates inside
   a Rust server (HTTP/1.1, HTTP/2, HTTP/3), streaming with Suspense and
   `loading.tsx`, layouts, templates, metadata, fonts, scripts, client-only
@@ -57,7 +62,8 @@ The first release.
 - Request attributes: values Rust middleware hands to server code (such as
   the session), read with `attributes()`, without keeping anything apart.
 - For applications moving over from other frameworks: `cookies().set()` takes
-  the cookie as one object.
+  the cookie as one object, and `Link`, `Script` and `dynamic` are also default
+  exports.
 - Hosts only known at runtime, such as customers' own domains: a tree with an
   empty host list is assigned by Rust middleware with
   `spark::hosts::answer_with`.

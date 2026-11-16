@@ -68,3 +68,6 @@ export function dynamic<Props extends object>(
   }
   return Dynamic;
 }
+
+// Also the default export, so modules written to import it that way work unchanged.
+export default dynamic;
