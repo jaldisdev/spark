@@ -63,10 +63,14 @@ pub(crate) struct Pipeline {
 pub(crate) struct Chain {
     middleware: Arc<[Arc<dyn Middleware>]>,
     terminal: Arc<dyn Terminal>,
+    /// Attached to every request, so middleware reaches the application's
+    /// state and store (`spark::route::state`).
+    shared: Shared,
 }
 
 impl Chain {
-    pub(crate) async fn run(&self, request: Request) -> Response {
+    pub(crate) async fn run(&self, mut request: Request) -> Response {
+        request.extensions_mut().insert(self.shared.clone());
         Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal))
             .run(request)
             .await
@@ -75,10 +79,12 @@ impl Chain {
 
 impl Pipeline {
     pub(crate) fn new(middleware: Vec<Arc<dyn Middleware>>, application: Application) -> Self {
+        let shared = application.shared.clone();
         let application = Arc::new(application);
         let chain = Arc::new(Chain {
             middleware: middleware.into(),
             terminal: Arc::new(Entry(Arc::clone(&application))),
+            shared,
         });
         // The application renders prerendered pages again through the whole
         // chain, as a request would; it holds it weakly, as it is inside it.
@@ -666,23 +672,29 @@ fn rewrite(
     target: &str,
     facts: &mut Facts,
 ) -> Result<Request, RewriteFailed> {
-    let mut parts = request.uri().clone().into_parts();
-    parts.path_and_query = Some(http::uri::PathAndQuery::try_from(target).map_err(|error| {
-        tracing::error!(%error, target, "a configured rewrite led to an invalid path");
-        RewriteFailed
-    })?);
-    let uri = http::Uri::from_parts(parts).map_err(|error| {
-        tracing::error!(%error, target, "a configured rewrite led to an invalid URI");
+    point_at(&mut request, target).map_err(|reason| {
+        tracing::error!(target, "a configured rewrite led nowhere: {reason}");
         RewriteFailed
     })?;
+    facts.path = request.uri().path().to_owned();
+    facts.query = request.uri().query().map(str::to_owned);
+    Ok(request)
+}
+
+/// Point `request` at `target`, a path with an optional query, remembering
+/// the URL it arrived with: the page renders for `target`, while what the
+/// browser sees stays the original.
+pub(crate) fn point_at(request: &mut Request, target: &str) -> Result<(), String> {
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query =
+        Some(http::uri::PathAndQuery::try_from(target).map_err(|error| error.to_string())?);
+    let uri = http::Uri::from_parts(parts).map_err(|error| error.to_string())?;
     if request.extensions().get::<Rewritten>().is_none() {
         let original = request.uri().clone();
         request.extensions_mut().insert(Rewritten { original });
     }
-    facts.path = uri.path().to_owned();
-    facts.query = uri.query().map(str::to_owned);
     *request.uri_mut() = uri;
-    Ok(request)
+    Ok(())
 }
 
 fn describe(request: &Request) -> BridgeRequest {

@@ -61,6 +61,9 @@ The first release.
   client router.
 - Request attributes: values Rust middleware hands to server code (such as
   the session), read with `attributes()`, without keeping anything apart.
+- Rust middleware reaches the application state and store
+  (`spark::route::state`, `spark::route::kv`) and rewrites requests
+  (`spark::route::rewrite`).
 - For applications moving over from other frameworks: `cookies().set()` takes
   the cookie as one object, and `Link`, `Script` and `dynamic` are also default
   exports.

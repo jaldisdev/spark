@@ -145,6 +145,13 @@ A `middleware.rs` in a route directory wraps the routes at and below it,
 JavaScript and Rust alike, and may take a `RouteContext` with the route's
 parameters: `middleware(request, context, next)`.
 
+Middleware reads the [application state](#application-state) with
+`spark::route::state::<T>(&request)` and the key-value store with
+`spark::route::kv(&request)`. `spark::route::rewrite(&mut request, "/d/42")`
+answers the request as if it had asked for another path, while the browser
+keeps its URL, as a configured rewrite does: for decisions a URL pattern
+cannot make, such as one that depends on what an id names.
+
 Middleware sets [request dimensions](middleware.md#request-dimensions) with
 `spark::dimensions::set(&mut request, name, value)` and reads those set so far
 with `spark::dimensions::of(&request)`. It hands other values to the

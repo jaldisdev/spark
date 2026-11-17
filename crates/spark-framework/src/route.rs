@@ -313,6 +313,42 @@ pub(crate) struct Shared {
     pub(crate) invalidations: Arc<Invalidations>,
 }
 
+fn shared(request: &Request) -> Result<&Shared> {
+    request
+        .extensions()
+        .get::<Shared>()
+        .ok_or_else(|| Error::internal("the request did not come through Spark's pipeline"))
+}
+
+/// Application state registered with `SparkBuilder::state`, for middleware,
+/// which is given no `RouteContext`.
+pub fn state<T: Send + Sync + 'static>(request: &Request) -> Result<Arc<T>> {
+    shared(request)?
+        .state
+        .get(&TypeId::of::<T>())
+        .and_then(|value| Arc::clone(value).downcast::<T>().ok())
+        .ok_or_else(|| {
+            Error::internal(format!(
+                "no state of type {} was registered",
+                std::any::type_name::<T>()
+            ))
+        })
+}
+
+/// Answer `request` as if it had asked for `target` (a path with an optional
+/// query), while the browser keeps the URL it asked for, as a configured
+/// rewrite does. For middleware that decides by more than the URL.
+pub fn rewrite(request: &mut Request, target: &str) -> Result<()> {
+    crate::dispatch::point_at(request, target).map_err(|reason| {
+        Error::internal(format!("{target:?} is not a path to rewrite to: {reason}"))
+    })
+}
+
+/// The application's key-value store, for middleware.
+pub fn kv(request: &Request) -> Result<Kv> {
+    Ok(shared(request)?.kv.clone())
+}
+
 /// The surroundings of one request to a native route.
 pub struct RouteContext<P = Params> {
     /// The route's parameters, converted by the route's converters and then

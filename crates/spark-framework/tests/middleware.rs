@@ -207,3 +207,84 @@ async fn middleware_sets_dimensions_the_application_receives() {
     );
     server.shutdown().await.expect("the server must stop");
 }
+
+struct Greeting(&'static str);
+
+#[tokio::test]
+async fn middleware_reaches_the_application_state() {
+    let server = Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixtures().join("app"), fixtures().join("app/index.js"))
+        .state(Greeting("hello from the state"))
+        .middleware(from_fn(|mut request, next| async move {
+            let greeting = spark::route::state::<Greeting>(&request).expect("registered");
+            spark::attributes::set(&mut request, "greeting", greeting.0).expect("JSON");
+            assert!(
+                spark::route::state::<String>(&request).is_err(),
+                "nothing of that type"
+            );
+            next.run(request).await
+        }))
+        .isolates(1)
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+
+    let context: serde_json::Value = serde_json::from_str(
+        &client()
+            .get(format!("{base}/context"))
+            .send()
+            .await
+            .expect("works")
+            .text()
+            .await
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        context["attributes"],
+        serde_json::json!({ "greeting": "hello from the state" })
+    );
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn middleware_rewrites_while_the_browser_keeps_its_url() {
+    let server = Spark::builder()
+        .server(ServerConfig {
+            bind: BindAddress::tcp("127.0.0.1", 0),
+            http: HttpVersion::Http1,
+            ..ServerConfig::default()
+        })
+        .bundle(fixtures().join("app"), fixtures().join("app/index.js"))
+        .middleware(from_fn(|mut request, next| async move {
+            spark::route::rewrite(&mut request, "/elsewhere?from=middleware").expect("a path");
+            assert!(spark::route::rewrite(&mut request, "not a path").is_err());
+            next.run(request).await
+        }))
+        .isolates(1)
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+
+    // The application sees the URL the browser asked for, and where it was rewritten to
+    let context: serde_json::Value = serde_json::from_str(
+        &client()
+            .get(format!("{base}/context"))
+            .send()
+            .await
+            .expect("works")
+            .text()
+            .await
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(context["rewrite"], "/elsewhere?from=middleware");
+    server.shutdown().await.expect("the server must stop");
+}
