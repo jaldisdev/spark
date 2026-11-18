@@ -10,6 +10,7 @@ export default defineConfig({
   converters: {
     year: { pattern: '[0-9]{4}', rank: 5, type: 'integer' },
   },
+  environment: ['SESSION_SECRET'],
   redirects: () => [
     { source: '/home', destination: '/', permanent: true },
     {
@@ -41,6 +42,7 @@ and writes the result into the release, where the server checks it again. In
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `hosts`                            | Sites by host: `{ docs: ['docs.example.com'] }` serves `src/app/docs` there. See [routing](routing.md#hosts).                |
 | `converters`                       | Custom converters: `pattern` (a regular expression in Rust syntax), `rank` (1–89, default 30), `type` (`text` or `integer`). |
+| `environment`                      | Variables server JavaScript may read from `process.env`; values come from the server's environment at startup.               |
 | `redirects`, `rewrites`, `headers` | Below. A value or a function returning one, which may be async.                                                              |
 | `middleware`                       | The global middleware stack; see [middleware](middleware.md).                                                                |
 | `kv`                               | `prefix` for every key, default `spark:`. Where the store is comes from the environment; see [data](data.md).                |

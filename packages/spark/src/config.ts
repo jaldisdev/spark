@@ -114,6 +114,12 @@ export type SparkConfig = {
    */
   hosts?: Record<string, string | readonly string[]>;
   converters?: Record<string, ConverterConfig>;
+  /**
+   * Variables server JavaScript may read from `process.env`, by name. Their
+   * values come from the server's environment when it starts; every other
+   * variable stays out of the isolates.
+   */
+  environment?: readonly string[];
   redirects?: Resolvable<Redirect[]>;
   /** A list is the same as `{ afterFiles: list }`. */
   rewrites?: Resolvable<Rewrite[] | RewritePhases>;
@@ -174,6 +180,7 @@ export function defineConfig(config: SparkConfig): SparkConfig {
 export type ServerConfig = {
   hosts: Record<string, string[]>;
   converters: Record<string, { pattern: string; rank: number; type: 'text' | 'integer' }>;
+  environment: string[];
   redirects: {
     source: string;
     destination: string;
@@ -332,6 +339,18 @@ async function resolve(value: unknown, where: string): Promise<unknown> {
   } catch (error) {
     throw new ConfigError(`spark.config: ${where}() failed`, { cause: error });
   }
+}
+
+function environment(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) fail('environment', 'must be a list of variable names');
+  return value.map((name: unknown, index) => {
+    const at = `environment[${index}]`;
+    const checked = string(name, at);
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(checked))
+      fail(at, `${JSON.stringify(checked)} is not an environment variable's name`);
+    return checked;
+  });
 }
 
 function converters(value: unknown): ServerConfig['converters'] {
@@ -672,6 +691,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
   checkKeys(config, '', [
     'hosts',
     'converters',
+    'environment',
     'redirects',
     'rewrites',
     'headers',
@@ -686,6 +706,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     server: {
       hosts: hosts(config['hosts']),
       converters: converters(config['converters']),
+      environment: environment(config['environment']),
       redirects: redirects(await resolve(config['redirects'], 'redirects')),
       rewrites: rewrites(await resolve(config['rewrites'], 'rewrites')),
       headers: headerRules(await resolve(config['headers'], 'headers')),

@@ -500,6 +500,7 @@ impl SparkBuilder {
         let plugins = Plugins::new(plugins)?;
         let mut pool_config = PoolConfig::new(size, bundle_root, entry);
         pool_config.settings.plugins = plugins;
+        pool_config.settings.environment = self.config.exposed_environment();
         let pool = tokio::task::spawn_blocking(move || RuntimePool::start(&pool_config))
             .await
             .map_err(|error| ServeError::Startup(error.to_string()))??;

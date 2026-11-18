@@ -107,6 +107,7 @@ fn invalid_configurations_are_refused() {
             "unknown variant",
         ),
         (json!({ "server": { "isolates": 0 } }), "server.isolates"),
+        (json!({ "environment": ["1PASSWORD"] }), "environment[0]"),
         (
             json!({ "hosts": { "default": ["www.example.com"] } }),
             "src/app/default answers every host",

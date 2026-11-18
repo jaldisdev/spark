@@ -28,6 +28,7 @@ describe('resolveConfig', () => {
       server: {
         hosts: {},
         converters: {},
+        environment: [],
         redirects: [],
         rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
         headers: [],
@@ -100,9 +101,11 @@ describe('resolveConfig', () => {
       ],
       rewrites: () => [{ source: '/docs/[...rest]', destination: '/help/[...rest]' }],
       headers: [{ source: '/', headers: [{ key: 'x-frame-options', value: 'DENY' }] }],
+      environment: ['SESSION_SECRET'],
       server: { port: 4000 },
     });
     const { server } = await resolveConfig(config);
+    expect(server.environment).toEqual(['SESSION_SECRET']);
     expect(server.converters).toEqual({ hex: { pattern: '[0-9a-f]+', rank: 30, type: 'integer' } });
     expect(server.redirects).toEqual([
       { source: '/old', destination: '/new', statusCode: 308, has: [], missing: [] },
@@ -141,6 +144,8 @@ describe('resolveConfig', () => {
       { headers: [{ source: '/', headers: [{ key: 'x-a', value: 'one\ntwo' }] }] },
       'headers[0].headers[0].value',
     ],
+    [{ environment: 'SESSION_SECRET' }, 'environment must be a list'],
+    [{ environment: ['session-secret'] }, 'environment[0]'],
     [{ server: { port: 70000 } }, 'server.port'],
     [{ middleware: [{ module: './auth.ts', matcher: [] }] }, 'middleware[0].matcher'],
     [{ middleware: [{ module: './auth.ts', matcher: 'account' }] }, 'middleware[0].matcher'],

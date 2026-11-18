@@ -61,6 +61,10 @@ fn invalid(setting: impl Into<String>, reason: impl Into<String>) -> AppConfigEr
 pub struct AppConfig {
     #[serde(default)]
     pub converters: BTreeMap<String, ConverterConfig>,
+    /// Variables server JavaScript may read from `process.env`, by name; their
+    /// values come from the server's own environment when it starts.
+    #[serde(default)]
+    pub environment: Vec<String>,
     /// Trees of routes for some hosts: `src/app/<name>` answers the names
     /// listed, `src/app/default` every other host.
     #[serde(default)]
@@ -247,6 +251,15 @@ pub struct ServerDefaults {
 const REDIRECT_STATUSES: [u16; 5] = [301, 302, 303, 307, 308];
 
 impl AppConfig {
+    /// The variables server JavaScript sees in `process.env`: those named in
+    /// `environment` that the server's environment sets.
+    pub fn exposed_environment(&self) -> Vec<(String, String)> {
+        self.environment
+            .iter()
+            .filter_map(|name| Some((name.clone(), std::env::var(name).ok()?)))
+            .collect()
+    }
+
     pub fn load(path: &Path) -> Result<Self, AppConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| AppConfigError::Read {
             path: path.display().to_string(),
@@ -279,6 +292,21 @@ impl AppConfig {
                     format!("does not compile: {error}"),
                 )
             })?;
+        }
+        for (index, name) in self.environment.iter().enumerate() {
+            let valid = name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_uppercase() || first == '_')
+                && name.chars().all(|character| {
+                    character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+                });
+            if !valid {
+                return Err(invalid(
+                    format!("environment[{index}]"),
+                    format!("{name:?} is not an environment variable's name"),
+                ));
+            }
         }
         let mut claimed: BTreeMap<&str, &str> = BTreeMap::new();
         for (name, names) in &self.hosts {

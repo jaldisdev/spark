@@ -18,6 +18,8 @@ The first release.
   since the server runtime loads no installed packages and has no Node
   built-ins; a release's server modules are ES modules whatever the
   application's `package.json` says.
+- Configuration: `environment` lists the variables server JavaScript may
+  read from `process.env`; no other variable reaches the isolates.
 - Rendering: React Server Components rendered in a pool of V8 isolates inside
   a Rust server (HTTP/1.1, HTTP/2, HTTP/3), streaming with Suspense and
   `loading.tsx`, layouts, templates, metadata, fonts, scripts, client-only
