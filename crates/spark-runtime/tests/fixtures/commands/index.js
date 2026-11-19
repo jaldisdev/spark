@@ -32,9 +32,11 @@ export default async function handler() {
   // await, not only at the start of the handler.
   const doubled = double(21);
   await new Promise((resolve) => setTimeout(resolve, 5));
+  const looked = await lookup('de', ['greeting', 'farewell']);
   return Response.json({
     doubled,
-    looked: await lookup('de', ['greeting', 'farewell']),
+    looked,
+    plain: Object.getPrototypeOf(looked) === Object.prototype,
     agent: await agent(),
     refused: await attempt(() => refuse()),
     exploded: await attempt(() => explode()),

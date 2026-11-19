@@ -443,20 +443,35 @@ pub(crate) mod ops {
         JsErrorBox::generic(format!("{plugin}.{command}: {}", error.message()))
     }
 
+    // As JSON text rather than through serde_v8, whose objects have no prototype: React refuses
+    // to pass those to client components, and a command's result often ends up there.
+    fn text(
+        plugin: &str,
+        command: &str,
+        result: Result<Value, CommandError>,
+    ) -> Result<String, JsErrorBox> {
+        let value = result.map_err(|error| into_js(plugin, command, &error))?;
+        serde_json::to_string(&value).map_err(|error| {
+            JsErrorBox::generic(format!(
+                "{plugin}.{command}: the result is not JSON: {error}"
+            ))
+        })
+    }
+
     fn panicked(plugin: &str, command: &str) -> JsErrorBox {
         tracing::error!(plugin, command, "a command panicked");
         JsErrorBox::generic(format!("{plugin}.{command}: the command panicked"))
     }
 
     #[op2]
-    #[serde]
+    #[string]
     pub(crate) async fn op_spark_invoke(
         state: Rc<RefCell<OpState>>,
         #[string] plugin: String,
         #[string] command: String,
         #[serde] parameters: Vec<Json>,
         #[smi] request: i32,
-    ) -> Result<Json, JsErrorBox> {
+    ) -> Result<String, JsErrorBox> {
         let parameters: Vec<Value> = parameters.into_iter().map(|Json(value)| value).collect();
         let (call, context) = context_for(&state.borrow(), &plugin, &command, request)?;
         let future = match call {
@@ -465,29 +480,28 @@ pub(crate) mod ops {
                     .map_err(|_| panicked(&plugin, &command))?
             }
             CommandCall::Sync(call) => {
-                return std::panic::catch_unwind(AssertUnwindSafe(|| call(context, parameters)))
-                    .map_err(|_| panicked(&plugin, &command))?
-                    .map(Json)
-                    .map_err(|error| into_js(&plugin, &command, &error));
+                let result =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| call(context, parameters)))
+                        .map_err(|_| panicked(&plugin, &command))?;
+                return text(&plugin, &command, result);
             }
         };
-        AssertUnwindSafe(future)
+        let result = AssertUnwindSafe(future)
             .catch_unwind()
             .await
-            .map_err(|_| panicked(&plugin, &command))?
-            .map(Json)
-            .map_err(|error| into_js(&plugin, &command, &error))
+            .map_err(|_| panicked(&plugin, &command))?;
+        text(&plugin, &command, result)
     }
 
     #[op2]
-    #[serde]
+    #[string]
     pub(crate) fn op_spark_invoke_sync(
         state: &mut OpState,
         #[string] plugin: String,
         #[string] command: String,
         #[serde] parameters: Vec<Json>,
         #[smi] request: i32,
-    ) -> Result<Json, JsErrorBox> {
+    ) -> Result<String, JsErrorBox> {
         let parameters: Vec<Value> = parameters.into_iter().map(|Json(value)| value).collect();
         let (call, context) = context_for(state, &plugin, &command, request)?;
         let CommandCall::Sync(call) = call else {
@@ -495,9 +509,8 @@ pub(crate) mod ops {
                 "{plugin}.{command} is asynchronous and cannot be called synchronously"
             )));
         };
-        std::panic::catch_unwind(AssertUnwindSafe(|| call(context, parameters)))
-            .map_err(|_| panicked(&plugin, &command))?
-            .map(Json)
-            .map_err(|error| into_js(&plugin, &command, &error))
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| call(context, parameters)))
+            .map_err(|_| panicked(&plugin, &command))?;
+        text(&plugin, &command, result)
     }
 }

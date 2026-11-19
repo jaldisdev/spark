@@ -154,6 +154,7 @@ async fn javascript_calls_rust_commands() {
         answer["looked"],
         json!({ "greeting": "Hallo", "farewell": "Tschüss" })
     );
+    assert_eq!(answer["plain"], true, "results are ordinary objects");
     assert_eq!(
         answer["agent"],
         json!({ "agent": "spark-test", "session": "abc123", "url": "http://localhost/commands" })

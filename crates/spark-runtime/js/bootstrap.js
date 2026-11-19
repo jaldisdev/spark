@@ -266,9 +266,9 @@ core.setUnhandledPromiseRejectionHandler((_promise, reason) => {
 // The generated `spark:plugin/*` modules call Rust through these.
 Object.defineProperty(globalThis, Symbol.for('spark.commands'), {
   value: Object.freeze({
-    invoke: (plugin, command, parameters) =>
-      op_spark_invoke(plugin, command, parameters, currentRequestId()),
+    invoke: async (plugin, command, parameters) =>
+      JSON.parse(await op_spark_invoke(plugin, command, parameters, currentRequestId())),
     invokeSync: (plugin, command, parameters) =>
-      op_spark_invoke_sync(plugin, command, parameters, currentRequestId()),
+      JSON.parse(op_spark_invoke_sync(plugin, command, parameters, currentRequestId())),
   }),
 });
