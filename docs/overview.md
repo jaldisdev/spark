@@ -33,6 +33,12 @@ The isolates have the web platform, not Node: `fetch`, `Request`, `Response`,
 streams, `URL`, `TextEncoder`, Web Crypto, `AsyncLocalStorage`. Node modules
 other than `node:async_hooks` are not available on the server.
 
+The build therefore bundles every server dependency through the builds
+packages publish for web runtimes (the `workerd`, `worker`, `edge-light` and
+`browser` export conditions). The isolates have no DOM either, so a package
+whose `browser` build needs one is pointed at its other build with a resolve
+alias or plugin in `vite.config.ts`.
+
 ## A first application
 
 ```sh
