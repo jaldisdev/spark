@@ -67,8 +67,9 @@ The first release.
   (`spark::route::state`, `spark::route::kv`) and rewrites requests
   (`spark::route::rewrite`).
 - For applications moving over from other frameworks: `cookies().set()` takes
-  the cookie as one object, and `Link`, `Script` and `dynamic` are also default
-  exports.
+  the cookie as one object, `Link`, `Script` and `dynamic` are also default
+  exports, and `ServerInsertedHTMLContext` is exported for libraries that
+  insert HTML through it.
 - Hosts only known at runtime, such as customers' own domains: a tree with an
   empty host list is assigned by Rust middleware with
   `spark::hosts::answer_with`.

@@ -251,4 +251,5 @@ const Map = dynamic(() => import('../components/map'), { ssr: false, loading: ()
 
 Client components that collect styles while rendering (CSS-in-JS) hand them
 to `useServerInsertedHTML` from `@jaldis/spark/navigation`, which places them
-in the HTML as it streams.
+in the HTML as it streams. Libraries that read the registering function from
+`ServerInsertedHTMLContext` find it there under that name too.
