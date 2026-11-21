@@ -174,6 +174,10 @@ async fn node_modules_other_than_async_hooks_are_refused() {
         .expect_err("node:fs must not load");
     let message = error.to_string();
     assert!(message.contains("web-standard APIs only"), "{message}");
+    assert!(
+        message.contains("imported by file://") && message.contains("node-import/index.js"),
+        "{message}"
+    );
 }
 
 #[tokio::test]

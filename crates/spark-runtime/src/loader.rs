@@ -53,7 +53,11 @@ impl BundleModuleLoader {
         })
     }
 
-    fn read(&self, specifier: &ModuleSpecifier) -> Result<ModuleSource, ModuleLoaderError> {
+    fn read(
+        &self,
+        specifier: &ModuleSpecifier,
+        referrer: Option<&ModuleLoadReferrer>,
+    ) -> Result<ModuleSource, ModuleLoaderError> {
         if specifier.as_str() == ASYNC_HOOKS {
             return Ok(ModuleSource::new(
                 ModuleType::JavaScript,
@@ -66,8 +70,15 @@ impl BundleModuleLoader {
             return self.plugin_module(specifier);
         }
         if specifier.scheme() == "node" {
+            // Bundles are minified and chunked, so the importer is the only lead to the package
+            let importer = referrer.map_or_else(String::new, |referrer| {
+                format!(
+                    " (imported by {}:{}:{})",
+                    referrer.specifier, referrer.line_number, referrer.column_number
+                )
+            });
             return Err(JsErrorBox::type_error(format!(
-                "'{specifier}' is not available: Spark's server runtime provides web-standard APIs only"
+                "'{specifier}' is not available{importer}: Spark's server runtime provides web-standard APIs only"
             )));
         }
         if specifier.scheme() != "file" {
@@ -139,9 +150,9 @@ impl ModuleLoader for BundleModuleLoader {
     fn load(
         &self,
         module_specifier: &ModuleSpecifier,
-        _maybe_referrer: Option<&ModuleLoadReferrer>,
+        maybe_referrer: Option<&ModuleLoadReferrer>,
         _options: ModuleLoadOptions,
     ) -> ModuleLoadResponse {
-        ModuleLoadResponse::Sync(self.read(module_specifier))
+        ModuleLoadResponse::Sync(self.read(module_specifier, maybe_referrer))
     }
 }
