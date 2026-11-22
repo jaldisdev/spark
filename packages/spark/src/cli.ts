@@ -29,7 +29,7 @@ import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 
-import { createBuilder, createServer, type ViteDevServer } from 'vite';
+import { createBuilder, createServer, loadEnv, type ViteDevServer } from 'vite';
 
 import { DEV_BACKEND_VARIABLE } from './dev.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
@@ -397,9 +397,22 @@ async function delegate(root: string, arguments_: readonly string[]): Promise<nu
   });
 }
 
+/**
+ * Fill in the process's environment from the project's `.env` files, the way
+ * Vite reads them: `.env`, `.env.local`, `.env.<mode>`, `.env.<mode>.local`.
+ * Variables already set win, so a deployment's environment is never
+ * overridden. Everything Spark starts from here inherits the result.
+ */
+function loadEnvironmentFiles(root: string, mode: 'development' | 'production'): void {
+  for (const [name, value] of Object.entries(loadEnv(mode, root, ''))) {
+    if (process.env[name] === undefined) process.env[name] = value;
+  }
+}
+
 async function main(arguments_: readonly string[]): Promise<number> {
   const root = process.cwd();
   const [command] = arguments_;
+  loadEnvironmentFiles(root, command === 'dev' ? 'development' : 'production');
   switch (command) {
     case undefined:
     case '--help':

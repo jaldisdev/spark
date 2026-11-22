@@ -14,10 +14,12 @@ The first release.
 ### Added
 
 - Builds bundle every server dependency, resolved through the packages'
-  builds for web runtimes (`workerd`, `worker`, `edge-light`, `browser`),
-  since the server runtime loads no installed packages and has no Node
+  builds for web runtimes (`workerd`, `worker`, `edge-light`, `browser`,
+  and the older `browser` field of `package.json`), since the server runtime loads no installed packages and has no Node
   built-ins; a release's server modules are ES modules whatever the
   application's `package.json` says.
+- The CLI reads `.env` files into its environment without overriding
+  variables already set.
 - Configuration: `environment` lists the variables server JavaScript may
   read from `process.env`; no other variable reaches the isolates.
 - Rendering: React Server Components rendered in a pool of V8 isolates inside

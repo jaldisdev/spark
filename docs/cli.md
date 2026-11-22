@@ -2,6 +2,12 @@
 
 The `spark` command comes with `@jaldis/spark`.
 
+Every command first reads the project's `.env`, `.env.local`,
+`.env.<mode>` and `.env.<mode>.local` files (mode `development` for
+`spark dev`, `production` otherwise) into its environment. Variables already
+set are kept, so a deployment's own environment always wins. The server
+binary started directly reads no files.
+
 ## `spark dev`
 
 ```sh
