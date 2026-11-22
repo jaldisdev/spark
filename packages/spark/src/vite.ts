@@ -173,6 +173,9 @@ function outputLayout(buildDirectory: string, release: Release): Plugin {
         // runtime has the web platform, not Node's built-ins.
         resolve: {
           noExternal: true as const,
+          // Older packages name their web files in the `browser` field
+          // instead, including files replaced by nothing on the web.
+          mainFields: ['browser', 'module', 'jsnext:main', 'jsnext'],
           conditions: [
             'workerd',
             'worker',
