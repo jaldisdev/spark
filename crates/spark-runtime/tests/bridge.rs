@@ -181,6 +181,20 @@ async fn node_modules_other_than_async_hooks_are_refused() {
 }
 
 #[tokio::test]
+async fn node_modules_named_without_their_scheme_are_refused_the_same_way() {
+    let root = fixture("bare-node-import");
+    let mut runtime = SparkRuntime::with_bundle(&root, &RuntimeSettings::default())
+        .expect("the runtime must start");
+    let error = runtime
+        .load_handler(&root.join("index.js"))
+        .await
+        .expect_err("url must not load");
+    let message = error.to_string();
+    assert!(message.contains("'node:url' is not available"), "{message}");
+    assert!(message.contains("bare-node-import/index.js"), "{message}");
+}
+
+#[tokio::test]
 async fn modules_outside_the_bundle_are_refused() {
     let root = fixture("streaming");
     let mut runtime = SparkRuntime::with_bundle(&root, &RuntimeSettings::default())

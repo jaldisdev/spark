@@ -32,6 +32,58 @@ use crate::command::Plugins;
 /// the RSC bundler both look for `AsyncLocalStorage` there; the runtime's own
 /// implementation is handed out instead.
 const ASYNC_HOOKS: &str = "node:async_hooks";
+
+// Node's built-in modules, which code written for Node may import without the `node:` scheme.
+// Read as their `node:` names, they are refused with a message saying what they are.
+const NODE_BUILT_INS: &[&str] = &[
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "fs/promises",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "stream/promises",
+    "stream/web",
+    "string_decoder",
+    "sys",
+    "timers",
+    "timers/promises",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "util/types",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib",
+];
 const ASYNC_HOOKS_SOURCE: &str = "const { AsyncLocalStorage } = globalThis;\n\
      export { AsyncLocalStorage };\n\
      export default { AsyncLocalStorage };\n";
@@ -144,6 +196,10 @@ impl ModuleLoader for BundleModuleLoader {
         referrer: &str,
         _kind: ResolutionKind,
     ) -> ModuleResolveResponse {
+        if NODE_BUILT_INS.contains(&specifier) {
+            return ModuleSpecifier::parse(&format!("node:{specifier}"))
+                .map_err(JsErrorBox::from_err);
+        }
         resolve_import(specifier, referrer).map_err(JsErrorBox::from_err)
     }
 
