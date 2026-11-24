@@ -59,6 +59,17 @@ fn demo() -> Plugin {
             signature: signature(&[("value", "number")], "number"),
         })
         .command(Command {
+            name: "shout",
+            call: CommandCall::Sync(Arc::new(|_, parameters| {
+                let text = parameters
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CommandError::new("a text is required"))?;
+                Ok(json!(text.to_uppercase()))
+            })),
+            signature: signature(&[("text", "string")], "string"),
+        })
+        .command(Command {
             name: "lookup",
             call: CommandCall::Async(Arc::new(|context, parameters| {
                 Box::pin(async move {
@@ -150,6 +161,7 @@ async fn javascript_calls_rust_commands() {
 
     let answer: Value = serde_json::from_str(&text).expect("JSON");
     assert_eq!(answer["doubled"], 42);
+    assert_eq!(answer["shouted"], "HELLO");
     assert_eq!(
         answer["looked"],
         json!({ "greeting": "Hallo", "farewell": "Tschüss" })

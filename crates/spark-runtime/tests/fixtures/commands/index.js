@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { agent, double, explode, lookup, refuse } from 'spark:plugin/demo';
+import { agent, double, explode, lookup, refuse, shout } from 'spark:plugin/demo';
 
 async function attempt(call) {
   try {
@@ -35,6 +35,7 @@ export default async function handler() {
   const looked = await lookup('de', ['greeting', 'farewell']);
   return Response.json({
     doubled,
+    shouted: shout('hello'),
     looked,
     plain: Object.getPrototypeOf(looked) === Object.prototype,
     agent: await agent(),
