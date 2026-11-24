@@ -610,6 +610,21 @@ function htmlResponse(body: ReadableStream<Uint8Array> | string, status: number)
   });
 }
 
+/**
+ * The failure that decides a response whose shell failed: the one highest in
+ * the tree, a layout before its own page. Layouts and pages render at the
+ * same time, so a page may fail before the layout above it has decided, and
+ * a layout guarding its pages must still have the last word.
+ */
+function outermost(recorded: readonly Failure[], root: PlanNode): Failure | undefined {
+  const rank = (failure: Failure): number =>
+    2 * (pathTo(root, failure.key)?.length ?? 0) + (failure.part === 'layout' ? 0 : 1);
+  return recorded.reduce<Failure | undefined>(
+    (best, failure) => (best === undefined || rank(failure) < rank(best) ? failure : best),
+    undefined,
+  );
+}
+
 /** A full page whose shell failed: answer with a redirect or the right boundary. */
 async function recover(failure: Failure, root: PlanNode, rendering: Rendering): Promise<Response> {
   if (failure.interrupt?.kind === 'redirect') return redirectResponse(failure.interrupt);
@@ -1048,7 +1063,7 @@ async function respond(
   } catch (error) {
     shellError = error;
   }
-  const early = recorded[0];
+  const early = outermost(recorded, plan.root);
   if (early !== undefined) {
     if (html !== undefined) await html.cancel();
     return recover(early, plan.root, rendering);

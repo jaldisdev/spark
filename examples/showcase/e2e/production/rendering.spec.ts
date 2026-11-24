@@ -53,6 +53,11 @@ test('interrupts answer with their status and boundary', async ({ page }) => {
   expect(secret?.status()).toBe(403);
   await expect(page.getByRole('heading', { name: 'You may not see this' })).toBeVisible();
 
+  // A layout's refusal wins over its page's redirect, whichever came first
+  const vault = await page.goto('/secret/vault');
+  expect(vault?.status()).toBe(403);
+  await expect(page.getByRole('heading', { name: 'You may not see this' })).toBeVisible();
+
   const gone = await page.goto('/gone');
   expect(gone?.status()).toBe(410);
   await expect(page.getByText('This listing was removed.')).toBeVisible();
