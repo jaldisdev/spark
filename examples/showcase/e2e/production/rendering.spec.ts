@@ -58,6 +58,11 @@ test('interrupts answer with their status and boundary', async ({ page }) => {
   expect(vault?.status()).toBe(403);
   await expect(page.getByRole('heading', { name: 'You may not see this' })).toBeVisible();
 
+  // A client component's redirect while rendering on the server answers with the redirect
+  const moved = await page.goto('/moved');
+  expect(moved?.request().redirectedFrom()?.url()).toMatch(/\/moved$/);
+  await expect(page).toHaveURL(/\/about$/);
+
   const gone = await page.goto('/gone');
   expect(gone?.status()).toBe(410);
   await expect(page.getByText('This listing was removed.')).toBeVisible();

@@ -1069,8 +1069,15 @@ async function respond(
     return recover(early, plan.root, rendering);
   }
   if (html === undefined) {
+    // Failed while rendering client components to HTML, where an interrupt
+    // (a client component calling redirect(), say) still decides the answer
     return recover(
-      { key: segmentKey(plan.root), part: 'page', interrupt: undefined, error: shellError },
+      {
+        key: segmentKey(plan.root),
+        part: 'page',
+        interrupt: interruptOf(shellError),
+        error: shellError,
+      },
       plan.root,
       rendering,
     );
