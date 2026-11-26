@@ -996,20 +996,28 @@ async function respond(
         interrupt: interruptOf(error.reason),
         error: error.reason,
       };
-      if (!wantsComponents) return recover(failure, plan.root, rendering);
-      if (failure.interrupt?.kind === 'redirect') return redirectResponse(failure.interrupt);
-      const replacement = await replacementFor(plan.root, failure);
-      const head = await rootHead(plan.root);
-      const payload: Payload = {
-        root: await buildSegment(plan.root, { ...rendering, head, replacement }, undefined),
-      };
-      return new Response(renderPayload(payload), {
-        status: statusOf(failure),
-        headers: {
-          'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-          vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}, ${DISMISS_HEADER}`,
-        },
-      });
+      if (failure.interrupt === undefined)
+        reportServerError(failure.error, 'generateMetadata failed');
+      if (!wantsComponents) {
+        // Rendered all the same: a layout above may still interrupt (send a
+        // visitor to sign in, say), and the outermost failure decides.
+        failures.getStore()?.push(failure);
+        rendering.head = await rootHead(plan.root);
+      } else {
+        if (failure.interrupt?.kind === 'redirect') return redirectResponse(failure.interrupt);
+        const replacement = await replacementFor(plan.root, failure);
+        const head = await rootHead(plan.root);
+        const payload: Payload = {
+          root: await buildSegment(plan.root, { ...rendering, head, replacement }, undefined),
+        };
+        return new Response(renderPayload(payload), {
+          status: statusOf(failure),
+          headers: {
+            'content-type': `${COMPONENT_TYPE};charset=utf-8`,
+            vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}, ${DISMISS_HEADER}`,
+          },
+        });
+      }
     }
   }
   const notFound: Failure = {

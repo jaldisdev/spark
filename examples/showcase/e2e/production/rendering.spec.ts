@@ -58,6 +58,10 @@ test('interrupts answer with their status and boundary', async ({ page }) => {
   expect(vault?.status()).toBe(403);
   await expect(page.getByRole('heading', { name: 'You may not see this' })).toBeVisible();
 
+  // Even when the page's metadata fails as well
+  const ledger = await page.goto('/secret/vault/ledger');
+  expect(ledger?.status()).toBe(403);
+
   // A client component's redirect while rendering on the server answers with the redirect
   const moved = await page.goto('/moved');
   expect(moved?.request().redirectedFrom()?.url()).toMatch(/\/moved$/);
