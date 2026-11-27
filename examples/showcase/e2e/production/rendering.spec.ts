@@ -76,6 +76,14 @@ test('interrupts answer with their status and boundary', async ({ page }) => {
   await expect(page.getByText('This listing was removed.')).toBeVisible();
 });
 
+test('a redirect thrown outside rendering is followed, not left uncaught', async ({ page }) => {
+  const uncaught: string[] = [];
+  page.on('pageerror', (error) => uncaught.push(error.message));
+  await page.goto('/later');
+  await expect(page).toHaveURL(/\/about$/);
+  expect(uncaught).toEqual([]);
+});
+
 test('a failing page renders the error boundary with a 500', async ({ page }) => {
   const response = await page.goto('/broken');
   expect(response?.status()).toBe(500);

@@ -31,6 +31,7 @@ import {
   type RouterState,
   type SegmentPayload,
 } from './payload.js';
+import { interruptOf } from '../interrupts.js';
 import { handleRedirectsWith, SegmentRoot } from './segments.js';
 
 const COMPONENT_TYPE = 'text/x-component';
@@ -121,6 +122,17 @@ export function initialize(payload: Payload): void {
   handleRedirectsWith((location) => {
     void navigate(location, { replace: true });
   });
+  // A redirect thrown where no boundary catches it, in an effect or an event
+  // handler, is followed like one thrown while rendering instead of left as
+  // an uncaught error.
+  const followEscaped = (event: Event, error: unknown): void => {
+    const interrupt = interruptOf(error);
+    if (interrupt?.kind !== 'redirect') return;
+    event.preventDefault();
+    void navigate(interrupt.location, { replace: true });
+  };
+  window.addEventListener('error', (event) => followEscaped(event, event.error));
+  window.addEventListener('unhandledrejection', (event) => followEscaped(event, event.reason));
 }
 
 /** What the browser shows, for the server to render only what changes. */
