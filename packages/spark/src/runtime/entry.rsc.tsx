@@ -637,13 +637,17 @@ function htmlResponse(body: ReadableStream<Uint8Array> | string, status: number)
 
 /**
  * The failure that decides a response whose shell failed: the one highest in
- * the tree, a layout before its own page. Layouts and pages render at the
+ * the tree, a layout before its own page, an interrupt before an error. Layouts and pages render at the
  * same time, so a page may fail before the layout above it has decided, and
  * a layout guarding its pages must still have the last word.
  */
 function outermost(recorded: readonly Failure[], root: PlanNode): Failure | undefined {
+  // At one place, an interrupt is a decision and an error more often what it
+  // was guarding against, such as metadata assuming the visitor it turns away.
   const rank = (failure: Failure): number =>
-    2 * (pathTo(root, failure.key)?.length ?? 0) + (failure.part === 'layout' ? 0 : 1);
+    4 * (pathTo(root, failure.key)?.length ?? 0) +
+    (failure.part === 'layout' ? 0 : 2) +
+    (failure.interrupt === undefined ? 1 : 0);
   return recorded.reduce<Failure | undefined>(
     (best, failure) => (best === undefined || rank(failure) < rank(best) ? failure : best),
     undefined,

@@ -62,6 +62,10 @@ test('interrupts answer with their status and boundary', async ({ page }) => {
   const ledger = await page.goto('/secret/vault/ledger');
   expect(ledger?.status()).toBe(403);
 
+  // A page's redirect wins over its own failing metadata
+  await page.goto('/closed');
+  await expect(page).toHaveURL(/\/about$/);
+
   // A client component's redirect while rendering on the server answers with the redirect
   const moved = await page.goto('/moved');
   expect(moved?.request().redirectedFrom()?.url()).toMatch(/\/moved$/);
