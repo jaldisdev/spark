@@ -27,7 +27,7 @@ import {
   loadServerAction,
   renderToReadableStream,
 } from '@vitejs/plugin-rsc/rsc';
-import { Suspense, type ComponentType, type ReactNode } from 'react';
+import { Fragment, Suspense, isValidElement, type ComponentType, type ReactNode } from 'react';
 import { files, hosts, modules } from 'virtual:spark/routes';
 
 import {
@@ -140,11 +140,36 @@ async function Guarded({
   part: Failure['part'];
 }): Promise<ReactNode> {
   try {
-    return await render();
+    return await withoutStylesheetWrapper(await render());
   } catch (error) {
     failures.getStore()?.push({ key: segment, part, interrupt: interruptOf(error), error });
     throw error;
   }
+}
+
+/**
+ * A module that imports stylesheets has its components wrapped by the build:
+ * the wrapper answers `<><Stylesheets /><Component {...props} /></>` without
+ * calling the component, which would then render outside its guard and its
+ * interrupts decide nothing. The component is rendered here instead.
+ */
+async function withoutStylesheetWrapper(node: ReactNode): Promise<ReactNode> {
+  if (!isValidElement<{ children?: unknown }>(node) || node.type !== Fragment) return node;
+  const children = node.props.children;
+  if (!Array.isArray(children) || children.length !== 2) return node;
+  const [stylesheets, wrapped] = children as [unknown, unknown];
+  if (!isValidElement<Record<string, unknown>>(wrapped)) return node;
+  const Wrapped = wrapped.type;
+  if (typeof Wrapped !== 'function' || isClientReference(Wrapped)) return node;
+  const rendered = await (
+    Wrapped as (props: Record<string, unknown>) => ReactNode | Promise<ReactNode>
+  )(wrapped.props);
+  return (
+    <>
+      {stylesheets as ReactNode}
+      {rendered}
+    </>
+  );
 }
 
 function guard(

@@ -18,6 +18,9 @@
 import type { ReactNode } from 'react';
 import { forbidden } from '@jaldis/spark/navigation';
 
+// A stylesheet makes the build wrap this layout to add it; the guard must still hold
+import './vault.css';
+
 // Decides only after a lookup, while the page below has already answered with a redirect: the
 // layout's refusal must still win, or the redirect would give away that the vault exists.
 export default async function Vault({ children }: { children: ReactNode }) {
