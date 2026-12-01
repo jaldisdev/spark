@@ -272,19 +272,15 @@ async function buildSegment(
         // Pages are rendered on every request, so their key never matches
         // and they are never reused.
         key: `${key}|page`,
-        element: (
-          <>
-            {rendering.head}
-            {Page === undefined
-              ? null
-              : guard(
-                  Page,
-                  { params: paramsOf(node), searchParams: rendering.searchParams },
-                  key,
-                  'page',
-                )}
-          </>
-        ),
+        element:
+          Page === undefined
+            ? null
+            : guard(
+                Page,
+                { params: paramsOf(node), searchParams: rendering.searchParams },
+                key,
+                'page',
+              ),
         outlets: {},
       },
     };
@@ -306,12 +302,7 @@ async function buildSegment(
     outlets[replacement.outlet] = {
       kind: 'default',
       key: 'boundary',
-      element: (
-        <>
-          {rendering.head}
-          {replacement.element}
-        </>
-      ),
+      element: replacement.element,
     };
   }
 
@@ -577,6 +568,11 @@ function readRouterState(request: Request): RouterState | undefined {
   }
 }
 
+/** The page's root segment, carrying the page's head. */
+function withHead(root: SegmentPayload, head: ReactNode): SegmentPayload {
+  return { ...root, head };
+}
+
 function renderPayload(
   payload: Payload,
   temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
@@ -681,7 +677,7 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
   const replacement = await replacementFor(root, failure);
   const head = await rootHead(root);
   const payload: Payload = {
-    root: await buildSegment(root, { ...rendering, head, replacement }, undefined),
+    root: withHead(await buildSegment(root, { ...rendering, replacement }, undefined), head),
   };
   try {
     return htmlResponse(await renderHtml(payload), status);
@@ -1037,7 +1033,10 @@ async function respond(
         const replacement = await replacementFor(plan.root, failure);
         const head = await rootHead(plan.root);
         const payload: Payload = {
-          root: await buildSegment(plan.root, { ...rendering, head, replacement }, undefined),
+          root: withHead(
+            await buildSegment(plan.root, { ...rendering, replacement }, undefined),
+            head,
+          ),
         };
         return new Response(renderPayload(payload), {
           status: statusOf(failure),
@@ -1061,19 +1060,21 @@ async function respond(
     // fails, and the client router follows redirects.
     const payload: Payload = found
       ? {
-          root: await buildSegment(plan.root, rendering, rendering.client),
+          root: withHead(
+            await buildSegment(plan.root, rendering, rendering.client),
+            rendering.head,
+          ),
           action: outcome.result,
           ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
         }
       : {
-          root: await buildSegment(
-            root,
-            {
-              ...rendering,
-              head: await rootHead(root),
-              replacement: await replacementFor(root, notFound),
-            },
-            undefined,
+          root: withHead(
+            await buildSegment(
+              root,
+              { ...rendering, replacement: await replacementFor(root, notFound) },
+              undefined,
+            ),
+            await rootHead(root),
           ),
         };
     return new Response(renderPayload(payload, outcome.references), {
@@ -1089,7 +1090,7 @@ async function respond(
 
   const recorded = failures.getStore() ?? [];
   const payload: Payload = {
-    root: await buildSegment(plan.root, rendering, undefined),
+    root: withHead(await buildSegment(plan.root, rendering, undefined), rendering.head),
     formState: outcome.formState,
     ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
   };

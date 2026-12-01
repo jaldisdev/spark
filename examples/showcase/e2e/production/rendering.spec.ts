@@ -96,6 +96,15 @@ test('a page that redirects once an action has run leaves no errors behind', asy
   expect(errors).toEqual([]);
 });
 
+test('the title follows a navigation that keeps a parallel route', async ({ page }) => {
+  await page.goto('/cockpit/overview');
+  await expect(page).toHaveTitle('Spark demo');
+  // /projects leaves the console where it is, with the page it showed
+  await page.locator('#console').getByRole('link', { name: 'Projects' }).click();
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  await expect(page).toHaveTitle('Projects · Spark demo');
+});
+
 test('a failing page renders the error boundary with a 500', async ({ page }) => {
   const response = await page.goto('/broken');
   expect(response?.status()).toBe(500);

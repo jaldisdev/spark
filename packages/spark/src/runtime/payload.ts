@@ -37,6 +37,12 @@ export type SegmentPayload = {
   /** Left out when the client already shows this segment and may reuse it. */
   element?: ReactNode;
   outlets: Record<string, OutletPayload>;
+  /**
+   * The page's `<head>` elements, on the root segment only. Rendered once
+   * for the whole page rather than with each page segment: a parallel route
+   * kept from an earlier page would otherwise keep that page's title.
+   */
+  head?: ReactNode;
 };
 
 export type OutletPayload =
@@ -132,5 +138,7 @@ export function mergePayload(
   const merged: SegmentPayload = { key: next.key, outlets };
   if (next.value !== undefined) merged.value = next.value;
   if (element !== undefined) merged.element = element;
+  // Never reused: every payload brings the head of the page it renders.
+  if (next.head !== undefined) merged.head = next.head;
   return merged;
 }

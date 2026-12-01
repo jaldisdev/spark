@@ -17,7 +17,12 @@
 // limitations under the License.
 //
 
+import { Link } from '@jaldis/spark/link';
 export default async function CockpitPane({ params }: { params: Promise<{ pane: string }> }) {
   const { pane } = await params;
-  return <p>Console showing the {pane} pane.</p>;
+  return (
+    <p>
+      Console showing the {pane} pane. <Link href="/projects">Projects</Link>
+    </p>
+  );
 }

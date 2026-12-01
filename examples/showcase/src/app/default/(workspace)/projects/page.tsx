@@ -18,6 +18,9 @@
 //
 
 import { Link } from '@jaldis/spark/link';
+import type { Metadata } from '@jaldis/spark/metadata';
+
+export const metadata: Metadata = { title: 'Projects' };
 
 export default function Projects() {
   return (

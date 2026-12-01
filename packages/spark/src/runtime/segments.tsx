@@ -67,8 +67,16 @@ export function useSegmentsBelow(outlet: string): string[] {
 }
 
 /** Renders a whole segment tree, starting at the routes directory. */
+// The page's head, placed by the root layout's `children` outlet so it is
+// rendered exactly once whatever the outlets below keep.
+const HeadContext = createContext<{ owner: SegmentPayload; head: ReactNode } | null>(null);
+
 export function SegmentRoot({ root }: { root: SegmentPayload }): ReactNode {
-  return <Segment segment={root} />;
+  return (
+    <HeadContext.Provider value={{ owner: root, head: root.head }}>
+      <Segment segment={root} />
+    </HeadContext.Provider>
+  );
 }
 
 /**
@@ -77,7 +85,17 @@ export function SegmentRoot({ root }: { root: SegmentPayload }): ReactNode {
  */
 export function Outlet({ name }: { name: string }): ReactNode {
   const parent = useContext(SegmentContext);
-  const outlet = parent?.outlets[name];
+  const page = useContext(HeadContext);
+  const head = name === 'children' && page !== null && page.owner === parent ? page.head : null;
+  return (
+    <>
+      {head}
+      <OutletContent outlet={parent?.outlets[name]} />
+    </>
+  );
+}
+
+function OutletContent({ outlet }: { outlet: OutletPayload | undefined }): ReactNode {
   switch (outlet?.kind) {
     case 'segment':
       // Keyed by segment, so moving to a different page or parameter value
