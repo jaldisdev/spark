@@ -84,6 +84,18 @@ test('a redirect thrown outside rendering is followed, not left uncaught', async
   expect(uncaught).toEqual([]);
 });
 
+test('a page that redirects once an action has run leaves no errors behind', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.goto('/checkin');
+  await expect(page).toHaveURL(/\/about$/);
+  await page.waitForLoadState('networkidle');
+  expect(errors).toEqual([]);
+});
+
 test('a failing page renders the error boundary with a 500', async ({ page }) => {
   const response = await page.goto('/broken');
   expect(response?.status()).toBe(500);

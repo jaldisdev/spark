@@ -27,6 +27,7 @@ import {
 import type { ReactFormState } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 
+import { interruptOf } from '../interrupts.js';
 import type { Payload } from './payload.js';
 import { App, applyPayload, currentRouterState, initialize, refresh } from './router.js';
 import { readRscPayload } from './rsc-payload.js';
@@ -76,17 +77,20 @@ const payload = await createFromReadableStream<Payload>(readRscPayload());
 initialize(payload);
 hydrateRoot(document, <App initial={payload} />, {
   formState: (payload.formState ?? null) as ReactFormState | null,
+  // React logs these itself only when no callback is given. An interrupt a
+  // boundary caught is a decision it carries out (a redirect followed, a
+  // not-found page shown), not a failure to report.
+  onCaughtError(error: unknown, info: { componentStack?: string | undefined }) {
+    if (interruptOf(error) !== undefined) return;
+    console.error(error);
+    overlay?.reportClientError(error, 'caught', info.componentStack);
+  },
   ...(overlay === undefined
     ? {}
     : {
-        // React logs these itself only when no callback is given.
         onUncaughtError(error: unknown, info: { componentStack?: string | undefined }) {
           console.error(error);
           overlay.reportClientError(error, 'runtime', info.componentStack);
-        },
-        onCaughtError(error: unknown, info: { componentStack?: string | undefined }) {
-          console.error(error);
-          overlay.reportClientError(error, 'caught', info.componentStack);
         },
         onRecoverableError(error: unknown, info: { componentStack?: string | undefined }) {
           console.warn(error);

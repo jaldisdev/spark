@@ -119,9 +119,18 @@ export function initialize(payload: Payload): void {
   window.addEventListener('popstate', (event) => {
     void restore(event.state);
   });
-  handleRedirectsWith((location) => {
-    void navigate(location, { replace: true });
-  });
+  // A boundary meets its redirect again on every render, and an action's
+  // page and the code that called it often redirect to the same place:
+  // each redirect is followed once while it is under way.
+  let redirecting: string | undefined;
+  const follow = (location: string): void => {
+    if (redirecting === location) return;
+    redirecting = location;
+    void navigate(location, { replace: true }).finally(() => {
+      if (redirecting === location) redirecting = undefined;
+    });
+  };
+  handleRedirectsWith(follow);
   // A redirect thrown where no boundary catches it, in an effect or an event
   // handler, is followed like one thrown while rendering instead of left as
   // an uncaught error.
@@ -129,7 +138,7 @@ export function initialize(payload: Payload): void {
     const interrupt = interruptOf(error);
     if (interrupt?.kind !== 'redirect') return;
     event.preventDefault();
-    void navigate(interrupt.location, { replace: true });
+    follow(interrupt.location);
   };
   window.addEventListener('error', (event) => followEscaped(event, event.error));
   window.addEventListener('unhandledrejection', (event) => followEscaped(event, event.reason));
