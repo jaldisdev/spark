@@ -19,8 +19,6 @@
 
 import { Link } from '@jaldis/spark/link';
 
-export const background = '/projects';
-
 export default function AdvancedPreferences() {
   return (
     <div role="dialog" aria-label="Advanced preferences" id="preferences">

@@ -351,6 +351,31 @@ function urlOf(path: Array<{ node: PlanNode }>): string {
 }
 
 /**
+ * The `background` a slot's route declares: the page's, or else the one of
+ * the deepest layout on its way there, so a layout can name it for every
+ * page below.
+ */
+async function declaredBackground(
+  node: PlanNode,
+): Promise<{ declared: unknown; file: string | undefined }> {
+  let found: { declared: unknown; file: string | undefined } = {
+    declared: undefined,
+    file: leafFile(node),
+  };
+  let level: PlanNode | undefined = node;
+  while (level !== undefined) {
+    const files = [level.files.layout, level.leaf === 'page' ? level.files.page : undefined];
+    for (const file of files) {
+      if (file === undefined) continue;
+      const declared = (await load(file))?.['background'];
+      if (declared !== undefined) found = { declared, file };
+    }
+    level = level.children?.kind === 'matched' ? level.children.node : undefined;
+  }
+  return found;
+}
+
+/**
  * The parallel routes the URL fills (other than `children`): where
  * dismissing each leads, and the backgrounds their pages declare for the
  * layouts whose page the URL leaves empty.
@@ -364,8 +389,7 @@ async function openSlots(
   const visit = async (node: PlanNode): Promise<void> => {
     for (const [name, slot] of Object.entries(node.slots)) {
       if (slot.kind !== 'matched') continue;
-      const file = leafFile(slot.node);
-      const declared = file === undefined ? undefined : (await load(file))?.['background'];
+      const { declared, file } = await declaredBackground(slot.node);
       if (declared !== undefined && (typeof declared !== 'string' || !declared.startsWith('/'))) {
         throw new Error(
           `the background of ${String(file)} must be a route pattern such as '/photos'`,

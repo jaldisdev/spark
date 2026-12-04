@@ -21,9 +21,6 @@ import { Link } from '@jaldis/spark/link';
 
 import { CloseButton } from '../../../../../components/close-button';
 
-// Opened directly, the dialog shows over the projects.
-export const background = '/projects';
-
 export default function Preferences() {
   return (
     <div role="dialog" aria-label="Preferences" id="preferences">

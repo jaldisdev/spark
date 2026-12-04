@@ -191,13 +191,20 @@ function readEntryState(state: unknown): EntryState | undefined {
   return { spark, position: at, bases: Object.fromEntries(valid) };
 }
 
-/** The parallel routes other than `children` that show a page in `root`. */
-function openSlots(root: SegmentPayload): Set<string> {
-  const open = new Set<string>();
+/**
+ * The parallel routes other than `children` that show a page in `root`, with
+ * the route each shows: the key of the segment the slot holds.
+ */
+function openSlots(root: SegmentPayload): Map<string, string> {
+  const open = new Map<string, string>();
   const visit = (segment: SegmentPayload): void => {
     for (const [name, outlet] of Object.entries(segment.outlets)) {
       if (outlet.kind !== 'segment') continue;
-      if (name !== 'children') open.add(name);
+      // The slot's own segment is the same for all its routes; which one it
+      // shows is the segment below it.
+      const below = outlet.segment.outlets['children'];
+      if (name !== 'children')
+        open.set(name, below?.kind === 'segment' ? below.segment.key : outlet.segment.key);
       visit(outlet.segment);
     }
   };
@@ -208,14 +215,16 @@ function openSlots(root: SegmentPayload): Set<string> {
 /**
  * Where each parallel route open in `root` was opened from, for an entry
  * following the current one. A route the current entry already shows keeps
- * its origin (or has none, when the page was loaded with it open); one it
- * opens now was closed in the current entry.
+ * its origin (or has none, when the page was loaded with it open): moving
+ * between its pages is steps inside it. A slot showing another route now
+ * (or nothing before) opens it from the current entry, so an empty page
+ * that keeps a slot closed at some URL does not count as an open modal.
  */
 function basesFor(root: SegmentPayload, replace: boolean): Record<string, number> {
-  const before = current === undefined ? new Set<string>() : openSlots(current);
+  const before = current === undefined ? new Map<string, string>() : openSlots(current);
   const next: Record<string, number> = {};
-  for (const slot of openSlots(root)) {
-    const base = before.has(slot) ? bases[slot] : replace ? undefined : position;
+  for (const [slot, shown] of openSlots(root)) {
+    const base = before.get(slot) === shown ? bases[slot] : replace ? undefined : position;
     if (base !== undefined) next[slot] = base;
   }
   return next;
@@ -224,7 +233,7 @@ function basesFor(root: SegmentPayload, replace: boolean): Record<string, number
 /** Where dismissing each route open in `root` leads: the payload's word, or what was known. */
 function targetsFor(root: SegmentPayload, payload: Payload): Record<string, string> {
   const targets: Record<string, string> = {};
-  for (const slot of openSlots(root)) {
+  for (const slot of openSlots(root).keys()) {
     const target = payload.dismiss?.[slot] ?? dismissTargets[slot];
     if (target !== undefined) targets[slot] = target;
   }

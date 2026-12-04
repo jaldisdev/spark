@@ -144,7 +144,9 @@ When the browser shows nothing of the layout yet (a full load, or arriving
 from another part of the application), the layout's `children` render the
 page of `/projects` while the slot shows the dialog. Patterns may name the
 URL's parameters (`'/projects/[project:slug]'`). Arriving from a page of the
-layout, the page behind stays what it was. To close the modal, see
+layout, the page behind stays what it was. A layout in the slot may declare
+`background` too, for every page below it; a deeper layout or the page itself
+overrides it. To close the modal, see
 [navigation](navigation.md#closing-a-modal).
 
 ## Hosts
