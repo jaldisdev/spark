@@ -159,8 +159,12 @@ export class Boundary extends Component<
     return { error };
   }
 
-  override componentDidCatch(): void {
+  override componentDidCatch(error: unknown): void {
     this.setState({ caughtAt: childKey(this.context) });
+    // Followed once, when caught: rendering happens again and again while the
+    // boundary holds the error, and following it each time loops.
+    const interrupt = interruptOf(error);
+    if (interrupt?.kind === 'redirect') followRedirect(interrupt.location);
   }
 
   override componentDidUpdate(): void {
@@ -175,10 +179,7 @@ export class Boundary extends Component<
     const { error } = this.state;
     if (error === undefined) return this.props.children;
     const interrupt = interruptOf(error);
-    if (interrupt?.kind === 'redirect') {
-      if (typeof window !== 'undefined') followRedirect(interrupt.location);
-      return null;
-    }
+    if (interrupt?.kind === 'redirect') return null;
     if (interrupt?.kind === 'http') {
       const element =
         interrupt.status === 404
