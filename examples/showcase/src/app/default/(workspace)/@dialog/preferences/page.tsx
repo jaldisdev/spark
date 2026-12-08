@@ -18,8 +18,11 @@
 //
 
 import { Link } from '@jaldis/spark/link';
+import type { Metadata } from '@jaldis/spark/metadata';
 
 import { CloseButton } from '../../../../../components/close-button';
+
+export const metadata: Metadata = { title: 'Preferences' };
 
 export default function Preferences() {
   return (

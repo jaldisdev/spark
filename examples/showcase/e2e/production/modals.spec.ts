@@ -91,3 +91,16 @@ test('the back button closes a modal as usual', async ({ page }) => {
   await expect(dialog(page)).toBeHidden();
   await expect(page).toHaveURL('/projects');
 });
+
+test('an open modal names the page, and closing it names the page behind again', async ({
+  page,
+}) => {
+  await page.goto('/projects');
+  await expect(page).toHaveTitle('Projects · Spark demo');
+  await page.getByRole('link', { name: 'Preferences' }).click();
+  await expect(dialog(page)).toBeVisible();
+  await expect(page).toHaveTitle('Preferences · Spark demo');
+  await page.getByRole('link', { name: 'Close' }).click();
+  await expect(dialog(page)).toBeHidden();
+  await expect(page).toHaveTitle('Projects · Spark demo');
+});

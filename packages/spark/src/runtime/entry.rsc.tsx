@@ -506,25 +506,38 @@ async function metadataLevels(
   withPage: boolean,
 ): Promise<MetadataLevel[]> {
   const levels: MetadataLevel[] = [];
-  let node: PlanNode | undefined = root;
-  while (node !== undefined) {
-    const params = paramsOf(node);
-    const layout = await load(node.files.layout);
-    if (layout !== undefined) {
-      levels.push({ key: segmentKey(node), part: 'layout', module: layout, props: { params } });
-    }
-    if (withPage && node.leaf === 'page') {
-      const page = await load(node.files.page);
-      if (page !== undefined) {
-        levels.push({
-          key: segmentKey(node),
-          part: 'page',
-          module: page,
-          props: { params, searchParams },
-        });
+  const slots: PlanNode[] = [];
+  const visit = async (start: PlanNode): Promise<void> => {
+    let node: PlanNode | undefined = start;
+    while (node !== undefined) {
+      const params = paramsOf(node);
+      const layout = await load(node.files.layout);
+      if (layout !== undefined) {
+        levels.push({ key: segmentKey(node), part: 'layout', module: layout, props: { params } });
       }
+      if (withPage && node.leaf === 'page') {
+        const page = await load(node.files.page);
+        if (page !== undefined) {
+          levels.push({
+            key: segmentKey(node),
+            part: 'page',
+            module: page,
+            props: { params, searchParams },
+          });
+        }
+      }
+      for (const slot of Object.values(node.slots)) {
+        if (slot.kind === 'matched') slots.push(slot.node);
+      }
+      node = node.children?.kind === 'matched' ? node.children.node : undefined;
     }
-    node = node.children?.kind === 'matched' ? node.children.node : undefined;
+  };
+  await visit(root);
+  // The parallel routes the URL fills come after the page: what a modal open
+  // over it says about itself, its title above all, wins while it is open.
+  for (let index = 0; index < slots.length; index += 1) {
+    const slot = slots[index];
+    if (slot !== undefined) await visit(slot);
   }
   return levels;
 }
@@ -543,7 +556,7 @@ async function resolveHead(levels: MetadataLevel[]): Promise<ReactNode> {
 async function rootHead(root: PlanNode): Promise<ReactNode> {
   try {
     return await resolveHead(
-      await metadataLevels({ ...root, children: null }, Promise.resolve({}), false),
+      await metadataLevels({ ...root, children: null, slots: {} }, Promise.resolve({}), false),
     );
   } catch (error) {
     reportServerError(error, 'the root metadata failed while rendering an error page');
