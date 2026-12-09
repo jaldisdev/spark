@@ -24,12 +24,14 @@
 // router should not handle.
 
 import {
+  useCallback,
   useContext,
   useEffect,
   useRef,
   type AnchorHTMLAttributes,
   type MouseEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
 
 import type { SlotName } from './routes.js';
@@ -63,6 +65,8 @@ export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> &
      */
     prefetch?: 'hover' | 'viewport' | false;
     children?: ReactNode;
+    /** The rendered `<a>`, for libraries that manage focus or measure it. */
+    ref?: Ref<HTMLAnchorElement>;
   };
 
 /** Whether the browser should handle this click itself (new tab, download, …). */
@@ -90,9 +94,19 @@ export function Link({
   onClick,
   onMouseEnter,
   children,
+  ref,
   ...rest
 }: LinkProps): ReactNode {
   const anchor = useRef<HTMLAnchorElement>(null);
+  // The link needs the element itself, and so may whoever renders it.
+  const attach = useCallback(
+    (element: HTMLAnchorElement | null) => {
+      anchor.current = element;
+      if (typeof ref === 'function') ref(element);
+      else if (ref !== null && ref !== undefined) ref.current = element;
+    },
+    [ref],
+  );
   const targets = useContext(DismissContext);
   // Without JavaScript, or opened in a new tab, a dismissing link goes where
   // dismissing would without history.
@@ -117,7 +131,7 @@ export function Link({
   return (
     <a
       {...rest}
-      ref={anchor}
+      ref={attach}
       href={href}
       onMouseEnter={(event) => {
         onMouseEnter?.(event);

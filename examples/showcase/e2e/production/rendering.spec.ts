@@ -105,6 +105,11 @@ test('the title follows a navigation that keeps a parallel route', async ({ page
   await expect(page).toHaveTitle('Projects · Spark demo');
 });
 
+test('a ref passed to Link reaches its anchor', async ({ page }) => {
+  await page.goto('/linked');
+  await expect(page.getByText('The ref holds: A')).toBeVisible();
+});
+
 test('a failing page renders the error boundary with a 500', async ({ page }) => {
   const response = await page.goto('/broken');
   expect(response?.status()).toBe(500);
