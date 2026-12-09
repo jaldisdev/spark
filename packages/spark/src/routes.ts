@@ -158,7 +158,8 @@ function layOut(
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- extended by declaration merging
 export interface RouteRegistry {}
 
-type ParamValue = string | number | readonly string[];
+/** What a route parameter holds: text, a number for `int`, or the segments of a catch-all. */
+export type ParamValue = string | number | readonly string[];
 
 type RegisteredPattern = Extract<keyof RouteRegistry, string>;
 

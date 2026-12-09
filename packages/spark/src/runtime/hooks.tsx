@@ -24,7 +24,7 @@
 
 import { useContext, useMemo } from 'react';
 
-import type { RouteParams, RoutePattern, SlotName } from '../routes.js';
+import type { ParamValue, RouteParams, RoutePattern, SlotName } from '../routes.js';
 import type { PageLocation } from './payload.js';
 import {
   dismiss,
@@ -101,10 +101,16 @@ export function useSearchParams(): URLSearchParams {
 
 /**
  * The route parameters of the page on screen. Name the route to type them:
- * `useParams<'/blog/[id:int]'>()` gives `{ id: number }`.
+ * `useParams<'/blog/[id:int]'>()` gives `{ id: number }`. A component shown
+ * under several routes describes the parameters it reads instead, such as
+ * `useParams<{ id?: string }>()`; those are not checked against the routes.
  */
-export function useParams<Pattern extends RoutePattern = RoutePattern>(): RouteParams<Pattern> {
-  return useLocation('useParams()').params as RouteParams<Pattern>;
+export function useParams<
+  Route extends RoutePattern | Record<string, ParamValue | undefined> = RoutePattern,
+>(): Route extends string ? RouteParams<Route> : Route {
+  // The location holds the parameters of whichever route matched; the type
+  // argument is the caller's word for which that is.
+  return useLocation('useParams()').params as Route extends string ? RouteParams<Route> : Route;
 }
 
 /**
