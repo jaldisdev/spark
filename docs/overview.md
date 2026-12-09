@@ -40,6 +40,11 @@ packages publish for web runtimes (the `workerd`, `worker`, `edge-light` and
 whose `browser` build needs one is pointed at its other build with a resolve
 alias or plugin in `vite.config.ts`.
 
+Files in `public/` are served from the root (`public/robots.txt` at
+`/robots.txt`). The build's own files, scripts, styles, fonts and imported
+images, carry a hash in their names and are served from `/.build/`, cached
+for a year as immutable; everything else is revalidated on each use.
+
 ## A first application
 
 ```sh

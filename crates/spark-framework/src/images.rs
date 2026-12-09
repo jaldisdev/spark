@@ -52,7 +52,7 @@ const MAXIMUM_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 /// decodes to a huge bitmap cannot exhaust memory.
 pub const MAXIMUM_PIXELS: u64 = 100_000_000;
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(7);
-const HASHED_PREFIX: &str = "/assets/";
+const HASHED_PREFIX: &str = "/.build/";
 const YEAR: u64 = 365 * 24 * 60 * 60;
 
 /// A format the endpoint reads or writes.

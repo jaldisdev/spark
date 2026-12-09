@@ -18,6 +18,9 @@ The first release.
   and the older `browser` field of `package.json`), since the server runtime loads no installed packages and has no Node
   built-ins; a release's server modules are ES modules whatever the
   application's `package.json` says.
+- The build's hashed files are served from `/.build/`, apart from the
+  application's `public/assets`, which therefore revalidates like other
+  public files.
 - The CLI reads `.env` files into its environment without overriding
   variables already set.
 - Configuration: `environment` lists the variables server JavaScript may

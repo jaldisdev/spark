@@ -53,7 +53,7 @@ test('fetch is cached, shared by concurrent requests and revalidated by tag', as
 test('static files are compressed and cached for good', async ({ page, request }) => {
   await page.goto('/');
   const script = await page
-    .locator('script[type="module"][src^="/assets/"]')
+    .locator('script[type="module"][src^="/.build/"]')
     .first()
     .getAttribute('src');
   expect(script).not.toBeNull();

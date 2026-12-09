@@ -142,7 +142,7 @@ async fn a_missing_bundle_fails_startup() {
 async fn hashed_assets_are_served_as_immutable_files() {
     let (server, base) = start().await;
     let response = client()
-        .get(format!("{base}/assets/app-3f9a.js"))
+        .get(format!("{base}/.build/app-3f9a.js"))
         .send()
         .await
         .expect("the request must work");
@@ -177,8 +177,22 @@ async fn public_files_revalidate_and_unknown_paths_reach_the_application() {
             .contains("must-revalidate")
     );
 
+    // `public/assets` is the application's own, unhashed, so it revalidates like the rest
+    let plain = client()
+        .get(format!("{base}/assets/plain.txt"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(plain.status(), 200);
+    assert!(
+        plain.headers()["cache-control"]
+            .to_str()
+            .expect("ascii")
+            .contains("must-revalidate")
+    );
+
     let missing = client()
-        .get(format!("{base}/assets/nope.js"))
+        .get(format!("{base}/.build/nope.js"))
         .send()
         .await
         .expect("works");

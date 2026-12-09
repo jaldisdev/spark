@@ -152,6 +152,9 @@ function configuration(loaded: LoadedConfig, configFile: string, buildDirectory:
 
 // The Rust server finds the bundle by this layout, so Spark fixes it rather
 // than following the usual Vite output settings.
+/** Where the build's hashed files go, and the URL path they are served from. */
+const BUILT_ASSETS = '.build';
+
 function outputLayout(buildDirectory: string, release: Release): Plugin {
   return {
     name: 'spark:output-layout',
@@ -161,7 +164,11 @@ function outputLayout(buildDirectory: string, release: Release): Plugin {
         command === 'build'
           ? releaseDirectory(buildDirectory, release.id)
           : path.join(buildDirectory, 'production');
-      const environment = (name: string) => ({ build: { outDir: path.join(production, name) } });
+      // Built files are served from `/.build/`, apart from `public/` and its
+      // `assets`; server assets are copied there too, so all agree on it.
+      const environment = (name: string) => ({
+        build: { outDir: path.join(production, name), assetsDir: BUILT_ASSETS },
+      });
       // The server's modules are named `.js` whatever the application's
       // package says about modules, which would otherwise decide between
       // `.js` and `.mjs`; the release's own package.json makes them modules.
@@ -187,6 +194,7 @@ function outputLayout(buildDirectory: string, release: Release): Plugin {
         },
         build: {
           outDir: path.join(production, name),
+          assetsDir: BUILT_ASSETS,
           rollupOptions: {
             output: { entryFileNames: '[name].js', chunkFileNames: 'assets/[name]-[hash].js' },
           },

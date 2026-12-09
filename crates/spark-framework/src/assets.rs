@@ -30,7 +30,7 @@ use crate::compression::{self, Encoding};
 use crate::http::{self as spark_http, Body, Request, Response};
 
 /// Files whose names carry a content hash never change under the same URL.
-const HASHED_PREFIX: &str = "/assets/";
+const HASHED_PREFIX: &str = "/.build/";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 pub(crate) const REVALIDATE: &str = "public, max-age=0, must-revalidate";
 
@@ -233,8 +233,8 @@ mod tests {
             assert_eq!(assets.locate(path), None, "{path:?}");
         }
         assert_eq!(
-            assets.locate("/assets/index-abc.js"),
-            Some(assets.root.join("assets/index-abc.js"))
+            assets.locate("/.build/index-abc.js"),
+            Some(assets.root.join(".build/index-abc.js"))
         );
     }
 }
