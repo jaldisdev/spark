@@ -1,0 +1,5 @@
+# For images that take this checkout as a build context; they build from source
+target/
+**/node_modules/
+**/.build/
+.git/
