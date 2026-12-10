@@ -18,7 +18,7 @@
 //
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
@@ -67,7 +67,7 @@ export function devRunner(options: DevRunnerOptions): Plugin {
   return {
     name: 'spark:dev-runner',
     apply: 'serve',
-    config(userConfig) {
+    async config(userConfig) {
       const environment = {
         resolve: {
           // Spark's runtime cannot load Node packages as they are installed,
@@ -91,7 +91,15 @@ export function devRunner(options: DevRunnerOptions): Plugin {
       };
       const root = path.resolve(userConfig.root ?? process.cwd());
       return {
-        environments: Object.fromEntries(SERVER_ENVIRONMENTS.map((name) => [name, environment])),
+        environments: {
+          ...Object.fromEntries(SERVER_ENVIRONMENTS.map((name) => [name, environment])),
+          // Without entries, the optimizer only learns of a package when the
+          // browser first asks for a module using it, then optimizes again and
+          // the modules already loaded go stale: a first visit to a part of
+          // the app fails to load or reloads. Crawling from every client
+          // module up front settles the packages once, at startup.
+          client: { optimizeDeps: { entries: await clientEntries(root) } },
+        },
         // The development overlay shows files relative to the project.
         define: { __SPARK_DEV_ROOT__: JSON.stringify(root) },
         server: {
@@ -348,4 +356,38 @@ export function devProxy(): Plugin {
       });
     },
   };
+}
+
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const USE_CLIENT = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*['"]use client['"]/;
+
+/**
+ * The application's client modules (those starting with `'use client'`) under
+ * `src`, as patterns for the optimizer relative to `root`.
+ */
+async function clientEntries(root: string): Promise<string[]> {
+  const entries: string[] = [];
+  const visit = async (directory: string): Promise<void> => {
+    let children;
+    try {
+      children = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    for (const child of children) {
+      const file = path.join(directory, child.name);
+      if (child.isDirectory()) {
+        if (child.name !== 'node_modules' && !child.name.startsWith('.')) await visit(file);
+      } else if (SOURCE_FILE.test(child.name) && !TEST_FILE.test(child.name)) {
+        if (USE_CLIENT.test(await readFile(file, 'utf8'))) {
+          // Route folders such as `(group)` and `[id]` are glob syntax
+          entries.push(path.relative(root, file).split(path.sep).join('/').replace(/[()[\]{}*?!]/g, '\\$&'));
+        }
+      }
+    }
+  };
+  await visit(path.join(root, 'src'));
+  return entries.sort();
 }

@@ -542,9 +542,14 @@ function serverEnvironment(): Plugin {
 function serverOnlyModules(): Plugin {
   return {
     name: 'spark:server-only-modules',
-    resolveId(id, importer) {
+    resolveId(id, importer, options) {
       if (!id.startsWith('spark:')) return undefined;
-      if (this.environment.name === 'client') {
+      // The optimizer's crawl from the client modules also follows imports of
+      // server actions, which may use them; those are not bundled for the
+      // browser, so only a real import from client code is refused. Vite
+      // passes `scan` to plugins without declaring it.
+      const scanning = 'scan' in options && options.scan === true;
+      if (this.environment.name === 'client' && !scanning) {
         this.error(
           `'${id}' runs Rust on the server and cannot be imported from client code` +
             (importer === undefined ? '' : ` (imported by ${importer})`),
