@@ -17,19 +17,59 @@
 // limitations under the License.
 //
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use deno_core::{
-    JsRuntime, ModuleCodeString, ModuleSpecifier, OpState, PollEventLoopOptions, RuntimeOptions, v8,
+    Extension, ExtensionFileSource, JsRuntime, ModuleCodeString, ModuleSpecifier, OpState,
+    PollEventLoopOptions, RuntimeOptions, v8,
 };
 use deno_permissions::{PermissionsContainer, RuntimePermissionDescriptorParser};
 
 use crate::bridge::{self, BridgeRequest, Exchanges, PendingResponse, RequestBody};
 use crate::command::{self, Plugins};
 use crate::loader::BundleModuleLoader;
+
+// `EXTENSION_SOURCES`, written by the build script
+include!(concat!(env!("OUT_DIR"), "/extension_sources.rs"));
+
+/// `extensions` with the JavaScript deno_core would read from the source paths
+/// recorded at compile time taken from the binary instead, so a server runs on
+/// machines that never built it.
+fn embedded(extensions: Vec<Extension>) -> Result<Vec<Extension>, RuntimeError> {
+    extensions
+        .into_iter()
+        .map(|mut extension| {
+            for files in [
+                &mut extension.js_files,
+                &mut extension.esm_files,
+                &mut extension.lazy_loaded_esm_files,
+                &mut extension.lazy_loaded_js_files,
+            ] {
+                let replaced = files
+                    .iter()
+                    .map(|file| {
+                        if file.is_runtime_loadable() {
+                            return Ok(file.clone());
+                        }
+                        EXTENSION_SOURCES
+                            .iter()
+                            .find(|(specifier, _)| *specifier == file.specifier)
+                            .map(|(_, code)| {
+                                ExtensionFileSource::new_computed(file.specifier, Arc::from(*code))
+                            })
+                            .ok_or(RuntimeError::ExtensionSource(file.specifier))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                *files = Cow::Owned(replaced);
+            }
+            Ok(extension)
+        })
+        .collect()
+}
 
 deno_core::extension!(
     spark_bootstrap,
@@ -121,6 +161,8 @@ pub enum RuntimeError {
     },
     #[error("'{0}' is not a path the runtime can load")]
     EntryPath(String),
+    #[error("the binary does not embed {0}, which an extension of the runtime needs")]
+    ExtensionSource(&'static str),
     #[error("{0} is not a function")]
     NotAFunction(&'static str),
     #[error("no request handler has been loaded")]
@@ -181,7 +223,7 @@ impl SparkRuntime {
         let mut runtime = JsRuntime::new(RuntimeOptions {
             module_loader: loader.map(|loader| loader as Rc<dyn deno_core::ModuleLoader>),
             create_params,
-            extensions: vec![
+            extensions: embedded(vec![
                 deno_webidl::deno_webidl::init(),
                 deno_web::deno_web::init(
                     Arc::new(deno_web::BlobStore::default()),
@@ -196,7 +238,7 @@ impl SparkRuntime {
                     Environment(settings.environment.clone()),
                     settings.plugins.clone(),
                 ),
-            ],
+            ])?,
             ..Default::default()
         });
 
