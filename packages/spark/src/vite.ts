@@ -544,10 +544,10 @@ function serverOnlyModules(): Plugin {
     name: 'spark:server-only-modules',
     resolveId(id, importer, options) {
       if (!id.startsWith('spark:')) return undefined;
-      // The optimizer's crawl from the client modules also follows imports of
-      // server actions, which may use them; those are not bundled for the
-      // browser, so only a real import from client code is refused. Vite
-      // passes `scan` to plugins without declaring it.
+      // The optimizer's crawl for the client starts at the route files, so it
+      // also passes through server code that uses them; that code is not
+      // bundled for the browser, so only a real import from client code is
+      // refused. Vite passes `scan` to plugins without declaring it.
       const scanning = 'scan' in options && options.scan === true;
       if (this.environment.name === 'client' && !scanning) {
         this.error(
