@@ -30,7 +30,7 @@
 // modules are added to every page's head; a client module renders
 // `mona.styles` itself.
 
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 
 export type FontDisplay = 'auto' | 'block' | 'swap' | 'fallback' | 'optional';
 
@@ -209,8 +209,9 @@ export function defineFont(definition: FontDefinition): Font {
         : { fontWeight: /^\d+$/.test(weight) ? Number(weight) : weight }),
       ...(definition.style === undefined ? {} : { fontStyle: definition.style }),
     },
+    // Keyed, because every registered font's styles are rendered side by side
     styles: (
-      <>
+      <Fragment key={definition.id}>
         {definition.faces
           .filter((face) => face.preload)
           .map((face) => (
@@ -226,7 +227,7 @@ export function defineFont(definition: FontDefinition): Font {
         <style href={`spark-font-${definition.id}`} precedence="spark-fonts">
           {rules}
         </style>
-      </>
+      </Fragment>
     ),
   };
   registered.set(definition.id, font);
