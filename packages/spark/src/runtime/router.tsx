@@ -85,8 +85,15 @@ let currentUrl = '';
 let currentDimensions = '';
 let entryCounter = 0;
 // Entries of earlier documents in the same tab keep their ids in
-// `history.state`, so ids carry this document's own prefix.
-const documentId = typeof crypto === 'undefined' ? '' : crypto.randomUUID().slice(0, 8);
+// `history.state`, so ids carry this document's own prefix. `randomUUID` is
+// missing outside secure contexts, such as a page served over plain HTTP on a
+// LAN address; `getRandomValues` is not.
+const documentId =
+  typeof crypto === 'undefined'
+    ? ''
+    : Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
 let position = 0;
 let bases: Record<string, number> = {};
 let dismissTargets: Record<string, string> = {};
