@@ -40,7 +40,9 @@ import {
   DismissContext,
   navigate,
   prefetch as prefetchPayload,
+  resolveSlot,
 } from './runtime/router.js';
+import { useEnclosingSlots } from './runtime/segments.js';
 
 export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> &
   (
@@ -108,9 +110,12 @@ export function Link({
     [ref],
   );
   const targets = useContext(DismissContext);
+  const enclosing = useEnclosingSlots();
+  const slot = dismiss === undefined ? undefined : enclosing[dismiss];
+  const resolved = dismiss === undefined ? undefined : resolveSlot(dismiss, slot, targets);
   // Without JavaScript, or opened in a new tab, a dismissing link goes where
   // dismissing would without history.
-  const href = given ?? (dismiss === undefined ? undefined : targets[dismiss]) ?? '/';
+  const href = given ?? (resolved === undefined ? undefined : targets[resolved]) ?? '/';
 
   useEffect(() => {
     const element = anchor.current;
@@ -142,7 +147,7 @@ export function Link({
         if (leaveToBrowser(event)) return;
         event.preventDefault();
         if (dismiss !== undefined) {
-          dismissSlot(dismiss, { fallback: href }).catch((error: unknown) => {
+          dismissSlot(dismiss, { fallback: href, enclosing: slot }).catch((error: unknown) => {
             reportError(error);
           });
           return;

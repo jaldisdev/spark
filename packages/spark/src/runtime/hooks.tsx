@@ -34,7 +34,7 @@ import {
   refresh,
   type NavigateOptions,
 } from './router.js';
-import { useSegmentsBelow } from './segments.js';
+import { useEnclosingSlots, useSegmentsBelow } from './segments.js';
 
 export type Router = {
   push(href: string, options?: Pick<NavigateOptions, 'scroll'>): void;
@@ -47,12 +47,13 @@ export type Router = {
   /**
    * Close the parallel route `slot` (a modal, say): back to where it was
    * opened from, or, without that history, to `fallback`, the page's
-   * `background` or its layout's URL.
+   * `background` or its layout's URL. Where layouts at several levels have a
+   * slot of that name, the one the caller is rendered in, else the innermost.
    */
   dismiss(slot: SlotName, options?: { fallback?: string }): void;
 };
 
-const router: Router = {
+const router: Omit<Router, 'dismiss'> = {
   push(href, options = {}) {
     void navigate(href, options);
   },
@@ -71,11 +72,6 @@ const router: Router = {
   prefetch(href) {
     prefetch(href);
   },
-  dismiss(slot, options = {}) {
-    dismiss(slot, options).catch((error: unknown) => {
-      reportError(error);
-    });
-  },
 };
 
 function useLocation(hook: string): PageLocation {
@@ -85,7 +81,18 @@ function useLocation(hook: string): PageLocation {
 }
 
 export function useRouter(): Router {
-  return router;
+  const enclosing = useEnclosingSlots();
+  return useMemo(
+    () => ({
+      ...router,
+      dismiss(slot: SlotName, options: { fallback?: string } = {}) {
+        dismiss(slot, { ...options, enclosing: enclosing[slot] }).catch((error: unknown) => {
+          reportError(error);
+        });
+      },
+    }),
+    [enclosing],
+  );
 }
 
 /** The path of the page on screen, without query or fragment. */

@@ -46,7 +46,7 @@ import type {
   RouterState,
   SegmentPayload,
 } from './payload.js';
-import { DIMENSIONS_HEADER, dimensionsFingerprint } from './payload.js';
+import { DIMENSIONS_HEADER, dimensionsFingerprint, slotId } from './payload.js';
 import {
   leafFile,
   rendersOnFullLoad,
@@ -67,7 +67,7 @@ installDataCache();
 
 const COMPONENT_TYPE = 'text/x-component';
 const ROUTER_STATE_HEADER = 'spark-router-state';
-/** The parallel routes a navigation dismisses, comma-separated. */
+/** The parallel routes a navigation dismisses: their `slotId`s, URI-encoded and comma-separated. */
 const DISMISS_HEADER = 'spark-dismiss';
 const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 const CLIENT_REFERENCE = Symbol.for('react.client.reference');
@@ -207,7 +207,7 @@ type Rendering = {
   replacement: Replacement | undefined;
   /** What fills a layout's `children` the URL leaves empty: a modal's background, by layout. */
   backgrounds: Map<string, PlanSlot>;
-  /** Parallel routes being dismissed, which fall back to their defaults. */
+  /** Parallel routes being dismissed, by `slotId`, which fall back to their defaults. */
   dismissed: ReadonlySet<string>;
 };
 
@@ -331,7 +331,8 @@ async function buildOutlet(
   }
   // On a navigation an outlet the new URL does not address keeps showing
   // what it showed; only a full load, or dismissing it, falls back to the default.
-  if (rendering.client !== undefined && !rendering.dismissed.has(name)) return { kind: 'keep' };
+  if (rendering.client !== undefined && !rendering.dismissed.has(slotId(segmentKey(owner), name)))
+    return { kind: 'keep' };
   const Default = await component(slot.default ?? undefined);
   if (Default === undefined) return { kind: 'empty' };
   // A default stands in at its owner's level, so it sees the owner's parameters.
@@ -396,13 +397,14 @@ async function openSlots(
         );
       }
       const owner = pathTo(plan.root, segmentKey(node)) ?? [];
+      const id = slotId(segmentKey(node), name);
       if (declared === undefined) {
-        dismiss[name] = urlOf(owner);
+        dismiss[id] = urlOf(owner);
         continue;
       }
       // `href` fills the pattern's parameters from those of the URL.
       const target = href(declared as never, params as never);
-      dismiss[name] = target;
+      dismiss[id] = target;
       if (node.children?.kind !== 'unmatched') continue;
       const ownerKey = segmentKey(node);
       // In the tree this page is from, which `host` names unless it is the default
@@ -603,6 +605,21 @@ function readRouterState(request: Request): RouterState | undefined {
     // A state the server cannot read only costs a full render.
     return undefined;
   }
+}
+
+function readDismissed(request: Request): Set<string> {
+  const header = request.headers.get(DISMISS_HEADER) ?? '';
+  const dismissed = new Set<string>();
+  for (const encoded of header.split(',')) {
+    if (encoded === '') continue;
+    try {
+      dismissed.add(decodeURIComponent(encoded));
+    } catch {
+      // A slot the server cannot read stays open, as without the header.
+      continue;
+    }
+  }
+  return dismissed;
 }
 
 /** The page's root segment, carrying the page's head. */
@@ -1031,11 +1048,7 @@ async function respond(
         (request.headers.get(DIMENSIONS_HEADER) ?? '') !== dimensionsFingerprint(store.dimensions)),
     replacement: undefined,
     backgrounds: new Map(),
-    dismissed: new Set(
-      wantsComponents
-        ? (request.headers.get(DISMISS_HEADER) ?? '').split(',').filter((name) => name !== '')
-        : [],
-    ),
+    dismissed: wantsComponents ? readDismissed(request) : new Set(),
   };
   const slotsOpen = plan === null ? undefined : await openSlots(plan);
   if (slotsOpen !== undefined) rendering.backgrounds = slotsOpen.backgrounds;

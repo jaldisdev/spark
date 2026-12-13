@@ -52,6 +52,29 @@ export type OutletPayload =
   | { kind: 'keep' }
   | { kind: 'empty' };
 
+/**
+ * A parallel route: the key of the layout segment holding it and its name.
+ * Layouts at different levels may each have a slot of the same name, such
+ * as an application-wide `@modal` and a nested one.
+ */
+export function slotId(owner: string, name: string): string {
+  return `${owner}>${name}`;
+}
+
+export function slotName(id: string): string {
+  return id.slice(id.lastIndexOf('>') + 1);
+}
+
+/**
+ * The innermost of the slots `ids` named `name`. Every list of open slots
+ * names a layout's slots before those of the layouts nested in them.
+ */
+export function innermostSlot(ids: Iterable<string>, name: string): string | undefined {
+  let found: string | undefined;
+  for (const id of ids) if (slotName(id) === name) found = id;
+  return found;
+}
+
 /** What a server action returned, or why it did not. */
 export type ActionResult =
   | { ok: true; value: unknown }
@@ -77,6 +100,7 @@ export type Payload = {
   /**
    * Where dismissing each parallel route the URL fills leads when there is
    * no history to go back to: the page's `background`, or its layout's URL.
+   * Keyed by `slotId`.
    */
   dismiss?: Record<string, string>;
 };

@@ -104,3 +104,35 @@ test('an open modal names the page, and closing it names the page behind again',
   await expect(dialog(page)).toBeHidden();
   await expect(page).toHaveTitle('Projects · Spark demo');
 });
+
+test('a nested slot sharing an outer slot’s name closes back to where it was opened', async ({
+  page,
+}) => {
+  await page.goto('/');
+  // The workspace's dialog slot opens its empty projects page from here, and
+  // is kept while the project's own dialog slot opens.
+  await page.getByRole('link', { name: 'Projects' }).click();
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  await page.getByRole('link', { name: 'Spark' }).click();
+  await expect(page.getByRole('heading', { name: 'Project spark' })).toBeVisible();
+  const members = page.locator('#members');
+
+  for (const close of [
+    page.getByRole('link', { name: 'Close' }),
+    page.getByRole('button', { name: 'Dismiss' }),
+  ]) {
+    await page.getByRole('link', { name: 'Members' }).click();
+    await expect(members).toBeVisible();
+    await close.click();
+    await expect(members).toBeHidden();
+    await expect(page).toHaveURL('/projects/spark');
+  }
+});
+
+test('a nested slot opened directly closes to its layout', async ({ page }) => {
+  await page.goto('/projects/spark/members');
+  await expect(page.locator('#members')).toBeVisible();
+  await page.getByRole('link', { name: 'Close' }).click();
+  await expect(page.locator('#members')).toBeHidden();
+  await expect(page).toHaveURL('/projects/spark');
+});

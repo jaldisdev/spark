@@ -24,8 +24,10 @@ import { createContext, startTransition, useEffect, useState, type ReactNode } f
 
 import {
   DIMENSIONS_HEADER,
+  innermostSlot,
   mergePayload,
   routerState,
+  slotId,
   type PageLocation,
   type Payload,
   type RouterState,
@@ -42,7 +44,7 @@ export type NavigateOptions = {
   replace?: boolean;
   /** Scroll to the top (or to the URL's fragment) afterwards. Default true. */
   scroll?: boolean;
-  /** Parallel routes to close: they show their defaults instead of being kept. */
+  /** Parallel routes to close, by `slotId`: they show their defaults instead of being kept. */
   dismiss?: string[];
 };
 
@@ -56,7 +58,7 @@ type Location = {
 /** Where the page is; provided by `App` for the navigation hooks. */
 export const LocationContext = createContext<PageLocation | null>(null);
 
-/** Where dismissing each open parallel route leads without history, for `<Link dismiss>`. */
+/** Where dismissing each open parallel route (by `slotId`) leads without history, for `<Link dismiss>`. */
 export const DismissContext = createContext<Record<string, string>>({});
 
 type Shown = {
@@ -67,8 +69,8 @@ type Shown = {
 
 /**
  * What the router keeps in each history entry: the entry's id, its position
- * in the tab's history, and for each open parallel route the position of
- * the entry it was opened from, where it was closed.
+ * in the tab's history, and for each open parallel route (by `slotId`) the
+ * position of the entry it was opened from, where it was closed.
  */
 type EntryState = { spark: string; position: number; bases: Record<string, number> };
 
@@ -202,15 +204,18 @@ function readEntryState(state: unknown): EntryState | undefined {
 function openSlots(root: SegmentPayload): Map<string, string> {
   const open = new Map<string, string>();
   const visit = (segment: SegmentPayload): void => {
-    for (const [name, outlet] of Object.entries(segment.outlets)) {
-      if (outlet.kind !== 'segment') continue;
+    const filled = Object.entries(segment.outlets).flatMap(([name, outlet]) =>
+      outlet.kind === 'segment' ? [{ name, segment: outlet.segment }] : [],
+    );
+    // A layout's slots come before those nested below it, for `innermostSlot`.
+    for (const { name, segment: held } of filled) {
+      if (name === 'children') continue;
       // The slot's own segment is the same for all its routes; which one it
       // shows is the segment below it.
-      const below = outlet.segment.outlets['children'];
-      if (name !== 'children')
-        open.set(name, below?.kind === 'segment' ? below.segment.key : outlet.segment.key);
-      visit(outlet.segment);
+      const below = held.outlets['children'];
+      open.set(slotId(segment.key, name), below?.kind === 'segment' ? below.segment.key : held.key);
     }
+    for (const { segment: held } of filled) visit(held);
   };
   visit(root);
   return open;
@@ -302,7 +307,8 @@ async function requestPayload(
   if (prefetching) headers['spark-prefetch'] = '1';
   if (state !== '') headers['spark-router-state'] = state;
   if (refresh) headers['spark-refresh'] = '1';
-  if (dismissed.length > 0) headers[DISMISS_HEADER] = dismissed.join(',');
+  if (dismissed.length > 0)
+    headers[DISMISS_HEADER] = dismissed.map((slot) => encodeURIComponent(slot)).join(',');
   if (currentDimensions !== '') headers[DIMENSIONS_HEADER] = currentDimensions;
   const response = await fetch(url, { headers, credentials: 'same-origin' });
   // React's result is a thenable whose `then` does not chain, so it is
@@ -393,25 +399,50 @@ async function restore(state: unknown): Promise<void> {
 }
 
 /**
- * Close the parallel route `slot`, such as a modal. When this tab's history
+ * The open parallel route named `name` a caller means: the one it is
+ * rendered in (`enclosing`, from `useEnclosingSlots`), or else the innermost
+ * open one of that name.
+ */
+export function resolveSlot(
+  name: string,
+  enclosing: string | undefined,
+  targets: Readonly<Record<string, string>> = dismissTargets,
+): string | undefined {
+  if (enclosing !== undefined) return enclosing;
+  // Before the browser has a page, during server rendering, the targets the
+  // payload carries name the open routes.
+  return current === undefined
+    ? innermostSlot(Object.keys(targets), name)
+    : innermostSlot(openSlots(current).keys(), name);
+}
+
+/**
+ * Close the parallel route `name`, such as a modal. When this tab's history
  * holds the entry it was opened from, go back there, past any steps taken
  * inside it. Otherwise (the page was opened with it, in a new tab or from a
  * link) replace the entry with `fallback`, or the page's background, or the
  * URL of the layout that holds the route.
+ *
+ * `enclosing` is the `slotId` of the route named `name` the caller is
+ * rendered in, for when layouts at several levels have a slot of that name.
  */
-export async function dismiss(slot: string, options: { fallback?: string } = {}): Promise<void> {
-  const base = bases[slot];
+export async function dismiss(
+  name: string,
+  options: { fallback?: string | undefined; enclosing?: string | undefined } = {},
+): Promise<void> {
+  const slot = resolveSlot(name, options.enclosing);
+  const base = slot === undefined ? undefined : bases[slot];
   if (base !== undefined && base < position) {
     window.history.go(base - position);
     return;
   }
-  const target = options.fallback ?? dismissTargets[slot];
+  const target = options.fallback ?? (slot === undefined ? undefined : dismissTargets[slot]);
   if (target === undefined) {
     throw new Error(
-      `dismiss('${slot}'): no such parallel route is open, and no fallback was given`,
+      `dismiss('${name}'): no such parallel route is open, and no fallback was given`,
     );
   }
-  await navigate(target, { replace: true, dismiss: [slot] });
+  await navigate(target, { replace: true, dismiss: slot === undefined ? [] : [slot] });
 }
 
 /** Load `href`'s payload ahead of a likely navigation. */

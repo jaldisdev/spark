@@ -26,7 +26,7 @@ export default function Projects() {
   return (
     <>
       <h1>Projects</h1>
-      <Link href="/preferences">Preferences</Link>
+      <Link href="/preferences">Preferences</Link> <Link href="/projects/spark">Spark</Link>
     </>
   );
 }

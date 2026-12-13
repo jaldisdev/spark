@@ -24,15 +24,27 @@ import {
   createContext,
   Fragment,
   useContext,
+  useMemo,
   type ComponentType,
   type ReactNode,
 } from 'react';
 
 import { interruptOf } from '../interrupts.js';
 
-import type { OutletPayload, SegmentPayload } from './payload.js';
+import { slotId, type OutletPayload, type SegmentPayload } from './payload.js';
 
 const SegmentContext = createContext<SegmentPayload | null>(null);
+
+/** For each slot name, the `slotId` of the nearest parallel route of that name rendering this. */
+const SlotContext = createContext<Readonly<Record<string, string>>>({});
+
+/**
+ * The parallel routes the caller is rendered in, so that dismissing a slot
+ * by name closes the one it is in rather than another of the same name.
+ */
+export function useEnclosingSlots(): Readonly<Record<string, string>> {
+  return useContext(SlotContext);
+}
 
 // How a redirect caught while rendering is followed: the router replaces this
 // with a client navigation once it runs.
@@ -86,11 +98,22 @@ export function SegmentRoot({ root }: { root: SegmentPayload }): ReactNode {
 export function Outlet({ name }: { name: string }): ReactNode {
   const parent = useContext(SegmentContext);
   const page = useContext(HeadContext);
+  const enclosing = useContext(SlotContext);
+  const owner = parent?.key;
+  const slots = useMemo(
+    () =>
+      name === 'children' || owner === undefined
+        ? enclosing
+        : { ...enclosing, [name]: slotId(owner, name) },
+    [enclosing, name, owner],
+  );
   const head = name === 'children' && page !== null && page.owner === parent ? page.head : null;
   return (
     <>
       {head}
-      <OutletContent outlet={parent?.outlets[name]} />
+      <SlotContext.Provider value={slots}>
+        <OutletContent outlet={parent?.outlets[name]} />
+      </SlotContext.Provider>
     </>
   );
 }

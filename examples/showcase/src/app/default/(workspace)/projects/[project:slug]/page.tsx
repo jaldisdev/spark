@@ -17,9 +17,15 @@
 // limitations under the License.
 //
 
+import { Link } from '@jaldis/spark/link';
 import type { PageProps } from '@jaldis/spark/routes';
 
 export default async function Project({ params }: PageProps<'/projects/[project:slug]'>) {
   const { project } = await params;
-  return <h1>Project {project}</h1>;
+  return (
+    <>
+      <h1>Project {project}</h1>
+      <Link href={`/projects/${project}/members`}>Members</Link>
+    </>
+  );
 }

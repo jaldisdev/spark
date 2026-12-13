@@ -106,7 +106,11 @@ export function DialogActions() {
   instead. A dismissing link's `href` is where it leads without JavaScript or
   in a new tab.
 
-`dismiss` takes the slot's name without the `@` (`@dialog` is `'dialog'`). With
+`dismiss` takes the slot's name without the `@` (`@dialog` is `'dialog'`).
+Layouts at different levels may each have a slot of the same name, such as an
+application-wide `@dialog` and one in a nested layout: dismissing closes the
+one the link or the `useRouter()` caller is rendered in, or, called from
+outside both, the innermost one open. With
 the generated route types included, it is checked against the application's
 slots (`SlotName` from `@jaldis/spark/routes`), so a misspelt name fails to
 compile.
