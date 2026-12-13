@@ -63,7 +63,14 @@ jobs:
   e2e:
     name: End to end
     runs-on: ubuntu-latest
+    env:
+      # The showcase is compiled twice, for production and for `spark dev`;
+      # both link V8.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
+      # SDKs the runner image carries and this job never uses
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -76,6 +83,9 @@ jobs:
       - run: pnpm --filter @jaldis/spark build
       # Builds the showcase's server binary with Cargo, and its types.
       - run: pnpm --filter @jaldis/spark-showcase build
+      # The debug binary `spark dev` runs, compiled ahead so the dev server
+      # starts within Playwright's wait for it
+      - run: cargo build --locked -p spark-example-showcase
       - run: pnpm --filter @jaldis/spark-showcase typecheck
       - run: pnpm eslint examples
       - run: pnpm --filter @jaldis/spark-showcase exec playwright install --with-deps chromium
