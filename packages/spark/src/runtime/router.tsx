@@ -291,8 +291,11 @@ async function requestPayload(
   state: string,
   refresh = false,
   dismissed: readonly string[] = [],
+  prefetching = false,
 ): Promise<{ payload: Payload; url: string }> {
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
+  // Only for the development server's request log, which leaves prefetches out.
+  if (prefetching) headers['spark-prefetch'] = '1';
   if (state !== '') headers['spark-router-state'] = state;
   if (refresh) headers['spark-refresh'] = '1';
   if (dismissed.length > 0) headers[DISMISS_HEADER] = dismissed.join(',');
@@ -414,7 +417,9 @@ export function prefetch(href: string): void {
   const state = encodedState();
   if (isFresh(prefetched.get(target.href), state)) return;
   const dimensions = currentDimensions;
-  const payload = requestPayload(target.href, state).then((result) => result.payload);
+  const payload = requestPayload(target.href, state, false, [], true).then(
+    (result) => result.payload,
+  );
   // A failed prefetch is simply not used; the navigation fetches again.
   payload.catch(() => prefetched.delete(target.href));
   prefetched.set(target.href, { state, dimensions, at: Date.now(), payload });

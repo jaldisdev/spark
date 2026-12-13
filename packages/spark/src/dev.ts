@@ -34,6 +34,8 @@ import {
   type ViteDevServer,
 } from 'vite';
 
+import { requestLine } from './terminal.js';
+
 const SERVER_ENVIRONMENTS = ['rsc', 'ssr'] as const;
 const INVOKE_PREFIX = '/__spark/environments/';
 const VERSION_PATH = '/__spark/version';
@@ -302,7 +304,34 @@ async function servedByVite(server: ViteDevServer, pathname: string): Promise<bo
 const RESTARTING = `<!DOCTYPE html><html><head><meta http-equiv="refresh" content="1"><title>Starting</title></head>
 <body style="font-family: system-ui; padding: 2rem">The Spark server is starting; this page reloads by itself.</body></html>`;
 
+/** What a request to the server was, for the log. */
+function requestKind(request: IncomingMessage): 'page' | 'navigation' | 'action' | 'fetch' {
+  const accept = request.headers.accept ?? '';
+  if (request.headers['spark-action'] !== undefined) return 'action';
+  if (accept.includes('text/x-component')) return 'navigation';
+  if (accept.includes('text/html')) return 'page';
+  return 'fetch';
+}
+
 function proxy(backend: URL, request: IncomingMessage, response: ServerResponse): void {
+  const started = performance.now();
+  // Prefetches would drown out the navigations they prepare.
+  if (request.headers['spark-prefetch'] === undefined) {
+    response.once('finish', () => {
+      const kind = requestKind(request);
+      // A page's own requests for data would bury the pages; only failures show
+      if (kind === 'fetch' && response.statusCode < 400) return;
+      console.log(
+        requestLine({
+          method: request.method ?? 'GET',
+          path: request.url ?? '/',
+          status: response.statusCode,
+          milliseconds: performance.now() - started,
+          ...(kind === 'page' ? {} : { kind }),
+        }),
+      );
+    });
+  }
   const forwarded = httpRequest(
     {
       hostname: backend.hostname,

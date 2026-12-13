@@ -29,8 +29,18 @@ from Vite.
   running.
 - Errors appear in the [development overlay](errors.md#the-development-overlay).
 - The data cache is off.
+- It shows where it answers (`Local`, and `Network` when Vite listens beyond
+  the loopback) and which `.env` files it read, then logs each page load,
+  navigation and action with its status and time; other requests only when
+  they fail.
+- The server's own logs show warnings and errors only; set `RUST_LOG` (for
+  example `RUST_LOG=info`) to see more.
 
 ## `spark build`
+
+```sh
+spark build [--verbose]
+```
 
 Builds a release into `.build/releases/<id>/`:
 
@@ -50,6 +60,15 @@ checks the route tree as the server would, and prerenders the pages that ask
 for it. Only a complete, valid release
 becomes current: `.build/production` is switched to it atomically, and a
 failed build is removed. The five newest releases are kept.
+
+The build lists its steps (bundling, compiling, checking the routes,
+prerendering) up front and ticks them off with their durations, then shows the
+routes and the release. What the tools print along the way is shown only for a
+step that fails; warnings are listed after the steps, one line per kind. The
+routes follow, each marked as prerendered (`○`), prerendered for some of its
+parameters (`●`) or rendered on demand (`ƒ`), with the middleware.
+`--verbose` prints everything as it comes. Without a terminal, in CI for
+example, each step is a line once it is done.
 
 `.build/types/routes.d.ts` (the typed routes) and `.build/dev/` belong to
 development; `.build/` as a whole is not committed.
@@ -104,7 +123,7 @@ token, and nothing the public can reach.
 ## `spark routes`
 
 ```sh
-spark routes [--directory <release>] [--check]
+spark routes [--directory <release>] [--check | --json]
 ```
 
 Lists the routes of the current release in the order they are matched:
@@ -118,6 +137,7 @@ docs.localhost  /                         page          docs/page.tsx
 *               /blog/[slug:slug]         page          default/blog/[slug:slug]/page.tsx
 ```
 
+`--json` lists the same as an array of `{ host, url, kind, file, rust }`.
 `--check` only validates the tree; `spark build` runs it before publishing a
 release.
 

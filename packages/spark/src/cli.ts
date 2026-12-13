@@ -23,16 +23,18 @@
 // `start` and anything else not handled here goes to the server binary.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { watch } from 'node:fs';
-import { access, copyFile, mkdir, rm } from 'node:fs/promises';
+import { existsSync, watch } from 'node:fs';
+import { access, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
+import { styleText } from 'node:util';
 
-import { createBuilder, createServer, loadEnv, type ViteDevServer } from 'vite';
+import { createBuilder, createServer, loadEnv, type Logger, type ViteDevServer } from 'vite';
 
 import { DEV_BACKEND_VARIABLE } from './dev.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
+import { COLOUR_CODE, duration, Progress, type Step } from './terminal.js';
 
 const USAGE = `Usage: spark <command> [options]
 
@@ -41,6 +43,7 @@ Commands:
            which restarts when routes or native code change.
   build    Build the application into .build/production. With a Cargo.toml,
            its native code is compiled into the server binary as well.
+           --verbose prints everything the tools print along the way.
   start    Serve the production build (see spark start --help).
   rules    Apply spark.config's rules to a request (used by spark/testing).
   types    Write declarations for the modules native code provides.
@@ -63,20 +66,43 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Run a command with the terminal attached and resolve with its output if asked. */
+/**
+ * Run a command and resolve with its output if asked. Within a `step`, what it
+ * prints belongs to the step, and each line of it is handed to `onLine`;
+ * otherwise the terminal is attached.
+ */
 function run(
   command: string,
   arguments_: readonly string[],
-  options: { cwd: string; capture?: boolean; env?: Record<string, string> },
+  options: {
+    cwd: string;
+    capture?: boolean;
+    env?: Record<string, string>;
+    step?: Step;
+    onLine?: (line: string) => void;
+  },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
+    const step = options.step;
+    const piped = step === undefined ? 'inherit' : 'pipe';
     const child = spawn(command, arguments_, {
       cwd: options.cwd,
       env: options.env === undefined ? process.env : { ...process.env, ...options.env },
-      stdio: ['inherit', options.capture === true ? 'pipe' : 'inherit', 'inherit'],
+      stdio: ['inherit', options.capture === true ? 'pipe' : piped, piped],
     });
     const output: Buffer[] = [];
-    child.stdout?.on('data', (chunk: Buffer) => output.push(chunk));
+    const forward = (chunk: Buffer): void => {
+      if (step === undefined) return;
+      const text = chunk.toString('utf8');
+      step.record(text);
+      if (options.onLine !== undefined)
+        for (const line of text.split(/\r?\n|\r/)) options.onLine(line);
+    };
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (options.capture === true) output.push(chunk);
+      else forward(chunk);
+    });
+    child.stderr?.on('data', forward);
     child.on('error', (error) => {
       reject(new CommandFailed(`${command} could not be started`, { cause: error }));
     });
@@ -107,15 +133,26 @@ const WATCHED_SOURCES = [
   'middleware.rs',
 ];
 
-/** Build the native code with Cargo. */
-async function cargoBuild(root: string, profile: 'release' | 'debug'): Promise<void> {
+/** Build the native code with Cargo, naming the crate being compiled as the step's detail. */
+async function cargoBuild(root: string, profile: 'release' | 'debug', step: Step): Promise<void> {
   const present: string[] = [];
   for (const source of WATCHED_SOURCES) {
     if (await exists(path.join(root, 'src', source))) present.push(source);
   }
   await run('cargo', profile === 'release' ? ['build', '--release'] : ['build'], {
     cwd: root,
-    env: { SPARK_SOURCE_LAYOUT: present.join(',') },
+    env: {
+      SPARK_SOURCE_LAYOUT: present.join(','),
+      // The output is shown later if at all, so it keeps its colours but not
+      // Cargo's progress bar, which only makes sense on a live terminal.
+      CARGO_TERM_COLOR: process.stdout.isTTY ? 'always' : 'never',
+      CARGO_TERM_PROGRESS_WHEN: 'never',
+    },
+    step,
+    onLine: (line) => {
+      const compiling = /^\s*Compiling\s+(\S+)/.exec(line.replace(COLOUR_CODE, ''));
+      if (compiling?.[1] !== undefined) step.detail(compiling[1]);
+    },
   });
 }
 
@@ -181,45 +218,256 @@ function prebuiltBinary(): string | undefined {
   }
 }
 
-async function build(root: string): Promise<void> {
+/** This package's version, for the CLI's heading. */
+async function version(): Promise<string> {
+  const manifest = JSON.parse(
+    await readFile(new URL('../package.json', import.meta.url), 'utf8'),
+  ) as { version?: unknown };
+  return typeof manifest.version === 'string' ? manifest.version : 'unknown';
+}
+
+/** Vite's messages as part of a step: its file listing is kept, its warnings listed. */
+function stepLogger(step: Step): Logger {
+  const warnedOnce = new Set<string>();
+  const logger: Logger = {
+    hasWarned: false,
+    info: (message) => {
+      step.record(`${message}\n`);
+    },
+    warn: (message) => {
+      logger.hasWarned = true;
+      step.warn(message);
+    },
+    warnOnce: (message) => {
+      if (warnedOnce.has(message)) return;
+      warnedOnce.add(message);
+      logger.warn(message);
+    },
+    error: (message) => {
+      step.record(`${message}\n`);
+    },
+    clearScreen: () => {},
+    hasErrorLogged: () => false,
+  };
+  return logger;
+}
+
+/** A route as `spark routes --json` lists it. */
+type ListedRoute = { host: string; url: string; kind: string; file: string; rust: boolean };
+
+/** A page the build prerendered, as its manifest records it. */
+type PrerenderedPage = { path: string; host?: string };
+
+function isListedRoute(value: unknown): value is ListedRoute {
+  if (typeof value !== 'object' || value === null) return false;
+  const route = value as Record<string, unknown>;
+  return (
+    typeof route['host'] === 'string' &&
+    typeof route['url'] === 'string' &&
+    typeof route['kind'] === 'string' &&
+    typeof route['file'] === 'string' &&
+    typeof route['rust'] === 'boolean'
+  );
+}
+
+/** The pages a release has prerendered; none when it has no manifest. */
+async function prerenderedPages(release: string): Promise<PrerenderedPage[]> {
+  let text: string;
+  try {
+    text = await readFile(path.join(release, 'prerendered/manifest.json'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const listed = JSON.parse(text) as unknown;
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null) return [];
+    const { path: page, host } = entry as Record<string, unknown>;
+    if (typeof page !== 'string') return [];
+    return [typeof host === 'string' ? { path: page, host } : { path: page }];
+  });
+}
+
+/** Whether the URL pattern `pattern` (`/blog/[slug]`, `/docs/[...rest]`) covers `page`. */
+function covers(pattern: string, page: string): boolean {
+  const segments = pattern.split('/').filter((segment) => segment !== '');
+  const expression = segments
+    .map((segment) => {
+      if (/^\[\[\.\.\..+\]\]$/.test(segment)) return '(?:/.*)?';
+      if (/^\[\.\.\..+\]$/.test(segment)) return '/.+';
+      if (/^\[.+\]$/.test(segment)) return '/[^/]+';
+      return `/${segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
+    })
+    .join('');
+  return new RegExp(`^${expression === '' ? '/' : expression}$`).test(page === '' ? '/' : page);
+}
+
+/**
+ * The release's routes, by host, each marked by how it is served: prerendered
+ * as it is, prerendered for some of its parameters, or rendered on demand.
+ */
+function printRoutes(
+  progress: Progress,
+  globalMiddleware: string | undefined,
+  routes: readonly ListedRoute[],
+  pages: readonly PrerenderedPage[],
+): void {
+  const served = routes.filter((route) => route.kind !== 'middleware');
+  const hosts = [...new Set(served.map((route) => route.host))];
+  const marks = { prerendered: false, someParameters: false, onDemand: false };
+  for (const host of hosts) {
+    // A parallel route answers the same URL as the page beside it: listed once
+    const own = served.filter(
+      (route, index) =>
+        route.host === host &&
+        served.findIndex(
+          (other) => other.host === host && other.url === route.url && other.kind === route.kind,
+        ) === index,
+    );
+    const forHost = pages.filter(
+      (page) => (page.host ?? '*') === host || host.split(',').includes(page.host ?? ''),
+    );
+    progress.line(
+      progress.style('bold', host === '*' || hosts.length === 1 ? 'Route' : `Route (${host})`),
+    );
+    own.forEach((route, index) => {
+      const covered = forHost.filter((page) => covers(route.url, page.path));
+      const exact = covered.some((page) => page.path === route.url);
+      let mark: string;
+      if (route.kind === 'page' && exact) {
+        mark = '○';
+        marks.prerendered = true;
+      } else if (route.kind === 'page' && covered.length > 0) {
+        mark = '●';
+        marks.someParameters = true;
+      } else {
+        mark = 'ƒ';
+        marks.onDemand = true;
+      }
+      const branch =
+        own.length === 1 ? '─' : index === 0 ? '┌' : index === own.length - 1 ? '└' : '├';
+      const notes = [route.kind === 'route' ? 'route handler' : '', route.rust ? 'Rust' : '']
+        .filter(Boolean)
+        .join(', ');
+      progress.line(
+        `${progress.style('dim', branch)} ${mark} ${route.url}${notes === '' ? '' : progress.style('dim', ` (${notes})`)}`,
+      );
+    });
+    progress.line();
+  }
+  const middleware = [
+    ...(globalMiddleware === undefined ? [] : [globalMiddleware]),
+    ...routes.filter((route) => route.kind === 'middleware').map((route) => route.file),
+  ];
+  if (middleware.length > 0) {
+    progress.line(`ƒ Middleware ${progress.style('dim', `(${middleware.join(', ')})`)}`);
+    progress.line();
+  }
+  const legend: [boolean, string, string][] = [
+    [marks.prerendered, '○', 'prerendered at build time'],
+    [marks.someParameters, '●', 'prerendered for some of its parameters, the rest on demand'],
+    [marks.onDemand || middleware.length > 0, 'ƒ', 'rendered on demand'],
+  ];
+  for (const [shown, mark, meaning] of legend) {
+    if (shown) progress.line(`${mark}  ${progress.style('dim', meaning)}`);
+  }
+}
+
+async function build(root: string, verbose: boolean): Promise<void> {
+  const progress = new Progress({ verbose });
+  progress.heading(await version(), 'build');
+  environmentFacts(progress, root, 'production');
+  progress.line();
+  const started = performance.now();
   // The release is published only when everything is in it, so a server
   // starting meanwhile never finds a release without its binary.
   const id = newReleaseId();
   process.env[RELEASE_VARIABLE] = id;
   const buildDirectory = path.join(root, '.build');
   const release = releaseDirectory(buildDirectory, id);
+  const native = await exists(path.join(root, 'Cargo.toml'));
+  const ownServer = path.join(release, APPLICATION_SERVER);
+  // The application's own binary once compiled, else one named by hand
+  const checker = native ? ownServer : process.env['SPARK_BINARY'];
+  progress.begin([
+    'Bundling the application',
+    ...(native ? ['Compiling the native code'] : []),
+    'Checking the routes',
+    'Prerendering pages',
+  ]);
   try {
-    const builder = await createBuilder({ root });
-    await builder.buildApp();
-    if (await exists(path.join(root, 'Cargo.toml'))) {
-      console.log('spark: compiling the native code');
-      await cargoBuild(root, 'release');
-      const target = path.join(release, APPLICATION_SERVER);
-      await mkdir(path.dirname(target), { recursive: true });
-      await copyFile(await nativeBinary(root, 'release'), target);
-      await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
-        cwd: root,
+    await progress.step('Bundling the application', async (step) => {
+      const builder = await createBuilder({
+        root,
+        customLogger: stepLogger(step),
+        // Below `warn`, the bundler's own reporter writes its progress to the
+        // terminal from native code, past any capture, through the step list.
+        logLevel: verbose ? 'info' : 'warn',
+      });
+      await builder.buildApp();
+    });
+    if (native) {
+      await progress.step('Compiling the native code', async (step) => {
+        await cargoBuild(root, 'release', step);
+        step.detail('');
+        const target = path.join(release, APPLICATION_SERVER);
+        await mkdir(path.dirname(target), { recursive: true });
+        await copyFile(await nativeBinary(root, 'release'), target);
+        await run(target, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
+          cwd: root,
+          step,
+        });
       });
     }
     // A tree the server would refuse never becomes the current release.
-    const ownServer = path.join(release, APPLICATION_SERVER);
-    const checker = (await exists(ownServer)) ? ownServer : process.env['SPARK_BINARY'];
     if (checker === undefined) {
-      console.log(
-        'spark: no server binary to check the route tree and prerender pages with (set SPARK_BINARY)',
-      );
+      progress.skip('Checking the routes', 'no server binary (set SPARK_BINARY)');
+      progress.skip('Prerendering pages', 'no server binary (set SPARK_BINARY)');
     } else {
-      await run(checker, ['routes', '--check', '--directory', release], { cwd: root });
+      await progress.step('Checking the routes', async (step) => {
+        await run(checker, ['routes', '--check', '--directory', release], { cwd: root, step });
+      });
       // Pages with `export const prerender = true`, rendered by the release's
       // own server so they come out exactly as it would render them.
-      await run(checker, ['prerender', '--directory', release], { cwd: root });
+      await progress.step(
+        'Prerendering pages',
+        async (step) => {
+          await run(checker, ['prerender', '--directory', release], { cwd: root, step });
+          return (await prerenderedPages(release)).length;
+        },
+        (count) => (count === 0 ? 'none' : `${String(count)} page${count === 1 ? '' : 's'}`),
+      );
     }
   } catch (error) {
+    progress.end();
     await rm(release, { recursive: true, force: true });
     throw error;
   }
+  progress.end();
   await publishRelease(buildDirectory, id);
-  console.log(`spark: release ${id} is current`);
+
+  progress.line();
+  if (checker !== undefined) {
+    const listed = JSON.parse(
+      await run(checker, ['routes', '--json', '--directory', release], {
+        cwd: root,
+        capture: true,
+      }),
+    ) as unknown;
+    const routes = Array.isArray(listed) ? listed.filter(isListedRoute) : [];
+    const global = ['ts', 'tsx', 'js', 'rs']
+      .map((extension) => `src/middleware.${extension}`)
+      .find((file) => existsSync(path.join(root, file)));
+    printRoutes(progress, global, routes, await prerenderedPages(release));
+    progress.line();
+  }
+  progress.line(
+    `${progress.style('dim', 'Release')} ${id} ${progress.style('dim', '→ .build/production')}`,
+  );
+  progress.line(
+    `${progress.style('green', '✓')} Built in ${duration(performance.now() - started)}`,
+  );
 }
 
 /** A port nothing listens on yet, for the server behind Vite. */
@@ -267,27 +515,45 @@ function changesRouteTree(file: string, root: string): boolean {
 }
 
 async function dev(root: string, arguments_: readonly string[]): Promise<void> {
+  const progress = new Progress();
+  progress.heading(await version(), 'dev');
+  const started = performance.now();
   const native = await exists(path.join(root, 'Cargo.toml'));
   const backendPort = await freePort();
   process.env[DEV_BACKEND_VARIABLE] = `http://127.0.0.1:${String(backendPort)}`;
 
   const compile = async (): Promise<string> => {
-    console.log('spark: compiling the native code');
-    await cargoBuild(root, 'debug');
-    const binary = await nativeBinary(root, 'debug');
-    await run(binary, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
-      cwd: root,
-    });
-    return binary;
+    progress.begin(['Compiling the native code']);
+    try {
+      return await progress.step('Compiling the native code', async (step) => {
+        await cargoBuild(root, 'debug', step);
+        step.detail('');
+        const binary = await nativeBinary(root, 'debug');
+        await run(binary, ['types', '--out', path.join(root, '.build/types/native.d.ts')], {
+          cwd: root,
+          step,
+        });
+        return binary;
+      });
+    } finally {
+      progress.end();
+    }
   };
-  let binary = native ? await compile() : await serverBinary(root);
-
   const vite = await createServer({
     root,
+    // What Spark prints stays on screen
+    clearScreen: false,
     server: { port: portOption(arguments_), strictPort: true },
   });
   await vite.listen();
-  vite.printUrls();
+  const withoutSlash = (url: string): string => url.replace(/\/$/, '');
+  progress.fact('Local', withoutSlash(vite.resolvedUrls?.local[0] ?? viteOrigin(vite)));
+  const network = vite.resolvedUrls?.network[0];
+  if (network !== undefined) progress.fact('Network', withoutSlash(network));
+  environmentFacts(progress, root, 'development');
+  progress.line();
+
+  let binary = native ? await compile() : await serverBinary(root);
 
   let server: ChildProcess | undefined;
   const stop = (): Promise<void> =>
@@ -309,7 +575,13 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
       cwd: root,
       stdio: 'inherit',
       // The server takes the application's images from Vite, which serves them.
-      env: { ...process.env, SPARK_DEV_ORIGIN: viteOrigin(vite) },
+      env: {
+        ...process.env,
+        SPARK_DEV_ORIGIN: viteOrigin(vite),
+        // Its startup and request housekeeping is noise while developing;
+        // warnings and errors still show. RUST_LOG set by hand wins.
+        RUST_LOG: process.env['RUST_LOG'] ?? 'warn',
+      },
     });
   };
 
@@ -317,7 +589,8 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   let pending: NodeJS.Timeout | undefined;
   let restarting = Promise.resolve();
   let recompile = false;
-  const restart = (reason: string, compileFirst = false): void => {
+  // `reason` is undefined for restarts nobody needs to hear about.
+  const restart = (reason: string | undefined, compileFirst = false): void => {
     recompile ||= compileFirst;
     clearTimeout(pending);
     pending = setTimeout(() => {
@@ -326,11 +599,14 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
       restarting = restarting.then(async () => {
         try {
           if (compileNow) binary = await compile();
-          console.log(`spark: ${reason}; restarting the server`);
+          if (reason !== undefined) {
+            progress.line(`${progress.style('cyan', '↻')} ${reason}, restarting the server`);
+          }
           await start();
         } catch (error) {
           // The old server keeps running until the code compiles again.
-          console.error(`spark: ${error instanceof Error ? error.message : String(error)}`);
+          const message = error instanceof Error ? error.message : String(error);
+          progress.line(`${progress.style('red', '✗')} ${message}`);
         }
       });
     }, 100);
@@ -340,11 +616,12 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   const runnerDirectory = path.join(root, '.build/dev');
   await mkdir(runnerDirectory, { recursive: true });
   const runnerWatcher = watch(runnerDirectory, (_event, name) => {
-    if (name === 'ready') restart('the dev runner changed');
+    // Vite writes it on every start, so this is routine rather than news.
+    if (name === 'ready') restart(undefined);
   });
 
   const changed = (file: string): void => {
-    if (changesRouteTree(file, root)) restart('the route tree changed');
+    if (changesRouteTree(file, root)) restart('The route tree changed');
   };
   vite.watcher.on('add', changed);
   vite.watcher.on('unlink', changed);
@@ -355,7 +632,7 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
       file.startsWith(declarations + path.sep) ||
       (path.dirname(file) === path.dirname(declarations) &&
         /^routes\.[jt]sx?$/.test(path.basename(file)));
-    if (declaring) restart('the route declarations changed');
+    if (declaring) restart('The route declarations changed');
   });
   if (native) {
     vite.watcher.add([path.join(root, 'Cargo.toml')]);
@@ -366,6 +643,9 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
     });
   }
   await start();
+  progress.line(
+    `${progress.style('green', '✓')} Ready in ${duration(performance.now() - started)}`,
+  );
 
   await new Promise<void>((resolve) => {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -403,6 +683,22 @@ async function delegate(root: string, arguments_: readonly string[]): Promise<nu
  * Variables already set win, so a deployment's environment is never
  * overridden. Everything Spark starts from here inherits the result.
  */
+/** The `.env` files `mode` reads that exist, those that win first. */
+function environmentFiles(root: string, mode: 'development' | 'production'): string[] {
+  return [`.env.${mode}.local`, '.env.local', `.env.${mode}`, '.env'].filter((file) =>
+    existsSync(path.join(root, file)),
+  );
+}
+
+function environmentFacts(
+  progress: Progress,
+  root: string,
+  mode: 'development' | 'production',
+): void {
+  const files = environmentFiles(root, mode);
+  if (files.length > 0) progress.fact('Environments', files.join(', '));
+}
+
 function loadEnvironmentFiles(root: string, mode: 'development' | 'production'): void {
   for (const [name, value] of Object.entries(loadEnv(mode, root, ''))) {
     if (process.env[name] === undefined) process.env[name] = value;
@@ -420,7 +716,7 @@ async function main(arguments_: readonly string[]): Promise<number> {
       console.log(USAGE);
       return command === undefined ? 1 : 0;
     case 'build':
-      await build(root);
+      await build(root, arguments_.includes('--verbose'));
       return 0;
     case 'dev':
       await dev(root, arguments_.slice(1));
@@ -433,10 +729,11 @@ async function main(arguments_: readonly string[]): Promise<number> {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
+  const heading = styleText('red', 'Error:', { stream: process.stderr });
   if (error instanceof CommandFailed) {
-    console.error(`spark: ${error.message}`);
+    console.error(`\n${heading} ${error.message}`);
   } else {
-    console.error(error);
+    console.error(`\n${heading}`, error);
   }
   process.exitCode = 1;
 }
