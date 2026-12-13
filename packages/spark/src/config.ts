@@ -135,6 +135,15 @@ export type SparkConfig = {
   };
   /** Whether responses carry `Server: spark`. Defaults to `true`. */
   serverHeader?: boolean;
+  /** How `spark dev` behaves. */
+  dev?: {
+    /**
+     * Files or directories, relative to the project, whose changes restart the
+     * server and reload the page: data the server reads when it starts, such
+     * as translations.
+     */
+    restartOn?: string[];
+  };
   /**
    * Whether responses for prerendered pages say how they were served, in
    * `spark-cache`: `HIT`, `STALE` (served while it renders again) or `MISS`
@@ -238,6 +247,8 @@ export type ResolvedConfig = {
         prerendered: boolean | undefined;
       }[]
     | undefined;
+  /** For `spark dev` only; the server never reads it. */
+  dev: { restartOn: string[] };
   server: ServerConfig;
 };
 
@@ -288,6 +299,22 @@ function integer(value: unknown, where: string, minimum: number, maximum: number
     fail(where, `must be a whole number from ${String(minimum)} to ${String(maximum)}`);
   }
   return value;
+}
+
+function devSettings(value: unknown): ResolvedConfig['dev'] {
+  if (value === undefined) return { restartOn: [] };
+  const settings = record(value, 'dev');
+  checkKeys(settings, 'dev', ['restartOn']);
+  const restartOn = settings['restartOn'];
+  if (restartOn === undefined) return { restartOn: [] };
+  return {
+    restartOn: list(restartOn, 'dev.restartOn').map((entry, index) => {
+      const at = `dev.restartOn[${String(index)}]`;
+      const text = string(entry, at);
+      if (text.trim() === '') fail(at, 'must name a file or directory');
+      return text;
+    }),
+  };
 }
 
 function flag(value: unknown, where: string, fallback: boolean): boolean {
@@ -718,9 +745,11 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'server',
     'serverHeader',
     'cacheHeader',
+    'dev',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
+    dev: devSettings(config['dev']),
     server: {
       hosts: hosts(config['hosts']),
       converters: converters(config['converters']),

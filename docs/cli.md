@@ -27,6 +27,10 @@ from Vite.
 - With a `Cargo.toml`, changing a `.rs` file runs `cargo build` and restarts
   the server; while the code does not compile, the previous server keeps
   running.
+- Files the server reads only when it starts, such as translations, are listed
+  in `spark.config.ts` as `dev: { restartOn: ['../translations'] }` (files or
+  directories, relative to the project). Changing one restarts the server and
+  reloads the open pages.
 - Errors appear in the [development overlay](errors.md#the-development-overlay).
 - The data cache is off.
 - It shows where it answers (`Local`, and `Network` when Vite listens beyond

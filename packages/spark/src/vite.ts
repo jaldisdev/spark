@@ -85,6 +85,9 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
 
 type LoadedConfig = { current: ResolvedConfig | undefined };
 
+/** What the `spark:config` plugin offers to code holding the Vite server. */
+export type SparkConfigApi = { settings: () => ResolvedConfig };
+
 function loadedConfig(loaded: LoadedConfig): ResolvedConfig {
   if (loaded.current === undefined) throw new Error('spark.config has not been loaded yet');
   return loaded.current;
@@ -121,6 +124,8 @@ function configuration(loaded: LoadedConfig, configFile: string, buildDirectory:
   let file = path.resolve(configFile);
   return {
     name: 'spark:config',
+    // How `spark dev` reads the settings meant for it
+    api: { settings: (): ResolvedConfig => loadedConfig(loaded) } satisfies SparkConfigApi,
     async config(userConfig) {
       file = path.resolve(userConfig.root ?? process.cwd(), configFile);
       loaded.current = await loadConfig(file);

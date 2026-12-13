@@ -29,9 +29,17 @@ describe('resolveConfig', () => {
     await expect(resolveConfig({ cacheHeader: 'no' })).rejects.toThrow('cacheHeader');
   });
 
+  it('lists what restarts the dev server', async () => {
+    const { dev } = await resolveConfig({ dev: { restartOn: ['../translations'] } });
+    expect(dev.restartOn).toEqual(['../translations']);
+    await expect(resolveConfig({ dev: { restartOn: [''] } })).rejects.toThrow('dev.restartOn[0]');
+    await expect(resolveConfig({ dev: { restart: [] } })).rejects.toThrow('dev');
+  });
+
   it('defaults everything when there is no configuration', async () => {
     expect(await resolveConfig(undefined)).toEqual({
       middleware: undefined,
+      dev: { restartOn: [] },
       server: {
         hosts: {},
         converters: {},

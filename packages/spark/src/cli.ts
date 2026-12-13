@@ -26,7 +26,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, watch } from 'node:fs';
 import { access, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { createServer as createNetServer } from 'node:net';
+import { connect, createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
@@ -35,6 +35,7 @@ import { createBuilder, createServer, loadEnv, type Logger, type ViteDevServer }
 import { DEV_BACKEND_VARIABLE } from './dev.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 import { COLOUR_CODE, duration, Progress, type Step } from './terminal.js';
+import type { SparkConfigApi } from './vite.js';
 
 const USAGE = `Usage: spark <command> [options]
 
@@ -470,6 +471,40 @@ async function build(root: string, verbose: boolean): Promise<void> {
   );
 }
 
+/** The paths `dev.restartOn` names in `spark.config.ts`, made absolute. */
+function restartTargets(vite: ViteDevServer, root: string): string[] {
+  const api: unknown = vite.config.plugins.find((plugin) => plugin.name === 'spark:config')?.api;
+  if (!isSparkConfigApi(api)) return [];
+  return api.settings().dev.restartOn.map((entry) => path.resolve(root, entry));
+}
+
+function isSparkConfigApi(value: unknown): value is SparkConfigApi {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { settings?: unknown }).settings === 'function'
+  );
+}
+
+/** Resolve once something accepts connections on `port`, or after 15 s. */
+async function accepting(port: number): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const open = await new Promise<boolean>((resolve) => {
+      const socket = connect({ host: '127.0.0.1', port });
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once('error', () => {
+        resolve(false);
+      });
+    });
+    if (open) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 /** A port nothing listens on yet, for the server behind Vite. */
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -589,13 +624,18 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   let pending: NodeJS.Timeout | undefined;
   let restarting = Promise.resolve();
   let recompile = false;
-  // `reason` is undefined for restarts nobody needs to hear about.
-  const restart = (reason: string | undefined, compileFirst = false): void => {
+  let reloadPages = false;
+  // `reason` is undefined for restarts nobody needs to hear about. Pages
+  // reload afterwards when what changed is data they show.
+  const restart = (reason: string | undefined, compileFirst = false, reloadAfter = false): void => {
     recompile ||= compileFirst;
+    reloadPages ||= reloadAfter;
     clearTimeout(pending);
     pending = setTimeout(() => {
       const compileNow = recompile;
+      const reloadNow = reloadPages;
       recompile = false;
+      reloadPages = false;
       restarting = restarting.then(async () => {
         try {
           if (compileNow) binary = await compile();
@@ -603,6 +643,10 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
             progress.line(`${progress.style('cyan', '↻')} ${reason}, restarting the server`);
           }
           await start();
+          if (reloadNow) {
+            await accepting(backendPort);
+            vite.ws.send({ type: 'full-reload' });
+          }
         } catch (error) {
           // The old server keeps running until the code compiles again.
           const message = error instanceof Error ? error.message : String(error);
@@ -641,6 +685,18 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
         restart(`${path.relative(root, file)} changed`, true);
       }
     });
+  }
+  // Files the server reads when it starts, listed in `dev.restartOn`
+  const restartOn = restartTargets(vite, root);
+  if (restartOn.length > 0) {
+    vite.watcher.add(restartOn);
+    const restartFor = (file: string): void => {
+      const named = restartOn.some((entry) => file === entry || file.startsWith(entry + path.sep));
+      if (named) restart(`${path.relative(root, file)} changed`, false, true);
+    };
+    vite.watcher.on('change', restartFor);
+    vite.watcher.on('add', restartFor);
+    vite.watcher.on('unlink', restartFor);
   }
   await start();
   progress.line(
