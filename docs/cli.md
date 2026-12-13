@@ -74,6 +74,10 @@ parameters (`●`) or rendered on demand (`ƒ`), with the middleware.
 `--verbose` prints everything as it comes. Without a terminal, in CI for
 example, each step is a line once it is done.
 
+The `.br` and `.gz` versions are compressed at the highest levels, which is
+slow, so each is kept in `.build/cache/precompressed` under a hash of its file's
+content and reused while the file does not change.
+
 `.build/types/routes.d.ts` (the typed routes) and `.build/dev/` belong to
 development; `.build/` as a whole is not committed.
 

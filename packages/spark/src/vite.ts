@@ -17,7 +17,9 @@
 // limitations under the License.
 //
 
-import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -132,6 +134,9 @@ function configuration(loaded: LoadedConfig, configFile: string, buildDirectory:
       const { deviceSizes, imageSizes, qualities } = loaded.current.server.images;
       // `<Image>` picks its widths and qualities from what the server allows.
       return {
+        // Spark reports a build itself; gzipping every chunk for a table only
+        // `--verbose` shows costs seconds on large applications.
+        build: { reportCompressedSize: false },
         define: {
           __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }),
           __SPARK_STRICT_MODE__: JSON.stringify(loaded.current.reactStrictMode),
@@ -587,27 +592,64 @@ const PRECOMPRESS_MINIMUM = 1024;
 const compressBrotli = promisify(brotliCompress);
 const compressGzip = promisify(gzip);
 
-async function precompress(directory: string): Promise<void> {
-  for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
-    if (!entry.isFile() || !PRECOMPRESSED_EXTENSIONS.has(path.extname(entry.name))) continue;
-    const file = path.join(entry.parentPath, entry.name);
+/** The variants of a file, each written only when smaller than the file. */
+const VARIANTS = [
+  [
+    'br',
+    (content: Buffer) =>
+      compressBrotli(content, {
+        params: {
+          [zlib.BROTLI_PARAM_QUALITY]: zlib.BROTLI_MAX_QUALITY,
+          [zlib.BROTLI_PARAM_SIZE_HINT]: content.length,
+        },
+      }),
+  ],
+  ['gz', (content: Buffer) => compressGzip(content, { level: zlib.Z_BEST_COMPRESSION })],
+] as const;
+
+/**
+ * Write `.br` and `.gz` beside the text files of `directory`. Compressing at
+ * the highest levels is slow, and most files are the same from one build to
+ * the next, so each result is kept in `cache` under a hash of the content and
+ * reused; entries no file needs any more are removed afterwards.
+ */
+async function precompress(directory: string, cache: string): Promise<void> {
+  await mkdir(cache, { recursive: true });
+  const files = (await readdir(directory, { withFileTypes: true, recursive: true }))
+    .filter((entry) => entry.isFile() && PRECOMPRESSED_EXTENSIONS.has(path.extname(entry.name)))
+    .map((entry) => path.join(entry.parentPath, entry.name));
+  const used = new Set<string>();
+
+  const one = async (file: string): Promise<void> => {
     const content = await readFile(file);
-    if (content.length < PRECOMPRESS_MINIMUM) continue;
-    const variants = [
-      [
-        'br',
-        await compressBrotli(content, {
-          params: {
-            [zlib.BROTLI_PARAM_QUALITY]: zlib.BROTLI_MAX_QUALITY,
-            [zlib.BROTLI_PARAM_SIZE_HINT]: content.length,
-          },
-        }),
-      ],
-      ['gz', await compressGzip(content, { level: zlib.Z_BEST_COMPRESSION })],
-    ] as const;
-    for (const [extension, compressed] of variants) {
-      if (compressed.length < content.length) await writeFile(`${file}.${extension}`, compressed);
+    if (content.length < PRECOMPRESS_MINIMUM) return;
+    const hash = createHash('sha256').update(content).digest('hex');
+    for (const [extension, compress] of VARIANTS) {
+      // An empty entry records that compressing did not make the file smaller
+      const cached = path.join(cache, `${hash}.${extension}`);
+      used.add(path.basename(cached));
+      let compressed: Buffer;
+      try {
+        compressed = await readFile(cached);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const fresh = await compress(content);
+        compressed = fresh.length < content.length ? fresh : Buffer.alloc(0);
+        await writeFile(cached, compressed);
+      }
+      if (compressed.length > 0) await writeFile(`${file}.${extension}`, compressed);
     }
+  };
+
+  // zlib works on its own threads; a few files at a time keep them busy
+  const queue = [...files];
+  const worker = async (): Promise<void> => {
+    for (let file = queue.shift(); file !== undefined; file = queue.shift()) await one(file);
+  };
+  await Promise.all(Array.from({ length: Math.max(availableParallelism(), 2) }, worker));
+
+  for (const entry of await readdir(cache)) {
+    if (!used.has(entry)) await rm(path.join(cache, entry), { force: true });
   }
 }
 
@@ -635,7 +677,10 @@ function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Rele
         // Node reads the server's `.js` modules as ES modules only when the
         // nearest package.json says so, and the application's may not.
         await writeFile(path.join(outputDirectory, 'package.json'), '{ "type": "module" }\n');
-        await precompress(path.join(outputDirectory, 'client'));
+        await precompress(
+          path.join(outputDirectory, 'client'),
+          path.resolve(builder.config.root, buildDirectory, 'cache', 'precompressed'),
+        );
         const entry = path.join(outputDirectory, 'rsc/index.js');
         const bundle = (await import(pathToFileURL(entry).href)) as {
           renderStaticError?: (status: number, tree?: string) => Promise<string>;
