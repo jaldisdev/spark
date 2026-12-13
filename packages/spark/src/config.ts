@@ -135,6 +135,13 @@ export type SparkConfig = {
   };
   /** Whether responses carry `Server: spark`. Defaults to `true`. */
   serverHeader?: boolean;
+  /**
+   * Whether the browser's React tree runs in `<StrictMode>`, which in
+   * development renders twice and mounts effects twice to expose impure
+   * components and missing cleanups. Defaults to `true`; production is the
+   * same either way.
+   */
+  reactStrictMode?: boolean;
   /** How `spark dev` behaves. */
   dev?: {
     /**
@@ -249,6 +256,8 @@ export type ResolvedConfig = {
     | undefined;
   /** For `spark dev` only; the server never reads it. */
   dev: { restartOn: string[] };
+  /** For the browser's bundle, where it decides whether React runs in `<StrictMode>`. */
+  reactStrictMode: boolean;
   server: ServerConfig;
 };
 
@@ -746,10 +755,12 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'serverHeader',
     'cacheHeader',
     'dev',
+    'reactStrictMode',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
     dev: devSettings(config['dev']),
+    reactStrictMode: flag(config['reactStrictMode'], 'reactStrictMode', true),
     server: {
       hosts: hosts(config['hosts']),
       converters: converters(config['converters']),

@@ -24,6 +24,7 @@ import {
   encodeReply,
   setServerCallback,
 } from '@vitejs/plugin-rsc/browser';
+import { StrictMode } from 'react';
 import type { ReactFormState } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 
@@ -69,13 +70,19 @@ import.meta.hot?.on('rsc:update', () => {
   });
 });
 
+declare const __SPARK_STRICT_MODE__: boolean | undefined;
+
 // The development overlay; production bundles leave it out entirely.
 const overlay = import.meta.env.DEV ? await import('./dev-overlay.js') : undefined;
 overlay?.installDevOverlay();
 
 const payload = await createFromReadableStream<Payload>(readRscPayload());
 initialize(payload);
-hydrateRoot(document, <App initial={payload} />, {
+const app = <App initial={payload} />;
+// Not defined at all where the bundle was not built by Spark's plugin, which
+// then leaves React as it is
+const strict = typeof __SPARK_STRICT_MODE__ !== 'undefined' && __SPARK_STRICT_MODE__;
+hydrateRoot(document, strict ? <StrictMode>{app}</StrictMode> : app, {
   formState: (payload.formState ?? null) as ReactFormState | null,
   // React logs these itself only when no callback is given. An interrupt a
   // boundary caught is a decision it carries out (a redirect followed, a

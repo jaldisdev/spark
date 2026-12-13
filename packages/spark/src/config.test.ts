@@ -36,10 +36,16 @@ describe('resolveConfig', () => {
     await expect(resolveConfig({ dev: { restart: [] } })).rejects.toThrow('dev');
   });
 
+  it('lets React run outside strict mode', async () => {
+    expect((await resolveConfig({ reactStrictMode: false })).reactStrictMode).toBe(false);
+    await expect(resolveConfig({ reactStrictMode: 'yes' })).rejects.toThrow('reactStrictMode');
+  });
+
   it('defaults everything when there is no configuration', async () => {
     expect(await resolveConfig(undefined)).toEqual({
       middleware: undefined,
       dev: { restartOn: [] },
+      reactStrictMode: true,
       server: {
         hosts: {},
         converters: {},

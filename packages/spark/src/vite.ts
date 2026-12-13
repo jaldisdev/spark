@@ -132,7 +132,10 @@ function configuration(loaded: LoadedConfig, configFile: string, buildDirectory:
       const { deviceSizes, imageSizes, qualities } = loaded.current.server.images;
       // `<Image>` picks its widths and qualities from what the server allows.
       return {
-        define: { __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }) },
+        define: {
+          __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }),
+          __SPARK_STRICT_MODE__: JSON.stringify(loaded.current.reactStrictMode),
+        },
       };
     },
     async configureServer(server) {

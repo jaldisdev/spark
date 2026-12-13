@@ -50,6 +50,7 @@ and writes the result into the release, where the server checks it again. In
 | `server`                           | Defaults for `spark start`: `host`, `port`, `isolates`. Its options take precedence.                                         |
 | `serverHeader`                     | `false` leaves out `Server: spark`. On by default.                                                                           |
 | `cacheHeader`                      | `false` leaves out `spark-cache` on [prerendered pages](rendering.md#revalidation). On by default.                           |
+| `reactStrictMode`                  | `false` runs the browser's React tree outside `<StrictMode>`. On by default; it only acts in development.                    |
 | `dev`                              | `restartOn`: files or directories whose changes restart the server in `spark dev`; see [the CLI](cli.md#spark-dev).          |
 
 Vite settings (aliases, `define`, plugins) stay in `vite.config.ts`.
