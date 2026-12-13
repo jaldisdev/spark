@@ -132,3 +132,12 @@ test('a slug parameter reaches its page', async ({ page }) => {
   await page.goto('/legal/privacy-policy');
   await expect(page.getByRole('heading', { name: 'Legal document: privacy-policy' })).toBeVisible();
 });
+
+test('a redirect after an action shows the page it leads to in the same group', async ({
+  page,
+}) => {
+  await page.goto('/front-desk');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL(/\/front-desk\/welcome$/);
+  await expect(page.getByRole('heading', { name: 'Welcome' })).toBeVisible();
+});

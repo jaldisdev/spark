@@ -167,15 +167,20 @@ function rethrow(error: unknown): never {
  * Catches what is thrown below one level: interrupts render their boundary,
  * other errors the level's error component, anything else goes further up.
  */
-export class Boundary extends Component<
-  BoundaryProps,
-  { error: unknown; caughtAt: string | undefined }
-> {
+type BoundaryState = {
+  error: unknown;
+  caughtAt: string | undefined;
+  /** The segment shown when a redirect was caught. */
+  caughtIn: SegmentPayload | null;
+};
+
+export class Boundary extends Component<BoundaryProps, BoundaryState> {
   static override contextType = SegmentContext;
   declare context: SegmentPayload | null;
-  override state: { error: unknown; caughtAt: string | undefined } = {
+  override state: BoundaryState = {
     error: undefined,
     caughtAt: undefined,
+    caughtIn: null,
   };
 
   static getDerivedStateFromError(error: unknown): { error: unknown } {
@@ -183,7 +188,7 @@ export class Boundary extends Component<
   }
 
   override componentDidCatch(error: unknown): void {
-    this.setState({ caughtAt: childKey(this.context) });
+    this.setState({ caughtAt: childKey(this.context), caughtIn: this.context });
     // Followed once, when caught: rendering happens again and again while the
     // boundary holds the error, and following it each time loops.
     const interrupt = interruptOf(error);
@@ -191,10 +196,16 @@ export class Boundary extends Component<
   }
 
   override componentDidUpdate(): void {
+    const { error, caughtAt, caughtIn } = this.state;
+    if (error === undefined) return;
     // Moving to another page below this level clears what was caught here.
-    const { error, caughtAt } = this.state;
-    if (error !== undefined && caughtAt !== undefined && caughtAt !== childKey(this.context)) {
-      this.setState({ error: undefined, caughtAt: undefined });
+    // A redirect is cleared by whatever page comes next, the one it led to:
+    // that page may leave this level's own child as it was, as moving
+    // between two pages of a group does for a boundary above the group.
+    const redirected =
+      interruptOf(error)?.kind === 'redirect' && caughtIn !== null && caughtIn !== this.context;
+    if (redirected || (caughtAt !== undefined && caughtAt !== childKey(this.context))) {
+      this.setState({ error: undefined, caughtAt: undefined, caughtIn: null });
     }
   }
 
@@ -226,7 +237,7 @@ export class Boundary extends Component<
         message={interrupt?.kind === 'http' ? interrupt.message : undefined}
         digest={digest}
         reset={() => {
-          this.setState({ error: undefined, caughtAt: undefined });
+          this.setState({ error: undefined, caughtAt: undefined, caughtIn: null });
         }}
       />
     );
