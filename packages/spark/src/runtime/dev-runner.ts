@@ -100,25 +100,87 @@ Object.defineProperty(globalThis, DEV_ERROR_REPORT, {
 });
 
 let knownVersion: string | undefined;
+// Requests whose answer is still being sent, and since when the modules have
+// been stale while they ran.
+let running = 0;
+let staleSince: number | undefined;
+// A request that never ends, such as a stream left open, holds back new code
+// no longer than this.
+const STALE_LIMIT_MS = 10_000;
 
 // Any edit makes every cached module suspect, so the whole cache is dropped
-// and the next import re-evaluates from fresh transforms.
+// and the next import re-evaluates from fresh transforms. Not while requests
+// are running, though: they load route modules as they render, and would mix
+// the old copies with new ones, down to a second, empty request store.
 async function dropStaleModules(): Promise<void> {
   const response = await fetch(`${__SPARK_DEV_SERVER__}/__spark/version`, {
     headers: { authorization: `Bearer ${__SPARK_DEV_TOKEN__}` },
   });
   if (!response.ok) throw new Error(`the dev server answered ${String(response.status)}`);
   const version = await response.text();
-  if (knownVersion !== undefined && version !== knownVersion) {
-    for (const runner of runners.values()) runner.clearCache();
-  }
+  if (knownVersion !== undefined && version !== knownVersion) staleSince ??= Date.now();
   knownVersion = version;
+  if (staleSince !== undefined && (running === 0 || Date.now() - staleSince > STALE_LIMIT_MS)) {
+    for (const runner of runners.values()) runner.clearCache();
+    staleSince = undefined;
+  }
+}
+
+/** `response` with `done` called once its body is sent in full, fails or is cancelled. */
+function whenFinished(response: Response, done: () => void): Response {
+  const source = response.body;
+  if (source === null) {
+    done();
+    return response;
+  }
+  let finished = false;
+  const finish = (): void => {
+    if (finished) return;
+    finished = true;
+    done();
+  };
+  const reader = source.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          finish();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      } catch (error) {
+        finish();
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      finish();
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 export default async function handler(request: Request, context?: unknown): Promise<Response> {
   await dropStaleModules();
-  const entry = await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__);
-  return entry.default(request, context);
+  running += 1;
+  let response: Response;
+  try {
+    const entry = await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__);
+    response = await entry.default(request, context);
+  } catch (error) {
+    running -= 1;
+    throw error;
+  }
+  return whenFinished(response, () => {
+    running -= 1;
+  });
 }
 
 const loaded = await runnerFor('rsc').import<EntryModule>(__SPARK_RSC_ENTRY__);

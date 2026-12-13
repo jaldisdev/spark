@@ -58,7 +58,14 @@ export type RequestStore = {
   revalidate: number | undefined;
 };
 
-export const requestStorage = new AsyncLocalStorage<RequestStore>();
+// One per process, kept on the global object: in development a change makes
+// the next request evaluate the modules afresh, and a request still running
+// may then load a new copy of this module, which must find the same store.
+const STORAGE_KEY = Symbol.for('spark.requestStorage');
+// The global object has no declared slot for it; this key is Spark's own.
+const shared = globalThis as unknown as Record<symbol, AsyncLocalStorage<RequestStore> | undefined>;
+export const requestStorage: AsyncLocalStorage<RequestStore> = (shared[STORAGE_KEY] ??=
+  new AsyncLocalStorage<RequestStore>());
 
 export function createRequestStore(
   request: Request,
