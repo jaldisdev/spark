@@ -19,8 +19,8 @@ import type { Metadata } from '@jaldis/spark/metadata';
 import { redirect } from '@jaldis/spark/navigation';
 
 // The page turns visitors away; its metadata, not knowing that, fails for them
-export async function generateMetadata(): Promise<Metadata> {
-  throw new Error('the closed page has no title for strangers');
+export function generateMetadata(): Promise<Metadata> {
+  return Promise.reject(new Error('the closed page has no title for strangers'));
 }
 
 export default function Closed() {

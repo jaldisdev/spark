@@ -701,7 +701,7 @@ function environmentFacts(
 
 function loadEnvironmentFiles(root: string, mode: 'development' | 'production'): void {
   for (const [name, value] of Object.entries(loadEnv(mode, root, ''))) {
-    if (process.env[name] === undefined) process.env[name] = value;
+    process.env[name] ??= value;
   }
 }
 

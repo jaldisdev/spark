@@ -361,7 +361,7 @@ function environment(value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) fail('environment', 'must be a list of variable names');
   return value.map((name: unknown, index) => {
-    const at = `environment[${index}]`;
+    const at = `environment[${String(index)}]`;
     const checked = string(name, at);
     if (!/^[A-Z_][A-Z0-9_]*$/.test(checked))
       fail(at, `${JSON.stringify(checked)} is not an environment variable's name`);

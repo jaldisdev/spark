@@ -140,8 +140,12 @@ export function initialize(payload: Payload): void {
     event.preventDefault();
     follow(interrupt.location);
   };
-  window.addEventListener('error', (event) => followEscaped(event, event.error));
-  window.addEventListener('unhandledrejection', (event) => followEscaped(event, event.reason));
+  window.addEventListener('error', (event) => {
+    followEscaped(event, event.error);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    followEscaped(event, event.reason);
+  });
 }
 
 /** What the browser shows, for the server to render only what changes. */

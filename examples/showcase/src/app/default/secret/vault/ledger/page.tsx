@@ -18,8 +18,8 @@
 import type { Metadata } from '@jaldis/spark/metadata';
 
 // Fails the way a page does when it assumes a visitor the layout above has already turned away
-export async function generateMetadata(): Promise<Metadata> {
-  throw new Error('the ledger needs an owner');
+export function generateMetadata(): Promise<Metadata> {
+  return Promise.reject(new Error('the ledger needs an owner'));
 }
 
 export default function Ledger() {

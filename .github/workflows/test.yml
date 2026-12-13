@@ -12,7 +12,14 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
+    env:
+      # Every test binary links V8; with debug info and incremental artifacts
+      # the workspace's tests outgrow the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
+      # SDKs the runner image carries and this job never uses
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
