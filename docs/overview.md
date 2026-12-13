@@ -7,7 +7,7 @@ server that answers them is one native binary.
 ## What runs where
 
 ```
-              ┌───────────────────────── spark (Rust) ─────────────────────────┐
+              ┌───────────────────────── Spark (Rust) ─────────────────────────┐
 request ──▶   │ HTTP/1.1 · HTTP/2 · HTTP/3   Rust middleware                   │
               │ headers · redirects · rewrites (spark.config.ts)               │
               │ static files (precompressed)   route.rs handlers               │

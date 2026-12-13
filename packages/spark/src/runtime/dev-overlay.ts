@@ -431,7 +431,7 @@ class Overlay {
     const topbar = element(
       'div',
       'topbar',
-      element('span', 'topbar-brand', 'spark'),
+      element('span', 'topbar-brand', 'Spark'),
       element('span', 'topbar-dot'),
       element('span', 'badge', KIND_LABELS[error.kind]),
       element('span', 'spacer'),
