@@ -112,6 +112,12 @@ the files; the next request gets the new page. If rendering fails, the old
 page stays and the error is logged. Invalidations reach every instance through
 a shared key-value store; each instance renders its own copy again.
 
+The answer for a prerendered page says how it was served, in `spark-cache`:
+`HIT` from the stored copy, `STALE` from the stored copy while it renders
+again, `MISS` rendered for this request because no stored copy could be used.
+Pages rendered for every request carry no such header. `cacheHeader: false` in
+`spark.config.ts` turns it off.
+
 ## The root layout
 
 `src/app/layout.tsx` renders the document:

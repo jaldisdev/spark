@@ -22,6 +22,13 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, defineConfig, resolveConfig, IMAGE_DEFAULTS } from './config.js';
 
 describe('resolveConfig', () => {
+  it('turns the server and cache headers off when asked', async () => {
+    const { server } = await resolveConfig({ serverHeader: false, cacheHeader: false });
+    expect(server.serverHeader).toBe(false);
+    expect(server.cacheHeader).toBe(false);
+    await expect(resolveConfig({ cacheHeader: 'no' })).rejects.toThrow('cacheHeader');
+  });
+
   it('defaults everything when there is no configuration', async () => {
     expect(await resolveConfig(undefined)).toEqual({
       middleware: undefined,
@@ -36,6 +43,8 @@ describe('resolveConfig', () => {
         kv: {},
         fetchCache: {},
         images: IMAGE_DEFAULTS,
+        serverHeader: true,
+        cacheHeader: true,
       },
     });
   });

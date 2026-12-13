@@ -48,6 +48,8 @@ and writes the result into the release, where the server checks it again. In
 | `kv`                               | `prefix` for every key, default `spark:`. Where the store is comes from the environment; see [data](data.md).                |
 | `fetchCache`                       | `store` (`memory` or `kv`) and `maxMemoryBytes`; see [data](data.md).                                                        |
 | `server`                           | Defaults for `spark start`: `host`, `port`, `isolates`. Its options take precedence.                                         |
+| `serverHeader`                     | `false` leaves out `Server: spark`. On by default.                                                                           |
+| `cacheHeader`                      | `false` leaves out `spark-cache` on [prerendered pages](rendering.md#revalidation). On by default.                           |
 
 Vite settings (aliases, `define`, plugins) stay in `vite.config.ts`.
 

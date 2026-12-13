@@ -83,6 +83,12 @@ pub struct AppConfig {
     pub fetch_cache: FetchCacheConfig,
     #[serde(default)]
     pub images: ImagesConfig,
+    /// Whether responses carry `Server: spark`; on unless `false`.
+    #[serde(default)]
+    pub server_header: Option<bool>,
+    /// Whether responses for prerendered pages carry `spark-cache`; on unless `false`.
+    #[serde(default)]
+    pub cache_header: Option<bool>,
 }
 
 /// What the image endpoint may produce, and from where.

@@ -504,6 +504,11 @@ fn start(
             HttpVersion::Http2
         },
         tls,
+        server_header: if config.server_header == Some(false) {
+            None
+        } else {
+            ServerConfig::default().server_header
+        },
         observability: match options.metrics {
             Some((host, port)) => ExporterConfig {
                 enabled: true,

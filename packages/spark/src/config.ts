@@ -133,6 +133,14 @@ export type SparkConfig = {
     /** Put before every key, so applications can share one Redis server. Defaults to `spark:`. */
     prefix?: string;
   };
+  /** Whether responses carry `Server: spark`. Defaults to `true`. */
+  serverHeader?: boolean;
+  /**
+   * Whether responses for prerendered pages say how they were served, in
+   * `spark-cache`: `HIT`, `STALE` (served while it renders again) or `MISS`
+   * (rendered for this request). Defaults to `true`.
+   */
+  cacheHeader?: boolean;
   /** How `fetch` keeps the responses it may cache. */
   fetchCache?: {
     /**
@@ -194,6 +202,8 @@ export type ServerConfig = {
   kv: { prefix?: string };
   fetchCache: { store?: 'memory' | 'kv'; maxMemoryBytes?: number };
   images: Required<NonNullable<SparkConfig['images']>>;
+  serverHeader: boolean;
+  cacheHeader: boolean;
 };
 
 /**
@@ -277,6 +287,12 @@ function integer(value: unknown, where: string, minimum: number, maximum: number
   if (typeof value !== 'number' || !Number.isInteger(value) || value < minimum || value > maximum) {
     fail(where, `must be a whole number from ${String(minimum)} to ${String(maximum)}`);
   }
+  return value;
+}
+
+function flag(value: unknown, where: string, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') fail(where, 'must be true or false');
   return value;
 }
 
@@ -700,6 +716,8 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'fetchCache',
     'images',
     'server',
+    'serverHeader',
+    'cacheHeader',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
@@ -714,6 +732,8 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       kv: kvSettings(config['kv']),
       fetchCache: fetchCacheSettings(config['fetchCache']),
       images: imagesSettings(config['images']),
+      serverHeader: flag(config['serverHeader'], 'serverHeader', true),
+      cacheHeader: flag(config['cacheHeader'], 'cacheHeader', true),
     },
   };
 }

@@ -215,6 +215,8 @@ pub(crate) struct Application {
     pub(crate) chain: std::sync::OnceLock<std::sync::Weak<Chain>>,
     /// Set while `spark build` prerenders through this server.
     pub(crate) prerendering: bool,
+    /// Whether answers for prerendered pages say how they were served (`spark-cache`).
+    pub(crate) cache_header: bool,
     pub(crate) routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
     pub(crate) resolver: Option<Arc<Resolver>>,
@@ -347,6 +349,16 @@ impl Application {
                 .middleware_matchers
                 .matching_prerendered(&Facts::of(request))
                 .is_empty()
+    }
+
+    /// Say in `spark-cache` how a prerendered page was served, unless the
+    /// configuration turned that off.
+    fn mark_cache(&self, response: &mut Response, status: &'static str) {
+        if self.cache_header {
+            response
+                .headers_mut()
+                .insert("spark-cache", http::HeaderValue::from_static(status));
+        }
     }
 
     /// Render a stale prerendered page again in the background, once.
@@ -568,20 +580,26 @@ impl Application {
         }
         let rendering_prerendered =
             self.prerendering || request.extensions().get::<RenderingPrerendered>().is_some();
+        // Set when the page is prerendered but its stored copy is not used
+        let mut missed = false;
         if !rendering_prerendered
             && let Some(prerendered) = &self.prerendered
             && let Some(plan) = &plan
-            && self.serves_prerendered(&request, plan)
             && let Some(key) = prerendered.key(
                 &request,
                 plan.host.is_some().then(|| host_of(&request)).flatten(),
             )
-            && let Some((response, stale)) = prerendered.serve(&request, &key).await
         {
-            if stale {
-                self.render_again(prerendered, key);
+            if self.serves_prerendered(&request, plan)
+                && let Some((mut response, stale)) = prerendered.serve(&request, &key).await
+            {
+                self.mark_cache(&mut response, if stale { "STALE" } else { "HIT" });
+                if stale {
+                    self.render_again(prerendered, key);
+                }
+                return response;
             }
-            return response;
+            missed = true;
         }
         let route = plan
             .as_ref()
@@ -654,10 +672,13 @@ impl Application {
             };
             respond(pending, &path, errors).await
         };
-        let response = rendering
+        let mut response = rendering
             .instrument(tracing::debug_span!("render", route = route.as_str()))
             .await;
         metrics::rendered(&route, started.elapsed());
+        if missed {
+            self.mark_cache(&mut response, "MISS");
+        }
         response
     }
 }
