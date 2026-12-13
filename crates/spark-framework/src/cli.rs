@@ -38,7 +38,7 @@ const DEV_ORIGIN_VARIABLE: &str = "SPARK_DEV_ORIGIN";
 const USAGE: &str = "\
 Usage: spark start [options]
        spark dev [options]
-       spark routes [--directory <release>] [--check]
+       spark routes [--directory <release>] [--check | --json]
        spark prerender --directory <release>
        spark rules
        spark revalidate [--tag <tag>]... [--path <path>]... [--layout <path>]...
@@ -185,10 +185,12 @@ pub fn run(configure: impl FnOnce(SparkBuilder) -> SparkBuilder) -> ExitCode {
 fn routes(arguments: &[String], builder: SparkBuilder) -> Result<(), String> {
     let mut directory = PathBuf::from(".build/production");
     let mut check = false;
+    let mut json = false;
     let mut remaining = arguments.iter();
     while let Some(flag) = remaining.next() {
         match flag.as_str() {
             "--check" => check = true,
+            "--json" => json = true,
             "--directory" => {
                 directory = PathBuf::from(
                     remaining
@@ -198,7 +200,7 @@ fn routes(arguments: &[String], builder: SparkBuilder) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "unknown option {other}\nusage: spark routes [--directory <release>] [--check]"
+                    "unknown option {other}\nusage: spark routes [--directory <release>] [--check | --json]"
                 ));
             }
         }
@@ -215,17 +217,33 @@ fn routes(arguments: &[String], builder: SparkBuilder) -> Result<(), String> {
         .config(config)
         .route_tree(&files)
         .map_err(|error| error.to_string())?;
-    if !check {
+    if json {
+        let listed =
+            serde_json::to_string(&route_entries(&tree)).map_err(|error| error.to_string())?;
+        println!("{listed}");
+    } else if !check {
         print!("{}", route_table(&tree));
     }
     Ok(())
 }
 
-/// The routes of `tree`, one per line, most specific first at every level.
-fn route_table(tree: &spark_router::manifest::Manifest) -> String {
+/// A route of the tree as `spark routes` lists it.
+#[derive(serde::Serialize)]
+struct RouteEntry {
+    /// `*` for every host, the hosts of a tree, or the tree the middleware assigns.
+    host: String,
+    url: String,
+    /// `page`, `route` or `middleware`.
+    kind: &'static str,
+    file: String,
+    rust: bool,
+}
+
+/// The routes of `tree`, most specific first at every level.
+fn route_entries(tree: &spark_router::manifest::Manifest) -> Vec<RouteEntry> {
     use spark_router::manifest::{FileKind, RouteNode, Segment};
 
-    fn walk(node: &RouteNode, url: &str, host: &str, lines: &mut Vec<[String; 4]>) {
+    fn walk(node: &RouteNode, url: &str, host: &str, entries: &mut Vec<RouteEntry>) {
         let name = node.directory.rsplit('/').next().unwrap_or("");
         let url = match &node.segment {
             Segment::Root | Segment::Group { .. } | Segment::Slot { .. } => url.to_owned(),
@@ -244,28 +262,24 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
             (FileKind::Middleware, "middleware"),
         ] {
             if let Some(file) = node.file(kind) {
-                let label = if file.ends_with(".rs") {
-                    format!("{label} (rust)")
-                } else {
-                    label.to_owned()
-                };
-                lines.push([host.to_owned(), shown.clone(), label, file.to_owned()]);
+                entries.push(RouteEntry {
+                    host: host.to_owned(),
+                    url: shown.clone(),
+                    kind: label,
+                    file: file.to_owned(),
+                    rust: file.ends_with(".rs"),
+                });
             }
         }
         for child in &node.children {
-            walk(child, &url, host, lines);
+            walk(child, &url, host, entries);
         }
         for slot in node.slots.values() {
-            walk(slot, &url, host, lines);
+            walk(slot, &url, host, entries);
         }
     }
 
-    let mut lines = vec![[
-        "HOST".to_owned(),
-        "URL".to_owned(),
-        "ANSWERED BY".to_owned(),
-        "FILE".to_owned(),
-    ]];
+    let mut entries = Vec::new();
     for tree in &tree.trees {
         let host = if !tree.hosts.is_empty() {
             tree.hosts.join(",")
@@ -274,7 +288,26 @@ fn route_table(tree: &spark_router::manifest::Manifest) -> String {
         } else {
             format!("({}, by middleware)", tree.name)
         };
-        walk(&tree.root, "", &host, &mut lines);
+        walk(&tree.root, "", &host, &mut entries);
+    }
+    entries
+}
+
+/// The routes of `tree`, one per line, most specific first at every level.
+fn route_table(tree: &spark_router::manifest::Manifest) -> String {
+    let mut lines = vec![[
+        "HOST".to_owned(),
+        "URL".to_owned(),
+        "ANSWERED BY".to_owned(),
+        "FILE".to_owned(),
+    ]];
+    for entry in route_entries(tree) {
+        let kind = if entry.rust {
+            format!("{} (rust)", entry.kind)
+        } else {
+            entry.kind.to_owned()
+        };
+        lines.push([entry.host, entry.url, kind, entry.file]);
     }
     let widths: Vec<usize> = (0..3)
         .map(|column| {
