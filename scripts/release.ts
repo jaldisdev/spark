@@ -35,6 +35,8 @@ const root = path.resolve(import.meta.dirname, '..');
 /** The npm packages that are released. */
 const NPM_PACKAGES = ['packages/spark', 'packages/create-spark'];
 
+const LICENCES = ['LICENSE-MIT', 'LICENSE-APACHE'];
+
 /** Prebuilt server binaries, by npm platform name, as Node reports `process.platform-arch`. */
 export const PLATFORMS: Record<string, { os: string; cpu: string; libc?: string }> = {
   'darwin-arm64': { os: 'darwin', cpu: 'arm64' },
@@ -128,6 +130,10 @@ async function platform(name: string, binary: string): Promise<void> {
   const installed = path.join(root, directory, 'bin', 'spark');
   await copyFile(path.resolve(binary), installed);
   await chmod(installed, 0o755);
+  // npm leaves symlinks out of packages, so the licence texts are copied.
+  for (const licence of LICENCES) {
+    await copyFile(path.join(root, licence), path.join(root, directory, licence));
+  }
   await writeJson(`${directory}/package.json`, {
     name: `@jaldis/spark-${name}`,
     version,
@@ -137,7 +143,7 @@ async function platform(name: string, binary: string): Promise<void> {
     os: [target.os],
     cpu: [target.cpu],
     ...(target.libc === undefined ? {} : { libc: [target.libc] }),
-    files: ['bin'],
+    files: ['bin', ...LICENCES],
   });
   console.log(`Wrote ${directory} with ${path.basename(binary)}.`);
 }

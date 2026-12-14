@@ -21,6 +21,8 @@ pnpm-debug.log*
 *.node
 packages/*/bin/
 packages/spark-*/
+# The licence texts `prepack` copies in, since npm leaves symlinks out.
+packages/*/LICENSE-*
 
 # Build output
 dist/

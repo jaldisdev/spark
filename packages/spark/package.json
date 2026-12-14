@@ -13,7 +13,9 @@
     "spark": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "exports": {
     "./vite": {
@@ -88,6 +90,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "cp ../../LICENSE-MIT ../../LICENSE-APACHE .",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
