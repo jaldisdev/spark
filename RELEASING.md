@@ -52,9 +52,14 @@ secrets of the `release` environment:
   organisation's packages without two-factor authentication, expiring soon.
 - `CARGO_REGISTRY_TOKEN`: a crates.io token with the `publish-new` scope.
 
-Once the release is out, set up the trusted publisher for each of the five npm
-packages and seven crates, then delete both secrets and revoke the tokens.
-Without the secrets, the workflow publishes through trusted publishing.
+Once the release is out, delete both secrets and revoke the tokens, and set
+up the trusted publisher for each of the seven crates. Without the secrets,
+the workflow publishes through trusted publishing.
+
+npm drops a trusted publisher that is not used within two days of being set
+up. So set up the five npm packages' trusted publishers (allowing
+`npm publish`, which the workflow runs) right before the second release, and
+tag it within those two days.
 
 `workflow_dispatch` runs everything but the publishing, to try a release
 without making one.
