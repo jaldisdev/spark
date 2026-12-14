@@ -9,6 +9,8 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
 The first release.
 
 ### Added

@@ -37,8 +37,6 @@ pnpm install
 pnpm dev
 ```
 
-Spark is in development and not yet released.
-
 ## Documentation
 
 - [Overview](docs/overview.md)
