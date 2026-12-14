@@ -38,6 +38,9 @@ The first release.
   `src/routes.ts` (or `src/routes/index.ts`) instead, typed converters
   (`[id:int]`, custom ones), groups, parallel routes, a tree of its own per
   configured host, typed routes and `href()`.
+- Intercepting routes: `(.)`, `(..)`, `(..)(..)` and `(...)` directories in
+  a slot (or `intercept()` in `src/routes.ts`) show a URL over the page it was
+  linked from; loaded directly, the URL shows its own page.
 - Pre-rendering: pages with `export const prerender = true` (and
   `generateStaticParams()`) are rendered by `spark build` and served from
   files by Rust; they are rendered again in the background after
@@ -55,8 +58,15 @@ The first release.
   503 pages, and a development error overlay.
 - Server actions with progressive enhancement, `cookies()`, `headers()`,
   request `locals()`, `route.ts` handlers.
+- `spark.config.ts` is the only configuration an application needs: React,
+  the React Compiler (`reactCompiler`), `define`, `tsconfig.json` paths and
+  React's strict mode (`reactStrictMode`) are built in, and `vite` takes
+  further Vite settings and plugins.
 - `spark.config.ts`: redirects, rewrites (three phases) and headers with
   `has` / `missing` conditions, applied in Rust; `@jaldis/spark/testing`.
+- Prerendered pages say how they were served in a `spark-cache` header
+  (`HIT`, `STALE`, `MISS`); `cacheHeader` and `serverHeader` turn it and the
+  `Server` header off.
 - Middleware: a global stack and route-scoped middleware in JavaScript, with
   matchers evaluated in Rust.
 - Images: `<Image>` from `@jaldis/spark/image` with `srcset`, `fill`,
@@ -87,7 +97,11 @@ The first release.
 - Native code: `route.rs` handlers, `middleware.rs`, commands imported from
   `spark:native/*`, plugins; `spark-build` and `include_native!()`.
 - The `spark` command: `dev` (Vite in front of a restarting Spark server, with
-  Rust rebuilds), `build` (atomic releases), `start`, `routes`, `types`.
-- Compression (brotli and gzip, streamed), precompressed static files.
+  Rust rebuilds, a request log, and restarts when files listed in
+  `dev.restartOn` change), `build` (atomic releases, shown as a list of steps
+  with a summary of the routes), `start`, `routes` (also as `--json`),
+  `types`.
+- Compression (brotli and gzip, streamed), precompressed static files; builds
+  reuse the precompressed files and React Compiler output of earlier builds.
 - Metrics per route, isolate pool and data cache metrics, request tracing.
 - `@jaldis/create-spark`.

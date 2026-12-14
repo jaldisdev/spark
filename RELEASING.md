@@ -3,7 +3,7 @@
 Every package and crate of Spark is released together, at one version, from a
 tag. Nothing is published by hand.
 
-1. Make sure `main` is green, including the end-to-end job.
+1. Make sure `canary` is green, including the end-to-end job.
 2. Set the version and date the changelog:
 
    ```sh
