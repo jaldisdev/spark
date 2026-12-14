@@ -1,6 +1,6 @@
 {
   "name": "@jaldis/create-spark",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Create a Spark application: pnpm create @jaldis/spark",
   "license": "MIT OR Apache-2.0",
   "repository": {
