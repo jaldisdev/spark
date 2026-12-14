@@ -17,6 +17,8 @@
 // limitations under the License.
 //
 
+import type { UserConfig } from 'vite';
+
 /** A converter routes can name, as in `[id:hex]`. */
 export type ConverterConfig = {
   /** A regular expression (Rust syntax) the whole segment must match. */
@@ -142,6 +144,24 @@ export type SparkConfig = {
    * same either way.
    */
   reactStrictMode?: boolean;
+  /**
+   * Whether components are compiled with the React Compiler, which memoizes
+   * them so they re-render less. Defaults to `false`. Results are cached in
+   * `.build/cache`, so a build compiles only the files that changed.
+   */
+  reactCompiler?: boolean;
+  /**
+   * Expressions replaced in the code as it is built, such as
+   * `{ API_URL: 'https://…', 'process.env.REGION': 'eu' }`. The values are
+   * written into the code as JSON.
+   */
+  define?: Record<string, unknown>;
+  /**
+   * Vite settings for what Spark does not cover itself, such as plugins for
+   * other file types. Merged into the configuration Spark gives Vite; module
+   * aliases come from `paths` in `tsconfig.json`.
+   */
+  vite?: UserConfig;
   /** How `spark dev` behaves. */
   dev?: {
     /**
@@ -258,6 +278,13 @@ export type ResolvedConfig = {
   dev: { restartOn: string[] };
   /** For the browser's bundle, where it decides whether React runs in `<StrictMode>`. */
   reactStrictMode: boolean;
+  /** How the code is built; the server never reads it. */
+  build: {
+    reactCompiler: boolean;
+    /** Each value as the code it replaces with: JSON. */
+    define: Record<string, string>;
+    vite: UserConfig;
+  };
   server: ServerConfig;
 };
 
@@ -308,6 +335,24 @@ function integer(value: unknown, where: string, minimum: number, maximum: number
     fail(where, `must be a whole number from ${String(minimum)} to ${String(maximum)}`);
   }
   return value;
+}
+
+function definitions(value: unknown): Record<string, string> {
+  if (value === undefined) return {};
+  const entries = Object.entries(record(value, 'define'));
+  return Object.fromEntries(
+    entries.map(([name, replacement]) => {
+      const json = JSON.stringify(replacement) as string | undefined;
+      if (json === undefined) fail(`define.${name}`, 'must be a value JSON can write');
+      return [name, json];
+    }),
+  );
+}
+
+function viteSettings(value: unknown): UserConfig {
+  if (value === undefined) return {};
+  // Vite checks its own settings; Spark only needs them to be an object.
+  return record(value, 'vite');
 }
 
 function devSettings(value: unknown): ResolvedConfig['dev'] {
@@ -756,11 +801,19 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'cacheHeader',
     'dev',
     'reactStrictMode',
+    'reactCompiler',
+    'define',
+    'vite',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
     dev: devSettings(config['dev']),
     reactStrictMode: flag(config['reactStrictMode'], 'reactStrictMode', true),
+    build: {
+      reactCompiler: flag(config['reactCompiler'], 'reactCompiler', false),
+      define: definitions(config['define']),
+      vite: viteSettings(config['vite']),
+    },
     server: {
       hosts: hosts(config['hosts']),
       converters: converters(config['converters']),

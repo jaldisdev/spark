@@ -50,10 +50,15 @@ and writes the result into the release, where the server checks it again. In
 | `server`                           | Defaults for `spark start`: `host`, `port`, `isolates`. Its options take precedence.                                         |
 | `serverHeader`                     | `false` leaves out `Server: spark`. On by default.                                                                           |
 | `cacheHeader`                      | `false` leaves out `spark-cache` on [prerendered pages](rendering.md#revalidation). On by default.                           |
+| `reactCompiler`                    | `true` compiles components with the React Compiler, cached in `.build/cache` so a build compiles only changed files.         |
+| `define`                           | Expressions replaced in the code as it is built: `{ API_URL: '…', 'process.env.REGION': 'eu' }`; values are written as JSON. |
+| `vite`                             | Vite settings for what Spark does not cover, such as `plugins` for other file types; merged into Spark's own.                |
 | `reactStrictMode`                  | `false` runs the browser's React tree outside `<StrictMode>`. On by default; it only acts in development.                    |
 | `dev`                              | `restartOn`: files or directories whose changes restart the server in `spark dev`; see [the CLI](cli.md#spark-dev).          |
 
-Vite settings (aliases, `define`, plugins) stay in `vite.config.ts`.
+Spark brings React's Vite plugin and takes module aliases from `paths` in
+`tsconfig.json`, so an application needs no `vite.config.ts`. One that has
+it keeps working: it must include `spark()`, and no `react()` of its own.
 
 ## Patterns
 

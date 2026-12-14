@@ -41,11 +41,32 @@ describe('resolveConfig', () => {
     await expect(resolveConfig({ reactStrictMode: 'yes' })).rejects.toThrow('reactStrictMode');
   });
 
+  it('takes the build settings: compiler, constants and Vite', async () => {
+    const plugin = { name: 'example' };
+    const { build } = await resolveConfig({
+      reactCompiler: true,
+      define: { API_URL: 'https://api.example.com', 'process.env.REGION': 'eu', DEBUG: false },
+      vite: { plugins: [plugin] },
+    });
+    expect(build.reactCompiler).toBe(true);
+    expect(build.define).toEqual({
+      API_URL: '"https://api.example.com"',
+      'process.env.REGION': '"eu"',
+      DEBUG: 'false',
+    });
+    expect(build.vite.plugins).toEqual([plugin]);
+    await expect(resolveConfig({ define: { MISSING: undefined } })).rejects.toThrow(
+      'define.MISSING',
+    );
+    await expect(resolveConfig({ vite: 'nope' })).rejects.toThrow('vite');
+  });
+
   it('defaults everything when there is no configuration', async () => {
     expect(await resolveConfig(undefined)).toEqual({
       middleware: undefined,
       dev: { restartOn: [] },
       reactStrictMode: true,
+      build: { reactCompiler: false, define: {}, vite: {} },
       server: {
         hosts: {},
         converters: {},

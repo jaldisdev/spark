@@ -28,6 +28,7 @@ import { access, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { connect, createServer as createNetServer } from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
 import { createBuilder, createServer, loadEnv, type Logger, type ViteDevServer } from 'vite';
@@ -219,6 +220,25 @@ function prebuiltBinary(): string | undefined {
   }
 }
 
+const VITE_CONFIG_FILES = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map(
+  (extension) => `vite.config.${extension}`,
+);
+
+/**
+ * How Vite finds the configuration: the application's own `vite.config.*`, or
+ * else Spark's, which needs nothing but `spark.config.ts`. Spark's is loaded
+ * natively: bundled into a temporary file, its paths into this package would
+ * point nowhere.
+ */
+function viteConfig(root: string): { configFile: string; configLoader?: 'native' } {
+  const own = VITE_CONFIG_FILES.find((file) => existsSync(path.join(root, file)));
+  if (own !== undefined) return { configFile: path.join(root, own) };
+  return {
+    configFile: fileURLToPath(new URL('./default-vite-config.js', import.meta.url)),
+    configLoader: 'native',
+  };
+}
+
 /** This package's version, for the CLI's heading. */
 async function version(): Promise<string> {
   const manifest = JSON.parse(
@@ -401,6 +421,7 @@ async function build(root: string, verbose: boolean): Promise<void> {
     await progress.step('Bundling the application', async (step) => {
       const builder = await createBuilder({
         root,
+        ...viteConfig(root),
         customLogger: stepLogger(step),
         // Below `warn`, the bundler's own reporter writes its progress to the
         // terminal from native code, past any capture, through the step list.
@@ -576,6 +597,7 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   };
   const vite = await createServer({
     root,
+    ...viteConfig(root),
     // What Spark prints stays on screen
     clearScreen: false,
     server: { port: portOption(arguments_), strictPort: true },

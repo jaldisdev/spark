@@ -18,15 +18,19 @@
 //
 
 import { createHash } from 'node:crypto';
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { access, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliCompress, constants as zlib, gzip } from 'node:zlib';
 
+import babel from '@rolldown/plugin-babel';
+import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import rsc from '@vitejs/plugin-rsc';
-import { runnerImport, type Plugin, type PluginOption } from 'vite';
+import { mergeConfig, runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { resolveConfig, type ResolvedConfig } from './config.js';
 import { devProxy, devRunner } from './dev.js';
@@ -58,6 +62,13 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
   const rscEntry = path.join(runtimeDirectory, 'entry.rsc.js');
   const buildDirectory = options.buildDirectory ?? '.build';
   const loaded: LoadedConfig = { current: undefined };
+  // Read before Vite asks for the plugins: the application's own and the
+  // React Compiler's depend on it. Relative to where Spark runs, the project.
+  const configFile = path.resolve(options.configFile ?? 'spark.config.ts');
+  const ready = loadConfig(configFile).then((config) => {
+    loaded.current = config;
+    return config;
+  });
   // `spark build` names the release and publishes it once the native code is
   // in it too; a plain `vite build` does both itself.
   const assigned = process.env[RELEASE_VARIABLE];
@@ -70,7 +81,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
         client: path.join(runtimeDirectory, 'entry.browser.js'),
       },
     }),
-    configuration(loaded, options.configFile ?? 'spark.config.ts', buildDirectory),
+    configuration(ready, configFile, buildDirectory),
     outputLayout(buildDirectory, release),
     routesModule(loaded, buildDirectory),
     middlewareModule(loaded),
@@ -82,7 +93,104 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     buildOutput(loaded, buildDirectory, release),
     devRunner({ runtimeDirectory, rscEntry, buildDirectory }),
     devProxy(),
+    react(),
+    ready.then(async (config): Promise<PluginOption[]> => [
+      config.build.reactCompiler ? await reactCompiler(buildDirectory) : null,
+      config.build.vite.plugins ?? [],
+    ]),
   ];
+}
+
+// Entries no build has asked for this long are removed
+const COMPILED_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;
+
+type TransformHandler = (
+  this: { environment: { name: string; config: { root: string } } },
+  code: string,
+  id: string,
+  meta: unknown,
+) => unknown;
+
+function isTransformHook(value: unknown): value is { handler: TransformHandler } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { handler?: unknown }).handler === 'function'
+  );
+}
+
+/** The version of an installed package, found from its entry point. */
+function packageVersion(name: string): string {
+  const require = createRequire(import.meta.url);
+  for (let directory = path.dirname(require.resolve(name)); ; directory = path.dirname(directory)) {
+    const manifest = path.join(directory, 'package.json');
+    if (existsSync(manifest)) {
+      const read = JSON.parse(readFileSync(manifest, 'utf8')) as {
+        name?: unknown;
+        version?: unknown;
+      };
+      if (read.name === name && typeof read.version === 'string') return read.version;
+    }
+    if (path.dirname(directory) === directory) throw new Error(`no package.json found for ${name}`);
+  }
+}
+
+/**
+ * The React Compiler, with each result kept on disk: the pass takes most of a
+ * client build, and its result depends only on the file, the environment it
+ * is built for and the compiler's packages, all of which are in the key.
+ */
+async function reactCompiler(buildDirectory: string): Promise<Plugin> {
+  const plugin = await babel({ presets: [reactCompilerPreset()] });
+  const hook = plugin.transform;
+  if (!isTransformHook(hook)) throw new Error('the React Compiler plugin has no transform');
+  const transform = hook.handler;
+  const base = createHash('sha256');
+  for (const name of ['@rolldown/plugin-babel', 'babel-plugin-react-compiler', '@babel/core']) {
+    base.update(`${name}@${packageVersion(name)}\0`);
+  }
+  let pruned = false;
+  const cached: TransformHandler = async function (code, id, meta) {
+    const cache = path.resolve(
+      this.environment.config.root,
+      buildDirectory,
+      'cache',
+      'react-compiler',
+    );
+    if (!pruned) {
+      pruned = true;
+      await mkdir(cache, { recursive: true });
+      const now = Date.now();
+      for (const entry of await readdir(cache)) {
+        const file = path.join(cache, entry);
+        if (now - (await stat(file)).mtimeMs > COMPILED_LIFETIME_MS)
+          await rm(file, { force: true });
+      }
+    }
+    const key = base
+      .copy()
+      .update(this.environment.name)
+      .update('\0')
+      .update(id)
+      .update('\0')
+      .update(code)
+      .digest('hex');
+    const file = path.join(cache, `${key}.json`);
+    try {
+      const stored = await readFile(file, 'utf8');
+      await utimes(file, new Date(), new Date());
+      return JSON.parse(stored) as unknown;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const result = await transform.call(this, code, id, meta);
+    await writeFile(file, JSON.stringify(result ?? null));
+    return result;
+  };
+  hook.handler = cached;
+  // Typed as the bundler's plugin, which Vite's extends with hooks this one
+  // does not use; at run time it is a Vite plugin like any other
+  return plugin as unknown as Plugin;
 }
 
 type LoadedConfig = { current: ResolvedConfig | undefined };
@@ -122,31 +230,55 @@ function serverConfigSource(config: ResolvedConfig): string {
 // Read before any other Spark plugin needs a setting, and again whenever the
 // dev server restarts. The server's half is written beside the output it
 // belongs to, so dev and production each read their own.
-function configuration(loaded: LoadedConfig, configFile: string, buildDirectory: string): Plugin {
-  let file = path.resolve(configFile);
+function configuration(
+  ready: Promise<ResolvedConfig>,
+  file: string,
+  buildDirectory: string,
+): Plugin {
+  let settings: ResolvedConfig | undefined;
+  const current = (): ResolvedConfig => {
+    if (settings === undefined) throw new Error('spark.config has not been loaded yet');
+    return settings;
+  };
   return {
     name: 'spark:config',
     // How `spark dev` reads the settings meant for it
-    api: { settings: (): ResolvedConfig => loadedConfig(loaded) } satisfies SparkConfigApi,
-    async config(userConfig) {
-      file = path.resolve(userConfig.root ?? process.cwd(), configFile);
-      loaded.current = await loadConfig(file);
-      const { deviceSizes, imageSizes, qualities } = loaded.current.server.images;
-      // `<Image>` picks its widths and qualities from what the server allows.
-      return {
-        // Spark reports a build itself; gzipping every chunk for a table only
-        // `--verbose` shows costs seconds on large applications.
-        build: { reportCompressedSize: false },
-        define: {
-          __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }),
-          __SPARK_STRICT_MODE__: JSON.stringify(loaded.current.reactStrictMode),
+    api: { settings: current } satisfies SparkConfigApi,
+    async config() {
+      settings = await ready;
+      const { deviceSizes, imageSizes, qualities } = settings.server.images;
+      // Its plugins are already in place; the rest is merged as Vite settings
+      const vite = { ...settings.build.vite };
+      delete vite.plugins;
+      return mergeConfig(
+        {
+          // Module aliases come from `paths` in tsconfig.json, as the type checker reads them
+          resolve: { tsconfigPaths: true },
+          // Spark reports a build itself; gzipping every chunk for a table only
+          // `--verbose` shows costs seconds on large applications.
+          build: { reportCompressedSize: false },
+          define: {
+            ...settings.build.define,
+            // `<Image>` picks its widths and qualities from what the server allows.
+            __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }),
+            __SPARK_STRICT_MODE__: JSON.stringify(settings.reactStrictMode),
+          },
         },
-      };
+        vite,
+      );
+    },
+    configResolved(config) {
+      const refresh = config.plugins.filter((plugin) => plugin.name === 'vite:react-refresh');
+      if (refresh.length > 1) {
+        throw new Error(
+          "React's Vite plugin is in place twice: spark() includes it, so remove react() from the Vite configuration",
+        );
+      }
     },
     async configureServer(server) {
       await writeIfChanged(
         path.resolve(server.config.root, buildDirectory, 'dev/config.json'),
-        serverConfigSource(loadedConfig(loaded)),
+        serverConfigSource(current()),
       );
       server.watcher.add(file);
       const restart = (changed: string): void => {

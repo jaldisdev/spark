@@ -38,7 +38,7 @@ packages publish for web runtimes (the `workerd`, `worker`, `edge-light` and
 `browser` export conditions, or the older `browser` field of
 `package.json`). The isolates have no DOM either, so a package
 whose `browser` build needs one is pointed at its other build with a resolve
-alias or plugin in `vite.config.ts`.
+alias or plugin under `vite` in `spark.config.ts`.
 
 Files in `public/` are served from the root (`public/robots.txt` at
 `/robots.txt`). The build's own files, scripts, styles, fonts and imported
@@ -56,8 +56,7 @@ pnpm dev
 
 ```
 my-app/
-├─ spark.config.ts       # redirects, rewrites, headers, converters, …
-├─ vite.config.ts        # spark() plus any Vite plugins
+├─ spark.config.ts       # redirects, rewrites, headers, build settings, …
 └─ src/
    └─ app/
       ├─ layout.tsx      # <html> and <body>

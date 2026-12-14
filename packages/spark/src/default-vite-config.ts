@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 //
 // This source file is part of the Spark open source project.
 //
@@ -15,12 +16,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//
 
-import spark from '@jaldis/spark/vite';
-import react from '@vitejs/plugin-react';
+// The Vite configuration of an application without one of its own: Spark's
+// plugin, which takes everything else from spark.config.ts.
+
 import { defineConfig } from 'vite';
 
-export default defineConfig({
-  plugins: [spark(), react()],
-});
+import spark from './vite.js';
+
+export default defineConfig({ plugins: [spark()] });

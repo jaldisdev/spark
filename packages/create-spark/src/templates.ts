@@ -45,7 +45,6 @@ export function basic(name: string, versions: Versions): Template {
     devDependencies: {
       '@types/react': '^19.3.0',
       '@types/react-dom': '^19.3.0',
-      '@vitejs/plugin-react': '^6.3.0',
       typescript: '~6.0.3',
       vite: '^8.4.0',
     },
@@ -61,20 +60,12 @@ export function basic(name: string, versions: Versions): Template {
       skipLibCheck: true,
       types: ['vite/client'],
     },
-    include: ['src', 'vite.config.ts', 'spark.config.ts', '.build/types'],
+    include: ['src', 'spark.config.ts', '.build/types'],
   };
   return {
     'package.json': `${JSON.stringify(packageJson, null, 2)}\n`,
     'tsconfig.json': `${JSON.stringify(tsconfig, null, 2)}\n`,
     '.gitignore': 'node_modules/\n.build/\ntarget/\n',
-    'vite.config.ts': `import spark from '@jaldis/spark/vite';
-import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
-
-export default defineConfig({
-  plugins: [spark(), react()],
-});
-`,
     'spark.config.ts': `import { defineConfig } from '@jaldis/spark/config';
 
 export default defineConfig({
