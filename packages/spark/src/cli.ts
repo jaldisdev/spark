@@ -334,7 +334,10 @@ function printRoutes(
   routes: readonly ListedRoute[],
   pages: readonly PrerenderedPage[],
 ): void {
-  const served = routes.filter((route) => route.kind !== 'middleware');
+  // An intercepting route answers a URL a page of its own is listed for.
+  const served = routes.filter(
+    (route) => route.kind !== 'middleware' && route.kind !== 'intercepting',
+  );
   const hosts = [...new Set(served.map((route) => route.host))];
   const marks = { prerendered: false, someParameters: false, onDemand: false };
   for (const host of hosts) {

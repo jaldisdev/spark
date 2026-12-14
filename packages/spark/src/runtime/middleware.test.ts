@@ -90,6 +90,7 @@ function node(directory: string, files: PlanNode['files'], child?: PlanNode): Pl
 const plan: Plan = {
   host: null,
   leaf: 'page',
+  intercepted: false,
   params: [['project', 'apollo']],
   root: node(
     '',
@@ -174,6 +175,7 @@ describe('middleware', () => {
     const resolved: Plan = {
       host: null,
       leaf: 'page',
+      intercepted: false,
       params: [],
       root: node('new', { page: 'new/page.tsx' }),
     };

@@ -46,8 +46,15 @@ import type {
   RouterState,
   SegmentPayload,
 } from './payload.js';
-import { DIMENSIONS_HEADER, dimensionsFingerprint, slotId } from './payload.js';
 import {
+  DIMENSIONS_HEADER,
+  FROM_HEADER,
+  INTERCEPTED_HEADER,
+  dimensionsFingerprint,
+  slotId,
+} from './payload.js';
+import {
+  interceptingSlot,
   leafFile,
   rendersOnFullLoad,
   type FileKind,
@@ -69,6 +76,16 @@ const COMPONENT_TYPE = 'text/x-component';
 const ROUTER_STATE_HEADER = 'spark-router-state';
 /** The parallel routes a navigation dismisses: their `slotId`s, URI-encoded and comma-separated. */
 const DISMISS_HEADER = 'spark-dismiss';
+
+const COMPONENT_VARY = [
+  'accept',
+  ROUTER_STATE_HEADER,
+  'spark-refresh',
+  DIMENSIONS_HEADER,
+  DISMISS_HEADER,
+  FROM_HEADER,
+  INTERCEPTED_HEADER,
+].join(', ');
 const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
 const CLIENT_REFERENCE = Symbol.for('react.client.reference');
 
@@ -607,19 +624,35 @@ function readRouterState(request: Request): RouterState | undefined {
   }
 }
 
-function readDismissed(request: Request): Set<string> {
-  const header = request.headers.get(DISMISS_HEADER) ?? '';
+/**
+ * The parallel routes a navigation closes: those it asks to dismiss, and an
+ * intercepting route open in the browser that the new URL does not answer
+ * in the same place.
+ */
+function readDismissed(request: Request, plan: Plan | null): Set<string> {
   const dismissed = new Set<string>();
-  for (const encoded of header.split(',')) {
-    if (encoded === '') continue;
-    try {
-      dismissed.add(decodeURIComponent(encoded));
-    } catch {
-      // A slot the server cannot read stays open, as without the header.
-      continue;
-    }
+  for (const encoded of (request.headers.get(DISMISS_HEADER) ?? '').split(',')) {
+    const slot = decodeSlot(encoded);
+    if (slot !== undefined) dismissed.add(slot);
   }
+  const open = decodeSlot(request.headers.get(INTERCEPTED_HEADER) ?? '');
+  if (open !== undefined && open !== interceptedSlotId(plan)) dismissed.add(open);
   return dismissed;
+}
+
+function decodeSlot(encoded: string): string | undefined {
+  if (encoded === '') return undefined;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    // A slot the server cannot read stays open, as without the header.
+    return undefined;
+  }
+}
+
+function interceptedSlotId(plan: Plan | null): string | undefined {
+  const slot = plan === null ? undefined : interceptingSlot(plan);
+  return slot === undefined ? undefined : slotId(segmentKey(slot.owner), slot.name);
 }
 
 /** The page's root segment, carrying the page's head. */
@@ -1023,7 +1056,8 @@ async function respond(
   // A prerendered page is rendered for every visitor at once.
   const leaf = plan === null ? undefined : leafFile(plan.root);
   const leafModule = leaf === undefined ? undefined : await load(leaf);
-  if (leaf !== undefined && leafModule?.['prerender'] === true) {
+  // An intercepting route renders over a visitor's own page, never for everyone.
+  if (leaf !== undefined && plan?.intercepted !== true && leafModule?.['prerender'] === true) {
     store.prerendering = leaf;
     const revalidate = leafModule['revalidate'];
     if (revalidate !== undefined && revalidate !== false) {
@@ -1048,7 +1082,7 @@ async function respond(
         (request.headers.get(DIMENSIONS_HEADER) ?? '') !== dimensionsFingerprint(store.dimensions)),
     replacement: undefined,
     backgrounds: new Map(),
-    dismissed: wantsComponents ? readDismissed(request) : new Set(),
+    dismissed: wantsComponents ? readDismissed(request, plan) : new Set(),
   };
   const slotsOpen = plan === null ? undefined : await openSlots(plan);
   if (slotsOpen !== undefined) rendering.backgrounds = slotsOpen.backgrounds;
@@ -1092,7 +1126,7 @@ async function respond(
           status: statusOf(failure),
           headers: {
             'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-            vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}, ${DISMISS_HEADER}`,
+            vary: COMPONENT_VARY,
           },
         });
       }
@@ -1106,6 +1140,7 @@ async function respond(
   };
 
   if (wantsComponents) {
+    const intercepted = interceptedSlotId(plan);
     // Navigations stream right away; boundaries in the browser handle what
     // fails, and the client router follows redirects.
     const payload: Payload = found
@@ -1116,6 +1151,7 @@ async function respond(
           ),
           action: outcome.result,
           ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
+          ...(intercepted === undefined ? {} : { intercepted }),
         }
       : {
           root: withHead(
@@ -1131,7 +1167,7 @@ async function respond(
       status: found ? 200 : 404,
       headers: {
         'content-type': `${COMPONENT_TYPE};charset=utf-8`,
-        vary: `accept, ${ROUTER_STATE_HEADER}, spark-refresh, ${DIMENSIONS_HEADER}, ${DISMISS_HEADER}`,
+        vary: COMPONENT_VARY,
       },
     });
   }

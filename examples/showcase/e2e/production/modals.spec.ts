@@ -136,3 +136,57 @@ test('a nested slot opened directly closes to its layout', async ({ page }) => {
   await expect(page.locator('#members')).toBeHidden();
   await expect(page).toHaveURL('/projects/spark');
 });
+
+const photo = (page: Page) => page.locator('#photo');
+
+test('an intercepting route opens a URL over the page it was linked from', async ({
+  page,
+  documents,
+}) => {
+  await page.goto('/gallery');
+  await page.getByRole('link', { name: 'Photo 1' }).click();
+  await expect(photo(page)).toContainText('Photo 1 in the gallery');
+  await expect(page).toHaveURL('/photos/1');
+  await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+
+  // Inside the modal, the next photo is intercepted too.
+  await page.getByRole('link', { name: 'Next photo' }).click();
+  await expect(photo(page)).toContainText('Photo 2 in the gallery');
+  await expect(page).toHaveURL('/photos/2');
+  await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Close' }).click();
+  await expect(photo(page)).toBeHidden();
+  await expect(page).toHaveURL('/gallery');
+  await page.goForward();
+  await expect(photo(page)).toContainText('Photo 1 in the gallery');
+  expect(documents()).toBe(1);
+
+  // A reload shows the URL's own page.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Photo 1', exact: true })).toBeVisible();
+  await expect(photo(page)).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeHidden();
+});
+
+test('a link out of an intercepting route closes it', async ({ page }) => {
+  await page.goto('/gallery');
+  await page.getByRole('link', { name: 'Photo 1' }).click();
+  await expect(photo(page)).toBeVisible();
+  await page.getByRole('link', { name: 'All photos' }).click();
+  await expect(page).toHaveURL('/gallery');
+  await expect(photo(page)).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+});
+
+test('an intercepting route answers only navigations from its layout', async ({
+  page,
+  documents,
+}) => {
+  await page.goto('/photos/1');
+  await page.getByRole('link', { name: 'Photo 2' }).click();
+  await expect(page).toHaveURL('/photos/2');
+  await expect(page.getByRole('heading', { name: 'Photo 2', exact: true })).toBeVisible();
+  await expect(photo(page)).toBeHidden();
+  expect(documents()).toBe(1);
+});

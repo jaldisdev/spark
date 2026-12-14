@@ -103,10 +103,24 @@ export type Payload = {
    * Keyed by `slotId`.
    */
   dismiss?: Record<string, string>;
+  /**
+   * The `slotId` of the parallel route an intercepting route answered in,
+   * over the page the browser showed.
+   */
+  intercepted?: string;
 };
 
 /** The header that carries the dimensions fingerprint the browser's pages have. */
 export const DIMENSIONS_HEADER = 'spark-dimensions';
+
+/**
+ * The path of the page the browser shows behind any intercepting route, which
+ * decides whether one answers a navigation.
+ */
+export const FROM_HEADER = 'spark-from';
+
+/** The `slotId` of the intercepting route open, which closes when the browser leaves it. */
+export const INTERCEPTED_HEADER = 'spark-intercepted';
 
 /**
  * A short, header-safe digest of a request's dimensions; empty without any.

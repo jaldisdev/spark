@@ -55,6 +55,8 @@ export type Plan = {
   leaf: 'page' | 'route';
   params: Array<[string, ParamValue]>;
   root: PlanNode;
+  /** Whether an intercepting route answers, in a slot over the page the browser shows. */
+  intercepted: boolean;
 };
 
 export type ServerContext = {
@@ -112,4 +114,16 @@ export function leafFile(node: PlanNode): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * The parallel route an intercepted plan opens, as the layout node that holds
+ * it and the slot's name: the level whose own page the plan leaves as shown.
+ */
+export function interceptingSlot(plan: Plan): { owner: PlanNode; name: string } | undefined {
+  if (!plan.intercepted) return undefined;
+  let node = plan.root;
+  while (node.children?.kind === 'matched') node = node.children.node;
+  const name = Object.entries(node.slots).find(([, slot]) => slot.kind === 'matched')?.[0];
+  return name === undefined ? undefined : { owner: node, name };
 }

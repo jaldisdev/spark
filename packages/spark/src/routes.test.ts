@@ -22,6 +22,7 @@ import { describe, expect, it } from 'vitest';
 import {
   defineRoutes,
   flattenRoutes,
+  intercept,
   group,
   host,
   href,
@@ -62,6 +63,45 @@ describe('flattenRoutes', () => {
     ]);
   });
 
+  it('lays an intercepting route out as the directory that intercepts its target', () => {
+    const files = flattenRoutes(
+      [
+        route('/teams/[team]', { layout: './team.tsx' }, [
+          slot('modal', { default: './closed.tsx' }, [
+            intercept('/teams/[team]/members/[member]', { page: './member.tsx' }),
+            intercept('/teams/[team]/settings', { page: './settings.tsx' }, [
+              route('billing', { page: './billing.tsx' }),
+            ]),
+            intercept('/teams/other', { page: './other.tsx' }),
+            intercept('/login', { page: './login.tsx' }),
+          ]),
+        ]),
+      ],
+      (written) => written,
+    ).map((file) => file.path);
+    expect(files).toEqual([
+      'teams/[team]/layout.tsx',
+      'teams/[team]/@modal/default.tsx',
+      'teams/[team]/@modal/(.)members/[member]/page.tsx',
+      'teams/[team]/@modal/(.)settings/page.tsx',
+      'teams/[team]/@modal/(.)settings/billing/page.tsx',
+      'teams/[team]/@modal/(..)other/page.tsx',
+      'teams/[team]/@modal/(...)login/page.tsx',
+    ]);
+  });
+
+  it('refuses an intercepting route outside a slot, or for its own layout', () => {
+    expect(() =>
+      flattenRoutes([intercept('/photos', { page: './photo.tsx' })], (written) => written),
+    ).toThrow('must sit directly in a slot()');
+    expect(() =>
+      flattenRoutes(
+        [route('/feed', {}, [slot('modal', {}, [intercept('/feed', { page: './feed.tsx' })])])],
+        (written) => written,
+      ),
+    ).toThrow("cannot intercept its own layout's URL");
+  });
+
   it('puts a root route at the top of the tree', () => {
     expect(flattenRoutes([route('/', { page: './home.tsx' })], (written) => written)).toEqual([
       { path: 'page.tsx', module: './home.tsx' },
@@ -97,6 +137,7 @@ describe('routeRegistrySource', () => {
       '(shop)/@cart/cart/page.tsx',
       'docs/[[...path]]/page.tsx',
       'api/things/[id]/route.ts',
+      'feed/@modal/(..)photo/[id]/page.tsx',
     ]);
     expect(source).toContain('    "/": Record<string, never>;');
     expect(source).toContain('    "/blog/[id:int]": { id: number };');
@@ -105,7 +146,10 @@ describe('routeRegistrySource', () => {
     expect(source).toContain('    "/docs/[[...path]]": { path?: string[] };');
     expect(source).toContain('    "/api/things/[id]": { id: string };');
     expect(source).not.toContain('layout');
-    expect(source).toContain('  interface SlotRegistry {\n    "cart": true;\n  }');
+    expect(source).not.toContain('photo');
+    expect(source).toContain(
+      '  interface SlotRegistry {\n    "cart": true;\n    "modal": true;\n  }',
+    );
   });
 });
 

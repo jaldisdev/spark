@@ -30,7 +30,14 @@ import { hydrateRoot } from 'react-dom/client';
 
 import { interruptOf } from '../interrupts.js';
 import type { Payload } from './payload.js';
-import { App, applyPayload, currentRouterState, initialize, refresh } from './router.js';
+import {
+  App,
+  applyPayload,
+  currentRouterState,
+  initialize,
+  interceptionHeaders,
+  refresh,
+} from './router.js';
 import { readRscPayload } from './rsc-payload.js';
 
 const COMPONENT_TYPE = 'text/x-component';
@@ -41,8 +48,10 @@ setServerCallback(async (id, args) => {
   const temporaryReferences = createTemporaryReferenceSet();
   const headers: Record<string, string> = { accept: COMPONENT_TYPE, 'spark-action': id };
   const state = currentRouterState();
-  if (state !== undefined)
+  if (state !== undefined) {
     headers['spark-router-state'] = encodeURIComponent(JSON.stringify(state));
+    Object.assign(headers, interceptionHeaders());
+  }
   const response = fetch(window.location.href, {
     method: 'POST',
     headers,

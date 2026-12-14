@@ -36,7 +36,9 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::manifest::{DEFAULT_TREE, FileKind, Manifest, Parameter, RouteNode, Segment, Tree};
+use crate::manifest::{
+    DEFAULT_TREE, FileKind, InterceptBase, Manifest, Parameter, RouteNode, Segment, Tree,
+};
 use crate::pattern::{ParamKind, STATIC_RANK};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -119,6 +121,9 @@ pub struct Plan {
     /// apply after static files give way to such routes, not to dynamic ones.
     #[serde(skip)]
     pub exact: bool,
+    /// Whether an intercepting route answers, in a slot over the page the
+    /// browser shows, rather than the URL's own page.
+    pub intercepted: bool,
 }
 
 impl Plan {
@@ -177,6 +182,7 @@ struct Compiled {
     default: Option<String>,
     children: Vec<Compiled>,
     slots: Vec<(String, Compiled)>,
+    interceptors: Vec<(InterceptBase, Compiled)>,
 }
 
 struct CompiledTree {
@@ -232,10 +238,7 @@ impl Resolver {
     /// middleware may choose, otherwise from the tree for `host`.
     pub fn resolve_in(&self, path: &str, host: Option<&str>, tree: Option<&str>) -> Option<Plan> {
         let tree = self.tree_for(host, tree)?;
-        let segments: Vec<&str> = path
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .collect();
+        let segments = split(path);
         let found = enter(&tree.root, "", &[], &segments)?;
         let leaf = if found.route { Leaf::Route } else { Leaf::Page };
         Some(Plan {
@@ -244,7 +247,140 @@ impl Resolver {
             exact: found.score.iter().all(|rank| *rank == STATIC_RANK),
             params: found.params,
             root: found.node,
+            intercepted: false,
         })
+    }
+
+    /// The plan for a client navigation from `from` to `to` when an
+    /// intercepting route answers it: the plan of `from`, with the
+    /// intercepting route in its slot and every other outlet left as the
+    /// browser shows it. Of the layouts `from` shows, the deepest one with an
+    /// intercepting route for `to` wins.
+    pub fn resolve_intercepted(
+        &self,
+        from: &str,
+        to: &str,
+        host: Option<&str>,
+        tree: Option<&str>,
+    ) -> Option<Plan> {
+        let tree = self.tree_for(host, tree)?;
+        let from_segments = split(from);
+        let to_segments = split(to);
+        let shown = enter(&tree.root, "", &[], &from_segments)?;
+
+        // The levels `from` shows in `children`, and how many URL segments
+        // each has consumed.
+        let mut levels: Vec<(&Compiled, &PlanNode, usize)> = Vec::new();
+        let mut compiled = &tree.root;
+        let mut node = &shown.node;
+        let mut depth = 0;
+        loop {
+            levels.push((compiled, node, depth));
+            let Some(PlanSlot::Matched { node: next }) = &node.children else {
+                break;
+            };
+            let Some(child) = compiled
+                .children
+                .iter()
+                .find(|child| child.directory == next.directory)
+            else {
+                break;
+            };
+            depth += match child.matcher {
+                Matcher::Transparent => 0,
+                Matcher::Static(_) | Matcher::Dynamic(..) => 1,
+                Matcher::CatchAll(..) => from_segments.len().saturating_sub(depth),
+            };
+            compiled = child;
+            node = next;
+        }
+
+        for (index, (owner, owner_node, depth)) in levels.iter().enumerate().rev() {
+            let mut best: Option<(&str, &Compiled, Found)> = None;
+            for (name, slot) in &owner.slots {
+                for (base, interceptor) in &slot.interceptors {
+                    let Some(length) = base.length(*depth) else {
+                        continue;
+                    };
+                    let (Some(shared), Some(shown_prefix)) =
+                        (to_segments.get(..length), from_segments.get(..length))
+                    else {
+                        continue;
+                    };
+                    if shared != shown_prefix {
+                        continue;
+                    }
+                    let rest = to_segments.get(length..).unwrap_or_default();
+                    let scope = levels
+                        .iter()
+                        .take(index + 1)
+                        .rev()
+                        .find(|(_, _, level_depth)| *level_depth <= length)
+                        .map_or(&[][..], |(_, level, _)| level.params.as_slice());
+                    let Some(found) = try_child(interceptor, scope, rest) else {
+                        continue;
+                    };
+                    if found.route {
+                        continue;
+                    }
+                    let mut params = scope.to_vec();
+                    params.extend(found.params.iter().cloned());
+                    let found = Found { params, ..found };
+                    let better = best
+                        .as_ref()
+                        .is_none_or(|(_, _, current)| found.score < current.score);
+                    if better {
+                        best = Some((name, slot, found));
+                    }
+                }
+            }
+            let Some((name, slot, found)) = best else {
+                continue;
+            };
+            let opened = PlanNode {
+                directory: slot.directory.clone(),
+                files: slot.files.clone(),
+                segment: String::new(),
+                params: owner_node.params.clone(),
+                leaf: None,
+                children: Some(PlanSlot::Matched {
+                    node: Box::new(found.node),
+                }),
+                slots: kept(slot),
+            };
+            let mut level = PlanNode {
+                leaf: None,
+                children: Some(PlanSlot::Unmatched {
+                    default: owner.default.clone(),
+                }),
+                slots: kept(owner),
+                ..(*owner_node).clone()
+            };
+            level.slots.insert(
+                name.to_owned(),
+                PlanSlot::Matched {
+                    node: Box::new(opened),
+                },
+            );
+            for (above, above_node, _) in levels.iter().take(index).rev() {
+                level = PlanNode {
+                    children: Some(PlanSlot::Matched {
+                        node: Box::new(level),
+                    }),
+                    slots: kept(above),
+                    ..(*above_node).clone()
+                };
+            }
+            return Some(Plan {
+                host: (!is_default(&tree.name)).then(|| tree.name.clone()),
+                leaf: Leaf::Page,
+                params: found.params,
+                root: level,
+                exact: false,
+                intercepted: true,
+            });
+        }
+        None
     }
 
     /// The directory of the root of the tree that answers, chosen as for
@@ -272,6 +408,27 @@ impl Resolver {
         });
         own.or_else(|| self.trees.iter().find(|tree| is_default(&tree.name)))
     }
+}
+
+fn split(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+/// Every slot of `node` left as the browser shows it.
+fn kept(node: &Compiled) -> BTreeMap<String, PlanSlot> {
+    node.slots
+        .iter()
+        .map(|(name, slot)| {
+            (
+                name.clone(),
+                PlanSlot::Unmatched {
+                    default: slot.default.clone(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// The tree answering hosts without one of their own: the only tree, or with
@@ -331,6 +488,11 @@ fn compile(node: &RouteNode) -> Result<Compiled, ResolverError> {
             .slots
             .iter()
             .map(|(name, slot)| Ok((name.clone(), compile(slot)?)))
+            .collect::<Result<_, ResolverError>>()?,
+        interceptors: node
+            .interceptors
+            .iter()
+            .map(|interceptor| Ok((interceptor.base, compile(&interceptor.node)?)))
             .collect::<Result<_, ResolverError>>()?,
     })
 }

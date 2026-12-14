@@ -283,8 +283,28 @@ fn trees_that_cannot_work_are_rejected() {
         ManifestError::UnsupportedExtension { .. }
     ));
     assert!(matches!(
-        rejected(&["(.)photo/page.tsx"]),
-        ManifestError::Intercepting { .. }
+        rejected(&["photo/page.tsx", "(.)photo/page.tsx"]),
+        ManifestError::InterceptOutsideSlot { .. }
+    ));
+    assert!(matches!(
+        rejected(&["layout.tsx", "@modal/(.)/page.tsx"]),
+        ManifestError::InterceptWithoutSegment { .. }
+    ));
+    assert!(matches!(
+        rejected(&["layout.tsx", "@modal/(..)photo/page.tsx", "photo/page.tsx"]),
+        ManifestError::InterceptAboveRoot { .. }
+    ));
+    assert!(matches!(
+        rejected(&["layout.tsx", "@modal/(.)photo/page.tsx"]),
+        ManifestError::InterceptWithoutTarget { .. }
+    ));
+    assert!(matches!(
+        rejected(&[
+            "feed/layout.tsx",
+            "feed/@modal/(.)photo/[id]/page.tsx",
+            "photo/[id]/page.tsx",
+        ]),
+        ManifestError::InterceptWithoutTarget { .. }
     ));
     assert!(matches!(
         rejected(&["[id:hex]/page.tsx"]),
@@ -544,4 +564,93 @@ fn middleware_can_assign_a_tree_no_host_name_reaches() {
     assert!(resolver.has_tree("standalone"));
     assert!(!resolver.has_tree("elsewhere"));
     assert!(resolver.resolve_in("/", None, Some("elsewhere")).is_none());
+}
+
+/// A feed whose photos open in a modal, and a login reachable from anywhere.
+const GALLERY: &[&str] = &[
+    "layout.tsx",
+    "page.tsx",
+    "login/page.tsx",
+    "photo/[id:int]/page.tsx",
+    "feed/layout.tsx",
+    "feed/page.tsx",
+    "feed/(list)/top/page.tsx",
+    "feed/@modal/default.tsx",
+    "feed/@modal/(..)photo/[id:int]/page.tsx",
+    "feed/@modal/(...)login/page.tsx",
+    "feed/@aside/default.tsx",
+    "feed/@aside/page.tsx",
+    "teams/[team]/layout.tsx",
+    "teams/[team]/page.tsx",
+    "teams/[team]/members/[member]/page.tsx",
+    "teams/[team]/@dialog/default.tsx",
+    "teams/[team]/@dialog/(.)members/[member]/page.tsx",
+];
+
+fn intercepted(resolver: &Resolver, from: &str, to: &str) -> Option<Plan> {
+    resolver.resolve_intercepted(from, to, None, None)
+}
+
+#[test]
+fn an_intercepting_route_opens_over_the_page_shown() {
+    let resolver = resolver(GALLERY);
+    let photo = intercepted(&resolver, "/feed", "/photo/7").expect("intercepts");
+    assert!(photo.intercepted);
+    assert_eq!(
+        photo.params,
+        vec![("id".to_owned(), ParamValue::Integer(7))]
+    );
+    assert_eq!(
+        outline(&photo),
+        "/\n\
+         children=feed\n\
+         children=none\n\
+         aside=default:feed/@aside/default.tsx\n\
+         modal=feed/@modal\n\
+         children=feed/@modal/(..)photo\n\
+         children=feed/@modal/(..)photo/[id:int]!"
+    );
+    assert_eq!(
+        photo.leaf_file(),
+        Some("feed/@modal/(..)photo/[id:int]/page.tsx")
+    );
+
+    // From any page below the layout, through groups.
+    assert!(intercepted(&resolver, "/feed/top", "/photo/7").is_some());
+    assert!(intercepted(&resolver, "/feed", "/login").is_some());
+    // Not from elsewhere, and not for URLs it does not name.
+    assert!(intercepted(&resolver, "/", "/photo/7").is_none());
+    assert!(intercepted(&resolver, "/feed", "/photo/x").is_none());
+    assert!(intercepted(&resolver, "/feed", "/feed/top").is_none());
+    // The URL itself still resolves to its own page.
+    assert_eq!(
+        plan(&resolver, "/photo/7").leaf_file(),
+        Some("photo/[id:int]/page.tsx")
+    );
+}
+
+#[test]
+fn an_intercepting_route_counts_from_its_layouts_url() {
+    let resolver = resolver(GALLERY);
+    let member =
+        intercepted(&resolver, "/teams/acme", "/teams/acme/members/ada").expect("intercepts");
+    assert_eq!(
+        member.params,
+        vec![
+            ("team".to_owned(), ParamValue::from("acme")),
+            ("member".to_owned(), ParamValue::from("ada")),
+        ]
+    );
+    assert_eq!(
+        outline(&member),
+        "/\n\
+         children=teams\n\
+         children=teams/[team]\n\
+         children=none\n\
+         dialog=teams/[team]/@dialog\n\
+         children=teams/[team]/@dialog/(.)members\n\
+         children=teams/[team]/@dialog/(.)members/[member]!"
+    );
+    // Another team's member is not shown over this team's page.
+    assert!(intercepted(&resolver, "/teams/acme", "/teams/globex/members/ada").is_none());
 }

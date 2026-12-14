@@ -149,6 +149,42 @@ layout, the page behind stays what it was. A layout in the slot may declare
 overrides it. To close the modal, see
 [navigation](navigation.md#closing-a-modal).
 
+### Intercepting routes
+
+An intercepting route shows a URL inside a slot, over the page the browser
+shows, when a link leads there from that page. Loaded directly or reloaded,
+the URL shows its own page. A photo opened from a feed is the classic case:
+
+```
+src/app/feed/layout.tsx
+src/app/feed/page.tsx
+src/app/feed/@modal/default.tsx
+src/app/feed/@modal/(..)photos/[id:int]/page.tsx     /photos/42 from /feed
+src/app/photos/[id:int]/page.tsx                     /photos/42 otherwise
+```
+
+The marker before the directory name says where the intercepted URL starts,
+counted from the URL of the layout holding the slot:
+
+| Marker     | Starts at             | `feed/@modal/…` intercepts   |
+| ---------- | --------------------- | ---------------------------- |
+| `(.)`      | the layout's URL      | `(.)photos` → `/feed/photos` |
+| `(..)`     | one segment above it  | `(..)photos` → `/photos`     |
+| `(..)(..)` | two segments above it |                              |
+| `(...)`    | the root              | `(...)login` → `/login`      |
+
+Only URL segments count: groups and slots add none. An intercepting route
+sits directly in a slot, and every page in it must stand in for a page the
+URL leads to without it; otherwise the build fails.
+
+The route answers client navigations from any page the layout shows,
+including from inside the intercepting route itself (the next photo opens in
+the same modal). Leaving it by a link to a URL it does not intercept closes
+it, as do [dismissing it](navigation.md#closing-a-modal) and the Back
+button. `router.refresh()` and server actions keep it open. A slot's
+middleware applies to the intercepting route, as to any route in the slot,
+while the middleware next to the URL's own page does not run.
+
 ## Hosts
 
 One application can serve several sites, each under host names of its own.
@@ -240,6 +276,20 @@ import { admin } from './admin';
 import { site } from './site';
 
 export default defineRoutes([...site, ...admin]);
+```
+
+`slot('name', files, children)` declares a parallel route. An
+[intercepting route](#intercepting-routes) inside one names the URL it
+intercepts as a whole pattern; Spark derives the marker from the layout's URL:
+
+```ts
+route('/feed', { layout: './feed/layout.tsx', page: './feed/page.tsx' }, [
+  slot('modal', { default: './feed/no-photo.tsx' }, [
+    // Laid out as feed/@modal/(..)photos/[id:int]
+    intercept('/photos/[id:int]', { page: './feed/photo-modal.tsx' }),
+  ]),
+]),
+route('/photos/[id:int]', { page: './photos/photo.tsx' }),
 ```
 
 With hosts configured, `host('docs', files, children)` holds the routes of

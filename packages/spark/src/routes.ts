@@ -44,6 +44,7 @@ export type RouteEntry =
   | { kind: 'route'; path: string; files: RouteFiles; children: readonly RouteEntry[] }
   | { kind: 'group'; name: string; files: RouteFiles; children: readonly RouteEntry[] }
   | { kind: 'slot'; name: string; files: RouteFiles; children: readonly RouteEntry[] }
+  | { kind: 'intercept'; target: string; files: RouteFiles; children: readonly RouteEntry[] }
   | { kind: 'host'; name: string; files: RouteFiles; children: readonly RouteEntry[] };
 
 /** A path in Spark's route syntax (`/blog/[id:int]`), relative to where it is nested. */
@@ -82,6 +83,20 @@ export function slot(
   return { kind: 'slot', name, files, children };
 }
 
+/**
+ * An intercepting route, directly in a `slot()`: on client navigations from a
+ * page its layout shows, `target` (a whole URL pattern, not a relative path)
+ * shows here, over that page. Laid out as the `(.)`, `(..)` or `(...)`
+ * directory that intercepts the same URL from the slot.
+ */
+export function intercept(
+  target: RoutePattern,
+  files: RouteFiles,
+  children: readonly RouteEntry[] = [],
+): RouteEntry {
+  return { kind: 'intercept', target, files, children };
+}
+
 export function defineRoutes(entries: readonly RouteEntry[]): readonly RouteEntry[] {
   return entries;
 }
@@ -112,27 +127,82 @@ export function flattenRoutes(
           }`,
         );
       }
-      files.push(...layOut([{ ...entry, kind: 'route', path: '/' }], resolveModule, entry.name));
+      files.push(
+        ...layOut(
+          [{ ...entry, kind: 'route', path: '/' }],
+          resolveModule,
+          entry.name,
+          [],
+          undefined,
+        ),
+      );
     } else {
-      files.push(...layOut([entry], resolveModule, hosts.size === 0 ? '' : 'default'));
+      files.push(
+        ...layOut([entry], resolveModule, hosts.size === 0 ? '' : 'default', [], undefined),
+      );
     }
   }
   return files;
+}
+
+function urlSegments(path: string): string[] {
+  return path.split('/').filter((segment) => segment !== '');
+}
+
+/**
+ * The directory name that intercepts `target` from a slot of the layout at
+ * `layoutUrl`: the marker for the URL segments both share, then the rest.
+ */
+function interceptingDirectory(target: string, layoutUrl: readonly string[]): string {
+  const segments = urlSegments(target);
+  let shared = 0;
+  while (
+    shared < layoutUrl.length &&
+    shared < segments.length &&
+    segments[shared] === layoutUrl[shared]
+  ) {
+    shared += 1;
+  }
+  const rest = segments.slice(shared);
+  if (rest.length === 0) {
+    throw new Error(
+      `intercept(${JSON.stringify(target)}): a slot of /${layoutUrl.join('/')} cannot intercept its own layout's URL or one above it`,
+    );
+  }
+  const marker =
+    shared === layoutUrl.length
+      ? '(.)'
+      : shared === 0
+        ? '(...)'
+        : '(..)'.repeat(layoutUrl.length - shared);
+  return `${marker}${rest.join('/')}`;
 }
 
 function layOut(
   entries: readonly RouteEntry[],
   resolveModule: (written: string) => string,
   directory: string,
+  url: readonly string[],
+  /** Set when `entries` sit directly in a slot. */
+  parent: 'slot' | undefined,
 ): VirtualRouteFile[] {
   const files: VirtualRouteFile[] = [];
   for (const entry of entries) {
     let location: string;
+    let entryUrl = url;
     if (entry.kind === 'host') {
       throw new Error(`host(${JSON.stringify(entry.name)}) can only be at the top level`);
     } else if (entry.kind === 'route') {
-      const segments = entry.path.split('/').filter((segment) => segment !== '');
+      const segments = urlSegments(entry.path);
       location = [directory, ...segments].filter((part) => part !== '').join('/');
+      entryUrl = [...url, ...segments];
+    } else if (entry.kind === 'intercept') {
+      if (parent !== 'slot') {
+        throw new Error(`intercept(${JSON.stringify(entry.target)}) must sit directly in a slot()`);
+      }
+      const name = interceptingDirectory(entry.target, url);
+      location = directory === '' ? name : `${directory}/${name}`;
+      entryUrl = urlSegments(entry.target);
     } else {
       const name = entry.kind === 'group' ? `(${entry.name})` : `@${entry.name}`;
       location = directory === '' ? name : `${directory}/${name}`;
@@ -145,7 +215,15 @@ function layOut(
         module: resolveModule(written),
       });
     }
-    files.push(...layOut(entry.children, resolveModule, location));
+    files.push(
+      ...layOut(
+        entry.children,
+        resolveModule,
+        location,
+        entryUrl,
+        entry.kind === 'slot' ? 'slot' : undefined,
+      ),
+    );
   }
   return files;
 }
@@ -256,6 +334,8 @@ export function routeRegistrySource(
     const name = parts.pop() ?? '';
     const base = name.slice(0, name.lastIndexOf('.'));
     if (base !== 'page' && base !== 'route') continue;
+    // An intercepting route stands in for a URL a page of its own answers.
+    if (parts.some((part) => /^\(\.{1,3}\)/.test(part))) continue;
     const segments = parts.filter((part) => !part.startsWith('@') && !/^\(.*\)$/.test(part));
     const pattern = `/${segments.join('/')}`;
     const fields: string[] = [];

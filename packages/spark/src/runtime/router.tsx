@@ -24,6 +24,8 @@ import { createContext, startTransition, useEffect, useState, type ReactNode } f
 
 import {
   DIMENSIONS_HEADER,
+  FROM_HEADER,
+  INTERCEPTED_HEADER,
   innermostSlot,
   mergePayload,
   routerState,
@@ -53,7 +55,14 @@ type Location = {
   root: SegmentPayload;
   location: PageLocation | undefined;
   dismiss: Record<string, string>;
+  interception: Interception;
 };
+
+/**
+ * The page the browser shows behind any intercepting route (its URL is the
+ * address bar's otherwise), and the `slotId` of the intercepting route open.
+ */
+type Interception = { origin: string; slot: string | undefined };
 
 /** Where the page is; provided by `App` for the navigation hooks. */
 export const LocationContext = createContext<PageLocation | null>(null);
@@ -97,10 +106,11 @@ const documentId =
 let position = 0;
 let bases: Record<string, number> = {};
 let dismissTargets: Record<string, string> = {};
+let interception: Interception = { origin: '', slot: undefined };
 const visited = new Map<string, Location>();
 const prefetched = new Map<
   string,
-  { state: string; dimensions: string; at: number; payload: Promise<Payload> }
+  { state: string; dimensions: string; from: string; at: number; payload: Promise<Payload> }
 >();
 let show: ((shown: Shown) => void) | undefined;
 const listeners = new Set<() => void>();
@@ -119,12 +129,13 @@ export function initialize(payload: Payload): void {
   const open = openSlots(root);
   bases = Object.fromEntries(Object.entries(kept?.bases ?? {}).filter(([slot]) => open.has(slot)));
   dismissTargets = payload.dismiss ?? {};
+  interception = { origin: currentUrl, slot: undefined };
   const entry = newEntry();
   window.history.replaceState(
     { ...(window.history.state as object | null), spark: entry, position, bases },
     '',
   );
-  visited.set(entry, { url: currentUrl, root, location: currentPage, dismiss: dismissTargets });
+  remember(entry);
   window.addEventListener('popstate', (event) => {
     void restore(event.state);
   });
@@ -270,13 +281,14 @@ function adoptDimensions(payload: Payload): void {
 }
 
 function isFresh(
-  cached: { state: string; dimensions: string; at: number } | undefined,
+  cached: { state: string; dimensions: string; from: string; at: number } | undefined,
   state: string,
 ): boolean {
   return (
     cached !== undefined &&
     cached.state === state &&
     cached.dimensions === currentDimensions &&
+    cached.from === fromPath() &&
     Date.now() - cached.at < PREFETCH_LIFETIME
   );
 }
@@ -286,11 +298,50 @@ export function applyPayload(payload: Payload): void {
   adoptDimensions(payload);
   const root = mergePayload(current, payload.root);
   dismissTargets = targetsFor(root, payload);
+  adoptInterception(payload, currentUrl);
   display(root, currentUrl, payload.location ?? currentPage);
   const entry = entryOf(window.history.state);
-  if (entry !== undefined) {
-    visited.set(entry, { url: currentUrl, root, location: currentPage, dismiss: dismissTargets });
-  }
+  if (entry !== undefined) remember(entry);
+}
+
+function remember(entry: string): void {
+  if (current === undefined) return;
+  visited.set(entry, {
+    url: currentUrl,
+    root: current,
+    location: currentPage,
+    dismiss: dismissTargets,
+    interception,
+  });
+}
+
+/**
+ * Note whether an intercepting route answered `url`: then the page behind it
+ * stays the one navigations start from; otherwise `url` is that page.
+ */
+function adoptInterception(payload: Payload, url: string): void {
+  interception =
+    payload.intercepted === undefined
+      ? { origin: url, slot: undefined }
+      : { origin: interception.origin, slot: payload.intercepted };
+}
+
+/** The path of the page behind any intercepting route, as the server matches it. */
+function fromPath(): string {
+  return interception.origin === '' ? '' : new URL(interception.origin).pathname;
+}
+
+/**
+ * The headers that let the server answer a request with an intercepting
+ * route, or close the one open, for requests rendering the current page.
+ */
+export function interceptionHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const from = fromPath();
+  if (from !== '') headers[FROM_HEADER] = from;
+  if (interception.slot !== undefined)
+    headers[INTERCEPTED_HEADER] = encodeURIComponent(interception.slot);
+  return headers;
 }
 
 function entryOf(state: unknown): string | undefined {
@@ -312,7 +363,9 @@ async function requestPayload(
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
   // Only for the development server's request log, which leaves prefetches out.
   if (prefetching) headers['spark-prefetch'] = '1';
-  if (state !== '') headers['spark-router-state'] = state;
+  // Without the browser's state, nothing is kept to show behind an
+  // intercepting route: the server answers the URL on its own.
+  if (state !== '') Object.assign(headers, { 'spark-router-state': state }, interceptionHeaders());
   if (refresh) headers['spark-refresh'] = '1';
   if (dismissed.length > 0)
     headers[DISMISS_HEADER] = dismissed.map((slot) => encodeURIComponent(slot)).join(',');
@@ -366,16 +419,12 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
   if (!replace) position += 1;
   bases = nextBases;
   dismissTargets = targetsFor(root, result.payload);
+  adoptInterception(result.payload, result.url);
   const entryState: EntryState = { spark: entry, position, bases };
   if (replace) window.history.replaceState(entryState, '', result.url);
   else window.history.pushState(entryState, '', result.url);
   display(root, result.url, result.payload.location);
-  visited.set(entry, {
-    url: result.url,
-    root,
-    location: currentPage,
-    dismiss: dismissTargets,
-  });
+  remember(entry);
   if (options.scroll !== false) scrollAfter(result.url);
 }
 
@@ -386,6 +435,7 @@ async function restore(state: unknown): Promise<void> {
   const known = kept === undefined ? undefined : visited.get(kept.spark);
   if (known !== undefined) {
     dismissTargets = known.dismiss;
+    interception = known.interception;
     display(known.root, known.url, known.location);
     return;
   }
@@ -398,6 +448,7 @@ async function restore(state: unknown): Promise<void> {
     adoptDimensions(payload);
     const root = mergePayload(current, payload.root);
     dismissTargets = targetsFor(root, payload);
+    adoptInterception(payload, url);
     display(root, url, payload.location);
   } catch (error) {
     console.error('restoring a history entry failed, loading the page instead:', error);
@@ -464,7 +515,7 @@ export function prefetch(href: string): void {
   );
   // A failed prefetch is simply not used; the navigation fetches again.
   payload.catch(() => prefetched.delete(target.href));
-  prefetched.set(target.href, { state, dimensions, at: Date.now(), payload });
+  prefetched.set(target.href, { state, dimensions, from: fromPath(), at: Date.now(), payload });
 }
 
 /** Render every server component of the current page again. */
@@ -473,6 +524,7 @@ export async function refresh(): Promise<void> {
   adoptDimensions(payload);
   const root = mergePayload(current, payload.root);
   dismissTargets = targetsFor(root, payload);
+  adoptInterception(payload, currentUrl);
   display(root, currentUrl, payload.location ?? currentPage);
 }
 

@@ -49,6 +49,13 @@ use spark_router::resolve::{Plan, PlanNode, PlanSlot};
 
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
+
+/// What the client router asks for when it navigates.
+const COMPONENT_TYPE: &str = "text/x-component";
+
+/// The path of the page the browser shows behind any intercepting route.
+const FROM_HEADER: &str = "spark-from";
+
 /// How many response chunks may wait for the connection to write them.
 const RESPONSE_CHANNEL_DEPTH: usize = 16;
 
@@ -438,6 +445,31 @@ impl Application {
         resolver.resolve_in(path, host_of(request).as_deref(), tree)
     }
 
+    /// The plan of an intercepting route answering a client navigation, over
+    /// the page the browser shows (`spark-from`), if one does.
+    fn intercepted(&self, request: &Request) -> Option<Plan> {
+        let navigating = request
+            .headers()
+            .get(http::header::ACCEPT)
+            .and_then(|accept| accept.to_str().ok())
+            .is_some_and(|accept| accept.contains(COMPONENT_TYPE));
+        if !navigating {
+            return None;
+        }
+        let from = request
+            .headers()
+            .get(FROM_HEADER)?
+            .to_str()
+            .ok()
+            .filter(|from| from.starts_with('/'))?;
+        self.resolver.as_ref()?.resolve_intercepted(
+            from,
+            request.uri().path(),
+            host_of(request).as_deref(),
+            crate::hosts::assigned(request),
+        )
+    }
+
     async fn answer_with_rules(self: &Arc<Self>, request: Request, facts: &mut Facts) -> Response {
         let errors = self.errors_for(&request);
         if let Some(redirect) = self.rules.redirect(facts) {
@@ -526,7 +558,9 @@ impl Application {
     /// Resolve the route, then answer it through the Rust middleware of its
     /// directories.
     async fn render(self: &Arc<Self>, request: Request) -> Response {
-        let plan = self.resolve(&request, request.uri().path());
+        let plan = self
+            .intercepted(&request)
+            .or_else(|| self.resolve(&request, request.uri().path()));
         let scoped: Vec<Arc<dyn Middleware>> = plan
             .as_ref()
             .map(|plan| {
@@ -584,7 +618,7 @@ impl Application {
         let mut missed = false;
         if !rendering_prerendered
             && let Some(prerendered) = &self.prerendered
-            && let Some(plan) = &plan
+            && let Some(plan) = plan.as_ref().filter(|plan| !plan.intercepted)
             && let Some(key) = prerendered.key(
                 &request,
                 plan.host.is_some().then(|| host_of(&request)).flatten(),

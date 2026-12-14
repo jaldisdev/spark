@@ -233,7 +233,8 @@ struct RouteEntry {
     /// `*` for every host, the hosts of a tree, or the tree the middleware assigns.
     host: String,
     url: String,
-    /// `page`, `route` or `middleware`.
+    /// `page`, `route`, `middleware`, or `intercepting` for a page that
+    /// stands in for the URL's own on client navigations.
     kind: &'static str,
     file: String,
     rust: bool,
@@ -243,8 +244,20 @@ struct RouteEntry {
 fn route_entries(tree: &spark_router::manifest::Manifest) -> Vec<RouteEntry> {
     use spark_router::manifest::{FileKind, RouteNode, Segment};
 
-    fn walk(node: &RouteNode, url: &str, host: &str, entries: &mut Vec<RouteEntry>) {
+    fn walk(
+        node: &RouteNode,
+        url: &str,
+        host: &str,
+        intercepting: bool,
+        entries: &mut Vec<RouteEntry>,
+    ) {
         let name = node.directory.rsplit('/').next().unwrap_or("");
+        // An intercepting route's own segment is its name without the marker.
+        let name = if intercepting {
+            name.trim_start_matches(['(', '.', ')'])
+        } else {
+            name
+        };
         let url = match &node.segment {
             Segment::Root | Segment::Group { .. } | Segment::Slot { .. } => url.to_owned(),
             Segment::Static { .. } | Segment::Dynamic { .. } | Segment::CatchAll { .. } => {
@@ -265,17 +278,33 @@ fn route_entries(tree: &spark_router::manifest::Manifest) -> Vec<RouteEntry> {
                 entries.push(RouteEntry {
                     host: host.to_owned(),
                     url: shown.clone(),
-                    kind: label,
+                    kind: if intercepting && kind == FileKind::Page {
+                        "intercepting"
+                    } else {
+                        label
+                    },
                     file: file.to_owned(),
                     rust: file.ends_with(".rs"),
                 });
             }
         }
         for child in &node.children {
-            walk(child, &url, host, entries);
+            walk(child, &url, host, intercepting, entries);
         }
         for slot in node.slots.values() {
-            walk(slot, &url, host, entries);
+            walk(slot, &url, host, intercepting, entries);
+        }
+        let segments: Vec<&str> = url.split('/').filter(|part| !part.is_empty()).collect();
+        for interceptor in &node.interceptors {
+            let Some(length) = interceptor.base.length(segments.len()) else {
+                continue;
+            };
+            let base: String = segments
+                .iter()
+                .take(length)
+                .map(|segment| format!("/{segment}"))
+                .collect();
+            walk(&interceptor.node, &base, host, true, entries);
         }
     }
 
@@ -288,7 +317,7 @@ fn route_entries(tree: &spark_router::manifest::Manifest) -> Vec<RouteEntry> {
         } else {
             format!("({}, by middleware)", tree.name)
         };
-        walk(&tree.root, "", &host, &mut entries);
+        walk(&tree.root, "", &host, false, &mut entries);
     }
     entries
 }

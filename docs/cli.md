@@ -145,6 +145,9 @@ docs.localhost  /                         page          docs/page.tsx
 *               /blog/[slug:slug]         page          default/blog/[slug:slug]/page.tsx
 ```
 
+An [intercepting route](routing.md#intercepting-routes) is listed under the
+URL it intercepts, as `intercepting`.
+
 `--json` lists the same as an array of `{ host, url, kind, file, rust }`.
 `--check` only validates the tree; `spark build` runs it before publishing a
 release.

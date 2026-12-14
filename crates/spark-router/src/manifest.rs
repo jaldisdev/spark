@@ -36,7 +36,7 @@
 //! node its behaviour; any other file is ignored. Siblings are kept in the
 //! order they are tried: the most specific first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,61 @@ pub struct RouteNode {
     pub children: Vec<RouteNode>,
     /// `@name` subdirectories, by name.
     pub slots: BTreeMap<String, RouteNode>,
+    /// Intercepting routes, such as `(.)photo`; only a slot holds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interceptors: Vec<Interceptor>,
+}
+
+/// A route that shows another URL inside a slot on client navigations from
+/// the slot's layout, e.g. `@modal/(..)photo/[id]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interceptor {
+    /// Where the intercepted URL starts, relative to the slot's layout.
+    pub base: InterceptBase,
+    /// The routes below the marker; its segment is the directory name
+    /// without the marker.
+    pub node: RouteNode,
+}
+
+/// The URL an intercepting route's own segments continue from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum InterceptBase {
+    /// `(.)`: the URL of the slot's layout.
+    Same,
+    /// `(..)`, `(..)(..)`: that many URL segments above it.
+    Up { levels: usize },
+    /// `(...)`: the root.
+    Root,
+}
+
+impl InterceptBase {
+    /// The marker and the rest of a directory name, if it intercepts.
+    fn parse(name: &str) -> Option<(Self, &str)> {
+        if let Some(rest) = name.strip_prefix("(...)") {
+            return Some((Self::Root, rest));
+        }
+        if let Some(rest) = name.strip_prefix("(.)") {
+            return Some((Self::Same, rest));
+        }
+        let mut levels = 0;
+        let mut rest = name;
+        while let Some(after) = rest.strip_prefix("(..)") {
+            levels += 1;
+            rest = after;
+        }
+        (levels > 0).then_some((Self::Up { levels }, rest))
+    }
+
+    /// How many URL segments of the layout's URL `depth` the intercepted URL
+    /// shares; `None` when it climbs above the root.
+    pub fn length(self, depth: usize) -> Option<usize> {
+        match self {
+            Self::Same => Some(depth),
+            Self::Up { levels } => depth.checked_sub(levels),
+            Self::Root => Some(0),
+        }
+    }
 }
 
 impl RouteNode {
@@ -225,8 +280,16 @@ pub enum ManifestError {
         #[source]
         source: PatternError,
     },
-    #[error("{directory:?}: intercepting routes like {name:?} are not supported")]
-    Intercepting { directory: String, name: String },
+    #[error(
+        "{directory:?}: an intercepting route must sit directly in a slot, such as @modal/{name}"
+    )]
+    InterceptOutsideSlot { directory: String, name: String },
+    #[error("{directory:?}: {name:?} intercepts no URL; name one after the marker, as in (.)photo")]
+    InterceptWithoutSegment { directory: String, name: String },
+    #[error("{directory:?} climbs above the root of the URL")]
+    InterceptAboveRoot { directory: String },
+    #[error("{file:?} intercepts {path:?}, but no page answers that URL")]
+    InterceptWithoutTarget { file: String, path: String },
     #[error("{directory:?} holds both {first:?} and {second:?}; keep one")]
     DuplicateFile {
         directory: String,
@@ -357,6 +420,10 @@ pub fn discover<'a>(
     for tree in &trees {
         validate(&tree.root, None)?;
         check_ambiguity(&tree.root)?;
+        let mut answered = Vec::new();
+        collect_pages(&tree.root, &[], &mut answered);
+        let answered: BTreeSet<String> = answered.into_iter().map(|(path, _)| path).collect();
+        check_interceptors(&tree.root, &[], &answered)?;
     }
     Ok(Manifest { trees })
 }
@@ -416,12 +483,40 @@ fn build(
 ) -> Result<RouteNode, ManifestError> {
     let mut children = Vec::new();
     let mut slots = BTreeMap::new();
+    let mut interceptors = Vec::new();
     for (name, child) in draft.children {
         let child_directory = if directory.is_empty() {
             name.clone()
         } else {
             format!("{directory}/{name}")
         };
+        if let Some((base, target)) = InterceptBase::parse(&name) {
+            if !matches!(segment, Segment::Slot { .. }) {
+                return Err(ManifestError::InterceptOutsideSlot {
+                    directory: child_directory,
+                    name,
+                });
+            }
+            let target_segment = if target.is_empty() {
+                None
+            } else {
+                Some(classify(&child_directory, target, converters)?)
+            };
+            let Some(
+                target_segment @ (Segment::Static { .. }
+                | Segment::Dynamic { .. }
+                | Segment::CatchAll { .. }),
+            ) = target_segment
+            else {
+                return Err(ManifestError::InterceptWithoutSegment {
+                    directory: child_directory,
+                    name,
+                });
+            };
+            let node = build(child_directory, target_segment, child, converters)?;
+            interceptors.push(Interceptor { base, node });
+            continue;
+        }
         let child_segment = classify(&child_directory, &name, converters)?;
         let node = build(child_directory, child_segment.clone(), child, converters)?;
         match child_segment {
@@ -439,6 +534,7 @@ fn build(
         files: draft.files,
         children,
         slots,
+        interceptors,
     })
 }
 
@@ -447,15 +543,6 @@ fn classify(
     name: &str,
     converters: &Converters,
 ) -> Result<Segment, ManifestError> {
-    if ["(.)", "(..)", "(...)"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-    {
-        return Err(ManifestError::Intercepting {
-            directory: directory.to_owned(),
-            name: name.to_owned(),
-        });
-    }
     if let Some(group) = name
         .strip_prefix('(')
         .and_then(|rest| rest.strip_suffix(')'))
@@ -556,6 +643,74 @@ fn validate(node: &RouteNode, slot: Option<&str>) -> Result<(), ManifestError> {
     }
     for (name, child) in &node.slots {
         validate(child, Some(name))?;
+        for interceptor in &child.interceptors {
+            validate(&interceptor.node, Some(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// What a segment adds to a URL's shape; nothing for the root, groups and slots.
+fn segment_shape(segment: &Segment) -> Option<String> {
+    match segment {
+        Segment::Root | Segment::Group { .. } | Segment::Slot { .. } => None,
+        Segment::Static { text } => Some(text.clone()),
+        Segment::Dynamic { expression, .. } | Segment::CatchAll { expression, .. } => {
+            Some(shape_of(expression))
+        }
+    }
+}
+
+fn path_of(shape: &[String]) -> String {
+    format!("/{}", shape.join("/"))
+}
+
+/// The shape of every URL a page answers below `node`, in `children` or in
+/// slots, with its file.
+fn collect_pages(node: &RouteNode, above: &[String], pages: &mut Vec<(String, String)>) {
+    let shape: Vec<String> = above
+        .iter()
+        .cloned()
+        .chain(segment_shape(&node.segment))
+        .collect();
+    if let Some(file) = node.file(FileKind::Page) {
+        pages.push((path_of(&shape), file.to_owned()));
+    }
+    for child in node.children.iter().chain(node.slots.values()) {
+        collect_pages(child, &shape, pages);
+    }
+}
+
+/// Every page of an intercepting route must stand in for a page the URL
+/// leads to without interception, which a full load or a reload shows.
+fn check_interceptors(
+    node: &RouteNode,
+    above: &[String],
+    answered: &BTreeSet<String>,
+) -> Result<(), ManifestError> {
+    let shape: Vec<String> = above
+        .iter()
+        .cloned()
+        .chain(segment_shape(&node.segment))
+        .collect();
+    for interceptor in &node.interceptors {
+        let length = interceptor.base.length(shape.len()).ok_or_else(|| {
+            ManifestError::InterceptAboveRoot {
+                directory: interceptor.node.directory.clone(),
+            }
+        })?;
+        let mut pages = Vec::new();
+        collect_pages(
+            &interceptor.node,
+            shape.get(..length).unwrap_or_default(),
+            &mut pages,
+        );
+        if let Some((path, file)) = pages.into_iter().find(|(path, _)| !answered.contains(path)) {
+            return Err(ManifestError::InterceptWithoutTarget { file, path });
+        }
+    }
+    for child in node.children.iter().chain(node.slots.values()) {
+        check_interceptors(child, &shape, answered)?;
     }
     Ok(())
 }
