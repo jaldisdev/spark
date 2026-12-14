@@ -26,7 +26,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, watch } from 'node:fs';
 import { access, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { connect, createServer as createNetServer } from 'node:net';
+import { connect, createServer as createNetServer, isIPv6 } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
@@ -518,11 +519,11 @@ function isSparkConfigApi(value: unknown): value is SparkConfigApi {
 }
 
 /** Resolve once something accepts connections on `port`, or after 15 s. */
-async function accepting(port: number): Promise<void> {
+async function accepting(port: number, host = '127.0.0.1'): Promise<boolean> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const open = await new Promise<boolean>((resolve) => {
-      const socket = connect({ host: '127.0.0.1', port });
+      const socket = connect({ host, port });
       socket.once('connect', () => {
         socket.destroy();
         resolve(true);
@@ -531,9 +532,10 @@ async function accepting(port: number): Promise<void> {
         resolve(false);
       });
     });
-    if (open) return;
+    if (open) return true;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  return false;
 }
 
 /** A port nothing listens on yet, for the server behind Vite. */
@@ -748,20 +750,103 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   await vite.close();
 }
 
-/** Hand the command to the server binary, as if it had been run directly. */
-async function delegate(root: string, arguments_: readonly string[]): Promise<number> {
+/**
+ * Hand the command to the server binary, as if it had been run directly.
+ * `started` is called once the binary runs, with whether it is still running.
+ */
+async function delegate(
+  root: string,
+  arguments_: readonly string[],
+  started?: (running: () => boolean) => Promise<void>,
+): Promise<number> {
   const binary = await serverBinary(root);
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary, arguments_, { cwd: root, stdio: 'inherit' });
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-      process.on(signal, () => child.kill(signal));
-    }
+  const child = spawn(binary, arguments_, { cwd: root, stdio: 'inherit' });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => child.kill(signal));
+  }
+  const exited = new Promise<number>((resolve, reject) => {
     child.on('error', (error) => {
       reject(new CommandFailed(`${binary} could not be started`, { cause: error }));
     });
     child.on('close', (code) => {
       resolve(code ?? 1);
     });
+  });
+  await started?.(() => child.exitCode === null && child.signalCode === null);
+  return exited;
+}
+
+/** The value after `name` among the arguments, as the server binary reads its options. */
+function optionValue(arguments_: readonly string[], name: string): string | undefined {
+  const index = arguments_.indexOf(name);
+  return index === -1 ? undefined : arguments_[index + 1];
+}
+
+/**
+ * Where `spark start` listens, decided as the server decides it: the
+ * options, then the release's `server` settings, then localhost:3000.
+ */
+async function startAddress(
+  root: string,
+  arguments_: readonly string[],
+): Promise<{ host: string; port: number }> {
+  let settings: { host?: unknown; port?: unknown } = {};
+  const build = optionValue(arguments_, '--build') ?? '.build';
+  try {
+    const config: unknown = JSON.parse(
+      await readFile(path.join(root, build, 'production', 'config.json'), 'utf8'),
+    );
+    if (typeof config === 'object' && config !== null && 'server' in config) {
+      const { server } = config;
+      if (typeof server === 'object' && server !== null) settings = server;
+    }
+  } catch (error) {
+    // Without a release the server says what is missing; this only labels the address.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const port = Number(
+    optionValue(arguments_, '--port') ??
+      (typeof settings.port === 'number' ? settings.port : undefined) ??
+      3000,
+  );
+  const host =
+    optionValue(arguments_, '--host') ??
+    (typeof settings.host === 'string' ? settings.host : undefined) ??
+    'localhost';
+  return { host, port };
+}
+
+/** The first address other machines on the network reach this one at, if any. */
+function networkAddress(): string | undefined {
+  for (const addresses of Object.values(networkInterfaces())) {
+    const found = addresses?.find((address) => address.family === 'IPv4' && !address.internal);
+    if (found !== undefined) return found.address;
+  }
+  return undefined;
+}
+
+/** `spark start`: the heading and addresses, then the server binary's own output. */
+async function start(root: string, arguments_: readonly string[]): Promise<number> {
+  const progress = new Progress();
+  progress.heading(await version(), 'start');
+  const started = performance.now();
+  const { host, port } = await startAddress(root, arguments_);
+  const scheme = arguments_.includes('--tls') ? 'https' : 'http';
+  const url = (name: string): string =>
+    `${scheme}://${isIPv6(name) ? `[${name}]` : name}:${String(port)}`;
+  const everywhere = host === '0.0.0.0' || host === '::';
+  progress.fact('Local', url(everywhere ? 'localhost' : host));
+  const network = everywhere ? networkAddress() : undefined;
+  if (network !== undefined) progress.fact('Network', url(network));
+  environmentFacts(progress, root, 'production');
+  progress.line();
+  return delegate(root, arguments_, async (running) => {
+    const reachable = everywhere || host === 'localhost' ? '127.0.0.1' : host;
+    if ((await accepting(port, reachable)) && running()) {
+      progress.line(
+        `${progress.style('green', '✓')} Ready in ${duration(performance.now() - started)}`,
+      );
+    }
   });
 }
 
@@ -809,6 +894,9 @@ async function main(arguments_: readonly string[]): Promise<number> {
     case 'dev':
       await dev(root, arguments_.slice(1));
       return 0;
+    case 'start':
+      if (arguments_.includes('--help')) return delegate(root, arguments_);
+      return start(root, arguments_);
     default:
       return delegate(root, arguments_);
   }
