@@ -9,6 +9,12 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+### Fixed
+
+- `spark build` checks the routes and prerenders pages with the prebuilt
+  server, as `spark start` and `spark dev` run it, instead of skipping both
+  for applications without native code unless `SPARK_BINARY` was set.
+
 ## [0.1.0] - 2026-12-14
 
 The first release.

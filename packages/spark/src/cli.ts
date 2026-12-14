@@ -191,13 +191,19 @@ async function nativeBinary(root: string, profile: 'release' | 'debug'): Promise
 async function serverBinary(root: string): Promise<string> {
   const own = path.join(root, '.build/production', APPLICATION_SERVER);
   if (await exists(own)) return own;
-  const configured = process.env['SPARK_BINARY'];
-  if (configured !== undefined) return configured;
-  const prebuilt = prebuiltBinary();
-  if (prebuilt !== undefined && (await exists(prebuilt))) return prebuilt;
+  const other = await configuredOrPrebuiltBinary();
+  if (other !== undefined) return other;
   throw new CommandFailed(
     `no Spark server binary was found: there is no prebuilt one for ${platformName()}, so build the application with a Cargo.toml (see docs/native.md), or point SPARK_BINARY at a spark binary`,
   );
+}
+
+/** `$SPARK_BINARY`, or else the prebuilt binary for this platform, if installed. */
+async function configuredOrPrebuiltBinary(): Promise<string | undefined> {
+  const configured = process.env['SPARK_BINARY'];
+  if (configured !== undefined) return configured;
+  const prebuilt = prebuiltBinary();
+  return prebuilt !== undefined && (await exists(prebuilt)) ? prebuilt : undefined;
 }
 
 /** This machine as the prebuilt binary packages name platforms. */
@@ -413,7 +419,7 @@ async function build(root: string, verbose: boolean): Promise<void> {
   const native = await exists(path.join(root, 'Cargo.toml'));
   const ownServer = path.join(release, APPLICATION_SERVER);
   // The application's own binary once compiled, else one named by hand
-  const checker = native ? ownServer : process.env['SPARK_BINARY'];
+  const checker = native ? ownServer : await configuredOrPrebuiltBinary();
   progress.begin([
     'Bundling the application',
     ...(native ? ['Compiling the native code'] : []),
@@ -447,8 +453,9 @@ async function build(root: string, verbose: boolean): Promise<void> {
     }
     // A tree the server would refuse never becomes the current release.
     if (checker === undefined) {
-      progress.skip('Checking the routes', 'no server binary (set SPARK_BINARY)');
-      progress.skip('Prerendering pages', 'no server binary (set SPARK_BINARY)');
+      const reason = `no server binary for ${platformName()} (set SPARK_BINARY)`;
+      progress.skip('Checking the routes', reason);
+      progress.skip('Prerendering pages', reason);
     } else {
       await progress.step('Checking the routes', async (step) => {
         await run(checker, ['routes', '--check', '--directory', release], { cwd: root, step });
