@@ -53,8 +53,8 @@ jobs:
       - if: steps.rust-cache.outputs.cache-hit != 'true'
         # Without an exact cache match, cargo may rebuild v8 without running its
         # build script again, which downloads the prebuilt V8 the cache does not
-        # keep. Cleaning v8 makes it run.
-        run: cargo clean -p v8
+        # keep. Cleaning v8, in both profiles, makes it run.
+        run: cargo clean -p v8 && cargo clean -p v8 --release
       - run: cargo build --release --locked -p spark-framework --bin spark
       - name: Check the binary runs here
         run: target/release/spark --help
