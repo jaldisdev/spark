@@ -28,7 +28,9 @@ use std::process::ExitCode;
 use crate::config::AppConfig;
 use crate::{Spark, SparkBuilder};
 use spark_kv::Kv;
-use spark_transport::config::{BindAddress, HttpVersion, ServerConfig, TlsSettings};
+use spark_transport::config::{
+    BindAddress, HttpVersion, LogLevel, LoggingConfig, ServerConfig, TlsSettings,
+};
 use spark_transport::lifecycle::init_tracing;
 use spark_transport::observability::ExporterConfig;
 
@@ -545,6 +547,11 @@ fn start(
                 port,
             },
             None => ExporterConfig::default(),
+        },
+        // Only what needs attention; `RUST_LOG` shows more.
+        logging: LoggingConfig {
+            level: LogLevel::Warning,
+            ..LoggingConfig::default()
         },
         ..ServerConfig::default()
     };

@@ -14,6 +14,8 @@ pre-1.0 caveat that minor versions may still break things.
 - `spark start` begins like `spark build` and `spark dev`: Spark's version, the
   local and network addresses and the environment files, then `Ready` once
   the server accepts connections.
+- The server started by `spark start` logs warnings and errors only, as
+  `spark dev` does; `RUST_LOG` shows more.
 
 ## [0.1.1] - 2026-12-14
 

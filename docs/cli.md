@@ -92,6 +92,10 @@ Serves the current release. It resolves `.build/production` once at startup
 and keeps that release until restarted, so building again while it runs does
 not disturb it.
 
+It shows where it answers (`Local`, and `Network` when it listens on every
+interface) and which `.env` files it read. The server then logs warnings and
+errors only; set `RUST_LOG` (for example `RUST_LOG=info`) to see more.
+
 | Option             |                                                                              |
 | ------------------ | ---------------------------------------------------------------------------- |
 | `--host`, `--port` | Where to listen; default `localhost:3000`, or `server` in `spark.config.ts`. |
