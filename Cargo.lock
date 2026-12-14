@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "spark-build"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "syn 3.0.3",
  "tempfile",
@@ -4429,7 +4429,7 @@ dependencies = [
 
 [[package]]
 name = "spark-example-native"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "reqwest",
  "rustls",
@@ -4443,7 +4443,7 @@ dependencies = [
 
 [[package]]
 name = "spark-example-showcase"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4454,7 +4454,7 @@ dependencies = [
 
 [[package]]
 name = "spark-framework"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -4493,7 +4493,7 @@ dependencies = [
 
 [[package]]
 name = "spark-kv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -4507,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "spark-macros"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4516,7 +4516,7 @@ dependencies = [
 
 [[package]]
 name = "spark-router"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "percent-encoding",
  "regex",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "spark-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "deno_core",
@@ -4550,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "spark-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",

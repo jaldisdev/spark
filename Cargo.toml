@@ -5,17 +5,17 @@ members = ["crates/*", "examples/showcase"]
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Mario Ritzerfeld <oss@jaldis.com>"]
 repository = "https://github.com/jaldisdev/spark"
 rust-version = "1.100"
 
 [workspace.dependencies]
-spark-transport = { path = "crates/spark-transport", version = "0.1.0" }
-spark-runtime = { path = "crates/spark-runtime", version = "0.1.0" }
-spark-macros = { path = "crates/spark-macros", version = "0.1.0" }
-spark-router = { path = "crates/spark-router", version = "0.1.0" }
-spark-kv = { path = "crates/spark-kv", version = "0.1.0" }
+spark-transport = { path = "crates/spark-transport", version = "0.1.1" }
+spark-runtime = { path = "crates/spark-runtime", version = "0.1.1" }
+spark-macros = { path = "crates/spark-macros", version = "0.1.1" }
+spark-router = { path = "crates/spark-router", version = "0.1.1" }
+spark-kv = { path = "crates/spark-kv", version = "0.1.1" }
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["full"] }
