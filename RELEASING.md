@@ -42,6 +42,20 @@ registry needs the trusted publisher set up once (repository
 `jaldisdev/spark`, workflow `release.yml`, environment `release`), and the
 `release` environment should require a reviewer.
 
+## The first release
+
+Both registries set up trusted publishing per package, so only for packages
+that exist. The first release publishes with tokens instead, stored as
+secrets of the `release` environment:
+
+- `NPM_TOKEN`: a granular npm token that can publish the `@jaldis`
+  organisation's packages without two-factor authentication, expiring soon.
+- `CARGO_REGISTRY_TOKEN`: a crates.io token with the `publish-new` scope.
+
+Once the release is out, set up the trusted publisher for each of the six npm
+packages and seven crates, then delete both secrets and revoke the tokens.
+Without the secrets, the workflow publishes through trusted publishing.
+
 `workflow_dispatch` runs everything but the publishing, to try a release
 without making one.
 

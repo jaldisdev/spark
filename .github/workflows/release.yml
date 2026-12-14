@@ -127,6 +127,10 @@ jobs:
           node scripts/release.ts attach-platforms
       # The platform packages first: @jaldis/spark depends on them.
       - name: Publish
+        env:
+          # Only for the first release, before the packages exist and trusted
+          # publishing can be set up for them; leave the secret unset after.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           for directory in packages/spark-*/ packages/spark packages/create-spark; do
             (cd "$directory" && npm publish --access public --provenance)
@@ -140,18 +144,23 @@ jobs:
     environment: release
     permissions:
       id-token: write
+    env:
+      STORED_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # A stored token only for the first release, before the crates exist and
+      # trusted publishing can be set up for them; leave the secret unset after.
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
+        if: env.STORED_TOKEN == ''
       # In dependency order; cargo waits for each to reach the index.
       - run: |
           for crate in spark-macros spark-router spark-transport spark-runtime spark-kv spark-build spark-framework; do
             cargo publish --locked -p "$crate"
           done
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ env.STORED_TOKEN || steps.auth.outputs.token }}
 
   github-release:
     name: GitHub release
