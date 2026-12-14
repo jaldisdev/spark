@@ -35,8 +35,6 @@ jobs:
         platform:
           - name: darwin-arm64
             runner: macos-latest
-          - name: darwin-x64
-            runner: macos-13
           # The oldest supported Ubuntu, so the binaries need an older glibc
           # and run on more distributions.
           - name: linux-x64-gnu
@@ -121,7 +119,7 @@ jobs:
           path: binaries
       - name: Make the platform packages
         run: |
-          for platform in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu; do
+          for platform in darwin-arm64 linux-x64-gnu linux-arm64-gnu; do
             node scripts/release.ts platform "$platform" "binaries/spark-$platform/spark"
           done
           node scripts/release.ts attach-platforms

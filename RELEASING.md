@@ -24,8 +24,8 @@ The `Release` workflow then:
 
 - checks that the tag, every `package.json`, `Cargo.toml` and the changelog
   agree (`node scripts/release.ts check v0.1.0`);
-- builds the `spark` server for each platform (macOS arm64 and x64, Linux x64
-  and arm64 with glibc) and checks each binary starts;
+- builds the `spark` server for each platform (macOS on Apple silicon, Linux
+  x64 and arm64 with glibc) and checks each binary starts;
 - checks that the crates package;
 - waits for approval of the `release` environment, then publishes:
   - the platform packages `@jaldis/spark-<platform>`, then `@jaldis/spark`
@@ -52,7 +52,7 @@ secrets of the `release` environment:
   organisation's packages without two-factor authentication, expiring soon.
 - `CARGO_REGISTRY_TOKEN`: a crates.io token with the `publish-new` scope.
 
-Once the release is out, set up the trusted publisher for each of the six npm
+Once the release is out, set up the trusted publisher for each of the five npm
 packages and seven crates, then delete both secrets and revoke the tokens.
 Without the secrets, the workflow publishes through trusted publishing.
 

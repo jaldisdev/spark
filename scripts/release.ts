@@ -40,7 +40,6 @@ const LICENCES = ['LICENSE-MIT', 'LICENSE-APACHE'];
 /** Prebuilt server binaries, by npm platform name, as Node reports `process.platform-arch`. */
 export const PLATFORMS: Record<string, { os: string; cpu: string; libc?: string }> = {
   'darwin-arm64': { os: 'darwin', cpu: 'arm64' },
-  'darwin-x64': { os: 'darwin', cpu: 'x64' },
   'linux-x64-gnu': { os: 'linux', cpu: 'x64', libc: 'glibc' },
   'linux-arm64-gnu': { os: 'linux', cpu: 'arm64', libc: 'glibc' },
 };

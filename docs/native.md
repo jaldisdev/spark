@@ -6,7 +6,9 @@ binary, run on the server's async runtime beside HTTP and routing, and never
 enter V8.
 
 Applications without Rust need no Rust toolchain: they use the prebuilt
-`spark` binary.
+`spark` binary, published for macOS on Apple silicon and for Linux (x64 and
+arm64, with glibc). Elsewhere, such as on Intel Macs, an application builds its
+own server as described below, or points `SPARK_BINARY` at one.
 
 ## Setting up
 
