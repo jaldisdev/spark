@@ -60,4 +60,7 @@ Without the secrets, the workflow publishes through trusted publishing.
 without making one.
 
 A version cannot be published twice. If a release fails halfway, fix the cause
-and release the next patch version.
+and use "Re-run failed jobs": the publishing jobs skip what is already
+published. crates.io lets an account publish only a few new crates in a row,
+then one every ten minutes, so a release that adds crates may need a re-run
+after that wait.

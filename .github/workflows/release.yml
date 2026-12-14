@@ -130,7 +130,14 @@ jobs:
           # publishing can be set up for them; leave the secret unset after.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          # A re-run of a release that stopped halfway publishes only what is missing.
           for directory in packages/spark-*/ packages/spark packages/create-spark; do
+            name="$(node -p "require('./$directory/package.json').name")"
+            version="$(node -p "require('./$directory/package.json').version")"
+            if npm view "$name@$version" version > /dev/null 2>&1; then
+              echo "$name@$version is already published"
+              continue
+            fi
             (cd "$directory" && npm publish --access public --provenance)
           done
 
@@ -154,7 +161,16 @@ jobs:
         if: env.STORED_TOKEN == ''
       # In dependency order; cargo waits for each to reach the index.
       - run: |
+          # A re-run of a release that stopped halfway publishes only what is
+          # missing. crates.io limits how many new crates an account publishes
+          # in a row; a release adding crates may need a re-run after the wait.
+          version="${GITHUB_REF_NAME#v}"
           for crate in spark-macros spark-router spark-transport spark-runtime spark-kv spark-build spark-framework; do
+            if curl --fail --silent --output /dev/null --user-agent "spark-release (https://github.com/jaldisdev/spark)" \
+              "https://crates.io/api/v1/crates/$crate/$version"; then
+              echo "$crate $version is already published"
+              continue
+            fi
             cargo publish --locked -p "$crate"
           done
         env:
