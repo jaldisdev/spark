@@ -531,6 +531,12 @@ async function sharedCall(
     lookup = { kind: 'miss', lease: false };
   }
 
+  // A shell is kept until it goes stale itself: it is built from fresh
+  // results, not from stale ones served while they are computed again.
+  if (request.shell && lookup.kind === 'stale') {
+    lookup = { kind: 'miss', lease: lookup.refresh };
+  }
+
   switch (lookup.kind) {
     case 'fresh':
     case 'stale': {

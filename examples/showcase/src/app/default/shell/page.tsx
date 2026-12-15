@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { cacheLife } from '@jaldis/spark/cache';
+import { cacheLife, cacheTag, updateTag } from '@jaldis/spark/cache';
 import { cookies } from '@jaldis/spark/headers';
 import { Suspense } from 'react';
 
@@ -31,7 +31,13 @@ export const unstable_shell = true;
 async function edition(): Promise<string> {
   'use cache';
   cacheLife('hours');
+  cacheTag('edition');
   return `Edition of ${new Date().toISOString()}`;
+}
+
+async function newEdition() {
+  'use server';
+  await updateTag('edition');
 }
 
 async function Visitor() {
@@ -50,6 +56,9 @@ export default async function Shell() {
         <Visitor />
       </Suspense>
       <Counter />
+      <form action={newEdition}>
+        <button type="submit">New edition</button>
+      </form>
     </main>
   );
 }

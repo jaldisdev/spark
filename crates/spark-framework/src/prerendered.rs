@@ -257,15 +257,7 @@ impl Prerendered {
         let (stale, browser_stale) = {
             let pages = self.pages();
             let page = pages.get(key).filter(|page| page.shell.is_none())?;
-            let expired = page.stored.revalidate.is_some_and(|seconds| {
-                page.rendered
-                    .elapsed()
-                    .is_ok_and(|age| age >= Duration::from_secs(seconds))
-            });
-            (
-                expired || self.invalidations.stamp(&all_tags(&page.stored)) != page.stamp,
-                page.stored.stale,
-            )
+            (self.is_stale(page), page.stored.stale)
         };
         let wants_payload = request
             .headers()
@@ -293,9 +285,24 @@ impl Prerendered {
         Some((response, stale))
     }
 
-    /// The stored shell of `key`, for a page resumed per request.
-    pub(crate) fn shell(&self, key: &PageKey) -> Option<Arc<serde_json::Value>> {
-        self.pages().get(key)?.shell.clone()
+    /// Whether a stored page should be rendered again: its `revalidate`
+    /// seconds have passed, or a tag of its data or its path was invalidated.
+    fn is_stale(&self, page: &Page) -> bool {
+        let expired = page.stored.revalidate.is_some_and(|seconds| {
+            page.rendered
+                .elapsed()
+                .is_ok_and(|age| age >= Duration::from_secs(seconds))
+        });
+        expired || self.invalidations.stamp(&all_tags(&page.stored)) != page.stamp
+    }
+
+    /// The stored shell of `key`, for a page resumed per request, and whether
+    /// it is stale. A stale shell is still used while it is rendered again.
+    pub(crate) fn shell(&self, key: &PageKey) -> Option<(Arc<serde_json::Value>, bool)> {
+        let pages = self.pages();
+        let page = pages.get(key)?;
+        let shell = page.shell.clone()?;
+        Some((shell, self.is_stale(page)))
     }
 
     /// Whether this caller is the one to render `key` again; nobody else is
@@ -358,6 +365,7 @@ impl Prerendered {
             request.extensions_mut().insert(RenderingPrerendered);
             let response = render(request).await;
             let status = response.status();
+            let shell = name == HTML && response.headers().contains_key(SHELL_HEADER);
             if reported.is_none() {
                 reported = Some(reported_by(response.headers(), &previous));
             }
@@ -373,13 +381,26 @@ impl Prerendered {
                     body: String::from_utf8_lossy(&body).into_owned(),
                 });
             }
+            if shell {
+                bodies.push((SHELL, body));
+                break;
+            }
             bodies.push((name, body));
         }
         let directory = page_directory(&self.root, key.host.as_deref(), &key.path);
+        let mut shell = None;
         for (name, body) in &bodies {
-            write_page(&directory.join(name), body, SERVING_QUALITY)?;
+            if *name == SHELL {
+                let value: serde_json::Value =
+                    serde_json::from_slice(body).map_err(PrerenderError::Targets)?;
+                write_atomically(&directory.join(SHELL), body)?;
+                shell = Some(Arc::new(value));
+            } else {
+                write_page(&directory.join(name), body, SERVING_QUALITY)?;
+            }
         }
-        let stored = reported.unwrap_or(previous.clone());
+        let mut stored = reported.unwrap_or(previous.clone());
+        stored.shell = shell.is_some();
         let stamp = if self.invalidations.stamp(&all_tags(&previous)) == before {
             self.invalidations.stamp(&all_tags(&stored))
         } else {
@@ -391,9 +412,7 @@ impl Prerendered {
                 stored,
                 stamp,
                 rendered: SystemTime::now(),
-                // Only whole pages are rendered again here; a shell is not
-                // served from files, so it never goes stale this way.
-                shell: None,
+                shell,
             },
         );
         tracing::info!(
@@ -427,6 +446,18 @@ fn reported_by(headers: &http::HeaderMap, previous: &Stored) -> Stored {
         stale: number(STALE_HEADER),
         shell: previous.shell,
     }
+}
+
+/// Write `body` to `file`, replacing the old one at once.
+fn write_atomically(file: &Path, body: &[u8]) -> Result<(), PrerenderError> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(io(parent))?;
+    }
+    let mut temporary = file.as_os_str().to_owned();
+    temporary.push(".new");
+    let temporary = PathBuf::from(temporary);
+    std::fs::write(&temporary, body).map_err(io(&temporary))?;
+    std::fs::rename(&temporary, file).map_err(io(file))
 }
 
 /// Write `body` to `file` with its compressed versions beside it, each
