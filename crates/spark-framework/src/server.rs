@@ -570,6 +570,7 @@ impl SparkBuilder {
                 chain: std::sync::OnceLock::new(),
                 prerendering: self.prerendering,
                 cache_header: self.config.cache_header != Some(false),
+                actions: self.config.actions.clone(),
                 routes,
                 resolver,
                 rules,

@@ -89,6 +89,24 @@ pub struct AppConfig {
     /// Whether responses for prerendered pages carry `spark-cache`; on unless `false`.
     #[serde(default)]
     pub cache_header: Option<bool>,
+    #[serde(default)]
+    pub actions: ActionsConfig,
+}
+
+/// Limits for server actions.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ActionsConfig {
+    /// The largest request body an action accepts.
+    pub max_body_bytes: u64,
+}
+
+impl Default for ActionsConfig {
+    fn default() -> Self {
+        Self {
+            max_body_bytes: 1024 * 1024,
+        }
+    }
 }
 
 /// What the image endpoint may produce, and from where.
@@ -373,6 +391,9 @@ impl AppConfig {
         }
         if self.server.isolates == Some(0) {
             return Err(invalid("server.isolates", "must be at least 1"));
+        }
+        if self.actions.max_body_bytes == 0 {
+            return Err(invalid("actions.maxBodyBytes", "must be at least 1"));
         }
         self.images.validate()?;
         Ok(())

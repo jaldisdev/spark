@@ -21,8 +21,13 @@ export const routeFiles = [
   'layout.tsx',
   'archive/[year:year]/page.tsx',
   'archive/[id:int]/page.tsx',
+  'upload/route.ts',
 ];
 
-export default async function handler(_request, context) {
-  return Response.json(context ?? null);
+export default async function handler(request, context) {
+  const body = request.body === null ? 0 : (await request.arrayBuffer()).byteLength;
+  return Response.json({
+    ...context,
+    body,
+  });
 }

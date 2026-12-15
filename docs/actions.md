@@ -60,6 +60,13 @@ runs, and the page comes back rendered with the action's result
 Actions accept only requests from the site's own pages: the server compares
 `Origin` with the host (and `Sec-Fetch-Site` when there is no `Origin`).
 
+## Limits
+
+An action's body may be up to `actions.maxBodyBytes` (1 MiB by default). The
+server refuses a larger one with 413 before any JavaScript runs. Uploads
+larger than that belong in a route handler, which reads its body as it
+arrives and has no such limit.
+
 ## Cookies and headers
 
 ```ts

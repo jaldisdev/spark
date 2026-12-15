@@ -214,6 +214,11 @@ export type SparkConfig = {
     /** V8 isolates rendering in parallel. Defaults to one per CPU. */
     isolates?: number;
   };
+  /** Limits for server actions. */
+  actions?: {
+    /** The largest request body an action accepts, in bytes. Defaults to 1 MiB. */
+    maxBodyBytes?: number;
+  };
 };
 
 export function defineConfig(config: SparkConfig): SparkConfig {
@@ -240,6 +245,7 @@ export type ServerConfig = {
   images: Required<NonNullable<SparkConfig['images']>>;
   serverHeader: boolean;
   cacheHeader: boolean;
+  actions: Required<NonNullable<SparkConfig['actions']>>;
 };
 
 /**
@@ -699,6 +705,24 @@ function serverSettings(value: unknown): ServerConfig['server'] {
   };
 }
 
+export const DEFAULT_ACTION_BODY_BYTES = 1024 * 1024;
+
+function actionSettings(value: unknown): ServerConfig['actions'] {
+  const defaults = { maxBodyBytes: DEFAULT_ACTION_BODY_BYTES };
+  if (value === undefined) return defaults;
+  const settings = record(value, 'actions');
+  checkKeys(settings, 'actions', ['maxBodyBytes']);
+  return {
+    maxBodyBytes:
+      optionalInteger(
+        settings['maxBodyBytes'],
+        'actions.maxBodyBytes',
+        1,
+        Number.MAX_SAFE_INTEGER,
+      ) ?? defaults.maxBodyBytes,
+  };
+}
+
 /** A middleware matcher in the form the server reads; errors name `where`. */
 export function normalizeMatcher(value: unknown, where: string): NormalizedMatcher[] {
   const entries = Array.isArray(value) ? value : [value];
@@ -804,6 +828,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'reactCompiler',
     'define',
     'vite',
+    'actions',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
@@ -827,6 +852,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       images: imagesSettings(config['images']),
       serverHeader: flag(config['serverHeader'], 'serverHeader', true),
       cacheHeader: flag(config['cacheHeader'], 'cacheHeader', true),
+      actions: actionSettings(config['actions']),
     },
   };
 }

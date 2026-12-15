@@ -80,8 +80,21 @@ describe('resolveConfig', () => {
         images: IMAGE_DEFAULTS,
         serverHeader: true,
         cacheHeader: true,
+        actions: { maxBodyBytes: 1024 * 1024 },
       },
     });
+  });
+
+  it('checks the action settings', async () => {
+    const resolved = await resolveConfig({ actions: { maxBodyBytes: 4096 } });
+    expect(resolved.server.actions).toEqual({ maxBodyBytes: 4096 });
+    const refusals: Array<[unknown, string]> = [
+      [{ maxBodyBytes: 0 }, 'actions.maxBodyBytes must be a whole number'],
+      [{ bodySizeLimit: '1mb' }, 'actions.bodySizeLimit is not a setting Spark knows'],
+    ];
+    for (const [actions, message] of refusals) {
+      await expect(resolveConfig({ actions })).rejects.toThrow(message);
+    }
   });
 
   it('checks the hosts', async () => {

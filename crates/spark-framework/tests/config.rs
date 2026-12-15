@@ -124,6 +124,10 @@ fn invalid_configurations_are_refused() {
             json!({ "hosts": { "docs": ["docs.example.com"], "help": ["docs.example.com"] } }),
             "already one of hosts.docs",
         ),
+        (
+            json!({ "actions": { "maxBodyBytes": 0 } }),
+            "actions.maxBodyBytes",
+        ),
     ];
     for (value, expected) in cases {
         let error = parsed(value.clone()).expect_err(&format!("{value} must be refused"));
@@ -205,6 +209,11 @@ fn not_following() -> reqwest::Client {
         .expect("a client")
 }
 
+async fn json_of(response: reqwest::Response) -> Value {
+    let text = response.text().await.expect("a body");
+    serde_json::from_str(&text).expect("JSON")
+}
+
 fn location(response: &reqwest::Response) -> Option<&str> {
     response
         .headers()
@@ -242,5 +251,55 @@ async fn a_trailing_slash_redirects_to_the_path_without_it() {
         .await
         .expect("works");
     assert_ne!(response.status(), 308);
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn action_bodies_are_limited() {
+    let mut config = configured();
+    config.actions.max_body_bytes = 1024;
+    let (server, base) = serve(config).await;
+    let client = client();
+
+    let response = client
+        .post(format!("{base}/archive/7"))
+        .body(vec![b'a'; 1024])
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 200);
+    let body = json_of(response).await;
+    assert_eq!(body["body"], 1024);
+
+    let response = client
+        .post(format!("{base}/archive/7"))
+        .body(vec![b'a'; 1025])
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 413);
+
+    // Without a length up front, the body is refused once it grows too large.
+    let chunks = futures_util::stream::iter(
+        (0..4).map(|_| Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b'a'; 512]))),
+    );
+    let response = client
+        .post(format!("{base}/archive/7"))
+        .body(reqwest::Body::wrap_stream(chunks))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 413);
+
+    // A route handler reads its body as it arrives, at its own pace.
+    let response = client
+        .post(format!("{base}/upload"))
+        .body(vec![b'a'; 64 * 1024])
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 200);
+    let body = json_of(response).await;
+    assert_eq!(body["body"], 64 * 1024);
     server.shutdown().await.expect("the server must stop");
 }

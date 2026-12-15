@@ -34,6 +34,7 @@ use tracing::Instrument as _;
 
 use crate::assets::StaticAssets;
 use crate::compression;
+use crate::config::ActionsConfig;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::images::{IMAGE_PATH, ImageService};
 use crate::metrics;
@@ -45,7 +46,7 @@ use crate::routes::{NativeRoutes, Routed};
 use crate::rules::{Facts, MiddlewareMatchers, Phase, Rules, host_of};
 use spark_router::manifest::FileKind;
 use spark_router::resolve::Resolver;
-use spark_router::resolve::{Plan, PlanNode, PlanSlot};
+use spark_router::resolve::{Leaf, Plan, PlanNode, PlanSlot};
 
 /// How many request body chunks may wait for the handler to pull them.
 const REQUEST_CHANNEL_DEPTH: usize = 4;
@@ -269,6 +270,8 @@ pub(crate) struct Application {
     pub(crate) prerendering: bool,
     /// Whether answers for prerendered pages say how they were served (`spark-cache`).
     pub(crate) cache_header: bool,
+    /// Which requests may run server actions.
+    pub(crate) actions: ActionsConfig,
     pub(crate) routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
     pub(crate) resolver: Option<Arc<Resolver>>,
@@ -657,6 +660,9 @@ impl Application {
                 .instrument(span)
                 .await;
         }
+        // JavaScript runs the action a POST to anything but a route handler carries.
+        let action = request.method() == http::Method::POST
+            && plan.as_ref().is_none_or(|plan| plan.leaf != Leaf::Route);
         let rendering_prerendered =
             self.prerendering || request.extensions().get::<RenderingPrerendered>().is_some();
         // Set when the page is prerendered but its stored copy is not used
@@ -738,7 +744,31 @@ impl Application {
             }
         }
         let carries_body = carries_body(&request);
-        let body = carries_body.then(|| forward_request_body(request.into_body()));
+        let body = if action && carries_body {
+            let declared = declared_length(&request);
+            match read_action_body(declared, request.into_body(), self.actions.max_body_bytes).await
+            {
+                Ok(body) => Some(body),
+                Err(ActionBodyRefused::TooLarge) => {
+                    return spark_http::text(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!(
+                            "The server action's request body is larger than the {} bytes actions.maxBodyBytes allows\n",
+                            self.actions.max_body_bytes
+                        ),
+                    );
+                }
+                Err(ActionBodyRefused::Failed(reason)) => {
+                    tracing::warn!(
+                        path,
+                        "reading a server action's request body failed: {reason}"
+                    );
+                    return spark_http::text(StatusCode::BAD_REQUEST, "Bad Request\n");
+                }
+            }
+        } else {
+            carries_body.then(|| forward_request_body(request.into_body()))
+        };
 
         let started = std::time::Instant::now();
         let rendering = async {
@@ -836,18 +866,21 @@ fn describe(request: &Request) -> BridgeRequest {
     }
 }
 
+fn declared_length(request: &Request) -> Option<u64> {
+    request
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok())
+        .and_then(|length| length.trim().parse::<u64>().ok())
+}
+
 /// GET and HEAD requests have no body by definition; for everything else the
 /// framing headers say whether one follows.
 fn carries_body(request: &Request) -> bool {
     if request.method() == http::Method::GET || request.method() == http::Method::HEAD {
         return false;
     }
-    let declared_length = request
-        .headers()
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok())
-        .and_then(|length| length.trim().parse::<u64>().ok());
-    match declared_length {
+    match declared_length(request) {
         Some(length) => length > 0,
         None => {
             request
@@ -856,6 +889,38 @@ fn carries_body(request: &Request) -> bool {
                 || request.version() >= http::Version::HTTP_2
         }
     }
+}
+
+enum ActionBodyRefused {
+    TooLarge,
+    Failed(String),
+}
+
+/// Read a server action's body whole, refusing it once it is larger than
+/// `limit`: the action decodes it all at once, so it is held in memory
+/// either way, and an isolate is not taken up by a body it would refuse.
+async fn read_action_body(
+    declared: Option<u64>,
+    mut body: RequestBody,
+    limit: u64,
+) -> Result<mpsc::Receiver<Result<Bytes, String>>, ActionBodyRefused> {
+    if declared.is_some_and(|length| length > limit) {
+        return Err(ActionBodyRefused::TooLarge);
+    }
+    let mut read = bytes::BytesMut::new();
+    while let Some(chunk) = body.next_chunk().await {
+        let chunk = chunk.map_err(|error| ActionBodyRefused::Failed(error.to_string()))?;
+        let length = u64::try_from(read.len() + chunk.len()).unwrap_or(u64::MAX);
+        if length > limit {
+            return Err(ActionBodyRefused::TooLarge);
+        }
+        read.extend_from_slice(&chunk);
+    }
+    let (sender, receiver) = mpsc::channel(1);
+    if sender.try_send(Ok(read.freeze())).is_err() {
+        tracing::error!("a server action's body could not be queued for the handler");
+    }
+    Ok(receiver)
 }
 
 fn forward_request_body(mut body: RequestBody) -> mpsc::Receiver<Result<Bytes, String>> {
