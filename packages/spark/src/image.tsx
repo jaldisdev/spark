@@ -25,6 +25,8 @@
 import { preload } from 'react-dom';
 import type { ComponentProps, CSSProperties, ReactNode } from 'react';
 
+import { withBasePath } from './runtime/payload.js';
+
 /** What an `import picture from './picture.jpg?image'` gives. */
 export type StaticImageData = { src: string; width: number; height: number; blurDataURL?: string };
 
@@ -76,7 +78,9 @@ const SETTINGS: ImageSettings =
 
 /** The address of the server's resized image. */
 export function imageUrl(src: string, width: number, quality: number): string {
-  return `/_spark/image?url=${encodeURIComponent(src)}&w=${String(width)}&q=${String(quality)}`;
+  return withBasePath(
+    `/_spark/image?url=${encodeURIComponent(src)}&w=${String(width)}&q=${String(quality)}`,
+  );
 }
 
 function nearest(values: readonly number[], wanted: number): number {

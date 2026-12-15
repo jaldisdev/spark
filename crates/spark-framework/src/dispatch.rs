@@ -67,6 +67,8 @@ pub(crate) const BUILD_HEADER: &str = "spark-build";
 #[derive(Clone)]
 pub(crate) struct Pipeline {
     chain: Arc<Chain>,
+    /// The path the application is served under; empty at the root.
+    base_path: Arc<str>,
 }
 
 /// The Rust middleware and the application they end in: what one request
@@ -89,7 +91,11 @@ impl Chain {
 }
 
 impl Pipeline {
-    pub(crate) fn new(middleware: Vec<Arc<dyn Middleware>>, application: Application) -> Self {
+    pub(crate) fn new(
+        middleware: Vec<Arc<dyn Middleware>>,
+        application: Application,
+        base_path: &str,
+    ) -> Self {
         let shared = application.shared.clone();
         let application = Arc::new(application);
         let chain = Arc::new(Chain {
@@ -102,12 +108,16 @@ impl Pipeline {
         if application.chain.set(Arc::downgrade(&chain)).is_err() {
             tracing::error!("the request chain was set twice");
         }
-        Self { chain }
+        Self {
+            chain,
+            base_path: base_path.into(),
+        }
     }
 
     /// Answer what never reaches the application: a path with a trailing
-    /// slash.
-    fn admit(request: &Request) -> Option<Response> {
+    /// slash, and a path outside the base path. Otherwise take the base
+    /// path off, so everything after sees the application's own paths.
+    fn admit(&self, request: &mut Request) -> Option<Response> {
         if let Some(location) = without_trailing_slash(request.uri()) {
             let mut response = http::Response::new(Body::Empty);
             *response.status_mut() = StatusCode::PERMANENT_REDIRECT;
@@ -125,7 +135,73 @@ impl Pipeline {
             spark_http::label(&mut response, "redirect");
             return Some(response);
         }
-        None
+        if self.base_path.is_empty() {
+            return None;
+        }
+        let inside = request
+            .uri()
+            .path()
+            .strip_prefix(&*self.base_path)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .map(|rest| if rest.is_empty() { "/" } else { rest });
+        let Some(path) = inside else {
+            return Some(spark_http::text(StatusCode::NOT_FOUND, "Not Found\n"));
+        };
+        let target = match request.uri().query() {
+            Some(query) => format!("{path}?{query}"),
+            None => path.to_owned(),
+        };
+        let mut parts = request.uri().clone().into_parts();
+        let replaced = http::uri::PathAndQuery::try_from(target.as_str())
+            .map_err(|error| error.to_string())
+            .and_then(|path_and_query| {
+                parts.path_and_query = Some(path_and_query);
+                http::Uri::from_parts(parts).map_err(|error| error.to_string())
+            });
+        match replaced {
+            Ok(uri) => {
+                *request.uri_mut() = uri;
+                None
+            }
+            Err(reason) => {
+                tracing::error!(
+                    target,
+                    "the path inside the base path is not a valid URI: {reason}"
+                );
+                Some(spark_http::text(StatusCode::BAD_REQUEST, "Bad Request\n"))
+            }
+        }
+    }
+
+    /// Put the base path in front of a `Location` the application gave as a
+    /// path of its own.
+    fn locate(&self, response: &mut Response) {
+        if self.base_path.is_empty() {
+            return;
+        }
+        let Some(location) = response
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .filter(|location| location.starts_with('/') && !location.starts_with("//"))
+        else {
+            return;
+        };
+        // The application's root is the base path itself, without a slash
+        // the redirect for trailing slashes would take off again.
+        let rest = if location == "/" || location.starts_with("/?") || location.starts_with("/#") {
+            location.strip_prefix('/').unwrap_or(location)
+        } else {
+            location
+        };
+        match http::HeaderValue::from_str(&format!("{}{rest}", self.base_path)) {
+            Ok(value) => {
+                response.headers_mut().insert(http::header::LOCATION, value);
+            }
+            Err(error) => {
+                tracing::error!(%error, location, "the location under the base path is not a valid header");
+            }
+        }
     }
 }
 
@@ -150,7 +226,7 @@ fn without_trailing_slash(uri: &http::Uri) -> Option<String> {
 
 impl Dispatch for Pipeline {
     async fn handle_http(&self, request: HttpRequest) -> HttpResponse {
-        let request = spark_http::from_transport(request);
+        let mut request = spark_http::from_transport(request);
         let span = tracing::info_span!(
             "request",
             method = %request.method(),
@@ -170,9 +246,13 @@ impl Dispatch for Pipeline {
         }
         let method = request.method().clone();
         let encodings = compression::accepted(request.headers());
-        let response = match Self::admit(&request) {
+        let response = match self.admit(&mut request) {
             Some(response) => response,
-            None => self.chain.run(request).instrument(span.clone()).await,
+            None => {
+                let mut response = self.chain.run(request).instrument(span.clone()).await;
+                self.locate(&mut response);
+                response
+            }
         };
         span.record("status", response.status().as_u16());
         let response = compression::compress(&method, &encodings, response);

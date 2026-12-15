@@ -19,7 +19,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { mergePayload, routerState, type SegmentPayload } from './payload.js';
+import { mergePayload, routerState, withBasePath, type SegmentPayload } from './payload.js';
 
 const projects: SegmentPayload = {
   key: ':',
@@ -108,5 +108,27 @@ describe('mergePayload', () => {
       outlets: { children: { kind: 'keep' } },
     });
     expect(merged).toEqual({ key: 'other', outlets: { children: { kind: 'empty' } } });
+  });
+});
+
+describe('withBasePath', () => {
+  it("puts the base path in front of the application's paths", () => {
+    expect(withBasePath('/pricing?plan=team#faq', '/docs')).toBe('/docs/pricing?plan=team#faq');
+    expect(withBasePath('/', '/docs')).toBe('/docs');
+    expect(withBasePath('/?q=1', '/docs')).toBe('/docs?q=1');
+    expect(withBasePath('/#top', '/docs')).toBe('/docs#top');
+  });
+
+  it('leaves everything but a path as it is', () => {
+    for (const href of [
+      '?page=2',
+      '#top',
+      'pricing',
+      '//cdn.example/a.js',
+      'https://example.com/',
+    ]) {
+      expect(withBasePath(href, '/docs')).toBe(href);
+    }
+    expect(withBasePath('/pricing', '')).toBe('/pricing');
   });
 });

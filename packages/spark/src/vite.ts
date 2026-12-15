@@ -271,6 +271,9 @@ function configuration(
       delete vite.plugins;
       return mergeConfig(
         {
+          // Built files, imported ones and Vite's own modules in development
+          // are requested under the base path; the server takes it off.
+          base: `${settings.server.basePath}/`,
           // Module aliases come from `paths` in tsconfig.json, as the type checker reads them
           resolve: { tsconfigPaths: true },
           // Spark reports a build itself; gzipping every chunk for a table only
@@ -281,6 +284,7 @@ function configuration(
             // `<Image>` picks its widths and qualities from what the server allows.
             __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }),
             __SPARK_STRICT_MODE__: JSON.stringify(settings.reactStrictMode),
+            __SPARK_BASE_PATH__: JSON.stringify(settings.server.basePath),
           },
         },
         vite,

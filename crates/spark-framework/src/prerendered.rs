@@ -411,12 +411,19 @@ fn write_page(file: &Path, body: &[u8], quality: u32) -> Result<(), PrerenderErr
     Ok(())
 }
 
-/// Render the pages the server at `base` lists into `directory`.
-pub async fn render_all(base: &str, directory: &Path) -> Result<Vec<String>, PrerenderError> {
+/// Render the pages the server at `origin`, under `base_path`, lists into `directory`.
+pub async fn render_all(
+    origin: &str,
+    base_path: &str,
+    directory: &Path,
+) -> Result<Vec<String>, PrerenderError> {
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(crate::images::tls_config())
         .build()?;
-    let targets = client.get(format!("{base}{TARGETS}")).send().await?;
+    let targets = client
+        .get(format!("{origin}{base_path}{TARGETS}"))
+        .send()
+        .await?;
     let status = targets.status();
     let text = targets.text().await?;
     if !status.is_success() {
@@ -441,10 +448,15 @@ pub async fn render_all(base: &str, directory: &Path) -> Result<Vec<String>, Pre
             tags: Vec::new(),
             revalidate: None,
         };
+        // Under a base path, the root is the base path itself: with its slash,
+        // it would be redirected there.
+        let url = if target.path == "/" && !base_path.is_empty() {
+            format!("{origin}{base_path}")
+        } else {
+            format!("{origin}{base_path}{}", target.path)
+        };
         for (name, accept) in [(HTML, "text/html"), (PAYLOAD, COMPONENT_TYPE)] {
-            let mut request = client
-                .get(format!("{base}{}", target.path))
-                .header(header::ACCEPT, accept);
+            let mut request = client.get(&url).header(header::ACCEPT, accept);
             if let Some(host) = &target.host {
                 request = request.header(header::HOST, host);
             }

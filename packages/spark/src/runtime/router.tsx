@@ -35,6 +35,7 @@ import {
   type Payload,
   type RouterState,
   type SegmentPayload,
+  withBasePath,
 } from './payload.js';
 import { interruptOf } from '../interrupts.js';
 import { handleRedirectsWith, SegmentRoot } from './segments.js';
@@ -415,7 +416,7 @@ function scrollAfter(url: string): void {
 
 /** Go to `href` without reloading the page; other origins load normally. */
 export async function navigate(href: string, options: NavigateOptions = {}): Promise<void> {
-  const target = new URL(href, window.location.href);
+  const target = new URL(withBasePath(href), window.location.href);
   if (target.origin !== window.location.origin) {
     window.location.assign(target.href);
     return;
@@ -535,7 +536,7 @@ export async function dismiss(
 
 /** Load `href`'s payload ahead of a likely navigation. */
 export function prefetch(href: string): void {
-  const target = new URL(href, window.location.href);
+  const target = new URL(withBasePath(href), window.location.href);
   if (target.origin !== window.location.origin || target.href === currentUrl) return;
   const state = encodedState();
   if (isFresh(prefetched.get(target.href), state)) return;

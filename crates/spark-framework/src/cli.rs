@@ -591,7 +591,9 @@ fn start(
             .bundle(&directory, directory.join("runner.js"))
             .isolates(isolates.unwrap_or(1));
         // The application's files are the dev server's to serve, images too.
+        // Vite serves them under the base path, as the browser asks for them.
         if let Ok(origin) = std::env::var(DEV_ORIGIN_VARIABLE) {
+            let origin = format!("{}{}", origin.trim_end_matches('/'), config.base_path);
             builder = builder.image_origin(origin);
         }
     } else {
@@ -637,6 +639,7 @@ fn prerender(
         ..ServerConfig::default()
     };
     init_tracing(&server.logging).map_err(|error| error.to_string())?;
+    let base_path = config.base_path.clone();
     let builder = Spark::builder()
         .server(server)
         .kv(Kv::memory())
@@ -659,6 +662,7 @@ fn prerender(
             .ok_or("the prerendering server has no address")?;
         let pages = crate::prerendered::render_all(
             &format!("http://{address}"),
+            &base_path,
             &directory.join(crate::prerendered::DIRECTORY),
         )
         .await

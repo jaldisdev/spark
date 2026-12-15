@@ -447,9 +447,15 @@ impl SparkBuilder {
         let images = local_images
             .map(|local| {
                 let backend = self.images.unwrap_or_else(|| Arc::new(RustImages));
-                ImageService::new(backend, &self.config.images, local, image_cache)
-                    .map(Arc::new)
-                    .map_err(ServeError::Startup)
+                ImageService::new(
+                    backend,
+                    &self.config.images,
+                    local,
+                    &self.config.base_path,
+                    image_cache,
+                )
+                .map(Arc::new)
+                .map_err(ServeError::Startup)
             })
             .transpose()?;
         let errors = match &self.error_pages {
@@ -568,6 +574,7 @@ impl SparkBuilder {
                 .map_err(|error| ServeError::Startup(format!("src/middleware.rs: {error}")))?;
             middleware.push(Arc::new(bound));
         }
+        let base_path = self.config.base_path.clone();
         let dispatch = Pipeline::new(
             middleware,
             Application {
@@ -588,6 +595,7 @@ impl SparkBuilder {
                 shared,
                 pool,
             },
+            &base_path,
         );
         let serving = tokio::spawn(accept::serve(
             sockets,

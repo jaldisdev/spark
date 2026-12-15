@@ -31,7 +31,7 @@ import {
 
 import { interruptOf } from '../interrupts.js';
 
-import { slotId, type OutletPayload, type SegmentPayload } from './payload.js';
+import { slotId, withBasePath, type OutletPayload, type SegmentPayload } from './payload.js';
 
 const SegmentContext = createContext<SegmentPayload | null>(null);
 
@@ -49,7 +49,7 @@ export function useEnclosingSlots(): Readonly<Record<string, string>> {
 // How a redirect caught while rendering is followed: the router replaces this
 // with a client navigation once it runs.
 let followRedirect = (location: string): void => {
-  window.location.assign(location);
+  window.location.assign(withBasePath(location));
 };
 
 export function handleRedirectsWith(handler: (location: string) => void): void {

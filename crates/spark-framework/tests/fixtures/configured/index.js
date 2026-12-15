@@ -28,6 +28,7 @@ export default async function handler(request, context) {
   const body = request.body === null ? 0 : (await request.arrayBuffer()).byteLength;
   return Response.json({
     ...context,
+    url: request.url,
     body,
     build: process.env.SPARK_BUILD_ID ?? null,
   });

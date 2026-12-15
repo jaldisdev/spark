@@ -112,6 +112,28 @@ export type Payload = {
   intercepted?: string;
 };
 
+declare const __SPARK_BASE_PATH__: string | undefined;
+
+/**
+ * The path the application is served under (`basePath`), `''` at the root.
+ * Not defined where the code was not built by Spark's plugin, in unit tests.
+ */
+export const BASE_PATH = typeof __SPARK_BASE_PATH__ === 'undefined' ? '' : __SPARK_BASE_PATH__;
+
+/**
+ * The URL the browser uses for a path of the application: under the base
+ * path when it has one. Anything but a path (`?page=2`, another site) is
+ * left as it is.
+ */
+export function withBasePath(href: string, basePath: string = BASE_PATH): string {
+  if (basePath === '' || !href.startsWith('/') || href.startsWith('//')) return href;
+  // The application's root is the base path itself, without a trailing slash.
+  if (href === '/' || href.startsWith('/?') || href.startsWith('/#')) {
+    return `${basePath}${href.slice(1)}`;
+  }
+  return `${basePath}${href}`;
+}
+
 /** The header that names the build of the browser code a request comes from. */
 export const BUILD_HEADER = 'spark-build';
 

@@ -91,6 +91,10 @@ pub struct AppConfig {
     pub cache_header: Option<bool>,
     #[serde(default)]
     pub actions: ActionsConfig,
+    /// The path the application is served under, such as `/docs`; empty
+    /// when it is served from the root.
+    #[serde(default)]
+    pub base_path: String,
     /// Identifies a production build's browser code; absent in development.
     #[serde(default)]
     pub build_id: Option<String>,
@@ -163,6 +167,20 @@ fn valid_allowed_origin(pattern: &str) -> bool {
                         byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
                     }))
         })
+}
+
+fn valid_base_path(path: &str) -> bool {
+    if path.is_empty() {
+        return true;
+    }
+    path.strip_prefix('/').is_some_and(|rest| {
+        rest.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'-')
+                })
+        })
+    })
 }
 
 /// What the image endpoint may produce, and from where.
@@ -458,6 +476,15 @@ impl AppConfig {
                     format!("{pattern:?} is not a host name in lower case with an optional port"),
                 ));
             }
+        }
+        if !valid_base_path(&self.base_path) {
+            return Err(invalid(
+                "basePath",
+                format!(
+                    "{:?} must be segments of letters, digits, `.`, `_`, `~` and `-`, each after a `/`",
+                    self.base_path
+                ),
+            ));
         }
         if self
             .build_id

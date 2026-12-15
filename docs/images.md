@@ -55,6 +55,8 @@ declares these modules in `.build/types/images.d.ts`.
   `images.qualities`. Anything else is refused, so the server cannot be made to
   produce arbitrary sizes.
 - Local paths come from the release's browser files (in `spark dev`, from Vite).
+  Under a [base path](configuration.md#base-path) they may be written with
+  or without it: imported files' URLs carry it.
   Remote URLs must match `images.remotePatterns`, redirects included.
 - The format follows `Accept`: the first of `images.formats` the browser takes
   and the backend writes, otherwise the source's own (JPEG, or PNG).

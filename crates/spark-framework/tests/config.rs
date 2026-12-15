@@ -133,6 +133,8 @@ fn invalid_configurations_are_refused() {
             "actions.allowedOrigins[0]",
         ),
         (json!({ "buildId": "" }), "buildId"),
+        (json!({ "basePath": "docs" }), "basePath"),
+        (json!({ "basePath": "/docs/" }), "basePath"),
     ];
     for (value, expected) in cases {
         let error = parsed(value.clone()).expect_err(&format!("{value} must be refused"));
@@ -256,6 +258,81 @@ async fn a_trailing_slash_redirects_to_the_path_without_it() {
         .await
         .expect("works");
     assert_ne!(response.status(), 308);
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn the_application_answers_under_its_base_path() {
+    let mut config = configured();
+    config.base_path = "/docs".to_owned();
+    config.redirects = serde_json::from_value(json!([
+        { "source": "/old", "destination": "/archive/7", "statusCode": 308 },
+        { "source": "/home", "destination": "/", "statusCode": 307 },
+    ]))
+    .expect("redirects");
+    let (server, base) = serve(config).await;
+    let client = not_following();
+
+    let response = client
+        .get(format!("{base}/docs/archive/7?view=full"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 200);
+    let body = json_of(response).await;
+    assert_eq!(body["route"]["params"], json!([["id", 7]]));
+    assert!(
+        body["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/archive/7?view=full") && !url.contains("/docs")),
+        "{body}"
+    );
+
+    let response = client
+        .get(format!("{base}/docs"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 200);
+    let body = json_of(response).await;
+    assert!(
+        body["url"].as_str().is_some_and(|url| url.ends_with('/')),
+        "{body}"
+    );
+
+    for outside in ["/archive/7", "/docsarchive/7", "/"] {
+        let response = client
+            .get(format!("{base}{outside}"))
+            .send()
+            .await
+            .expect("works");
+        assert_eq!(response.status(), 404, "{outside}");
+    }
+
+    let response = client
+        .get(format!("{base}/docs/old"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(location(&response), Some("/docs/archive/7"));
+    let response = client
+        .get(format!("{base}/docs/home"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(location(&response), Some("/docs"));
+    let response = client
+        .get(format!("{base}/docs/archive/7/"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(location(&response), Some("/docs/archive/7"));
+    let response = client
+        .get(format!("{base}/docs/"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(location(&response), Some("/docs"));
     server.shutdown().await.expect("the server must stop");
 }
 

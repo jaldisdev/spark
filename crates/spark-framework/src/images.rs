@@ -442,6 +442,8 @@ pub(crate) struct ImageService {
     remote_patterns: Arc<Vec<RemotePattern>>,
     minimum_cache_ttl: u64,
     local: LocalSource,
+    /// Taken off local URLs that carry it, as imported files' URLs do.
+    base_path: String,
     cache: Option<Arc<DiskCache>>,
     client: reqwest::Client,
     running: Arc<Semaphore>,
@@ -535,6 +537,7 @@ impl ImageService {
         backend: Arc<dyn ImageBackend>,
         config: &ImagesConfig,
         local: LocalSource,
+        base_path: &str,
         cache: Option<Arc<DiskCache>>,
     ) -> Result<Self, String> {
         let patterns = Arc::new(config.remote_patterns.clone());
@@ -568,11 +571,24 @@ impl ImageService {
             remote_patterns: patterns,
             minimum_cache_ttl: config.minimum_cache_ttl,
             local,
+            base_path: base_path.to_owned(),
             cache,
             client,
             running: Arc::new(Semaphore::new(parallelism)),
             pending: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// A local URL as the application's own path: imported files' URLs carry
+    /// the base path, paths written in the application do not.
+    fn within_application(&self, url: String) -> String {
+        if self.base_path.is_empty() || !is_local(&url) {
+            return url;
+        }
+        match url.strip_prefix(&self.base_path) {
+            Some(rest) if rest.starts_with('/') => rest.to_owned(),
+            _ => url,
+        }
     }
 
     /// The answer for `/_spark/image`.
@@ -619,6 +635,7 @@ impl ImageService {
         let url = url
             .filter(|url| !url.is_empty())
             .ok_or_else(|| Failure::new(StatusCode::BAD_REQUEST, "url is missing"))?;
+        let url = self.within_application(url);
         let width = width
             .filter(|width| self.widths.contains(width))
             .ok_or_else(|| {

@@ -11,6 +11,7 @@ pre-1.0 caveat that minor versions may still break things.
 
 ### Added
 
+- `basePath` serves the application under a path such as `/docs`.
 - `actions.maxBodyBytes` limits a server action's request body, 1 MiB by
   default; a larger one gets 413 before any JavaScript runs.
 - `actions.allowedOrigins` lists hosts besides the request's own whose pages

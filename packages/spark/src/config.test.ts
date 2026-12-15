@@ -81,6 +81,7 @@ describe('resolveConfig', () => {
         serverHeader: true,
         cacheHeader: true,
         actions: { maxBodyBytes: 1024 * 1024, allowedOrigins: [] },
+        basePath: '',
       },
     });
   });
@@ -102,6 +103,19 @@ describe('resolveConfig', () => {
     ];
     for (const [actions, message] of refusals) {
       await expect(resolveConfig({ actions })).rejects.toThrow(message);
+    }
+  });
+
+  it('checks the base path', async () => {
+    expect((await resolveConfig({ basePath: '/docs/v2' })).server.basePath).toBe('/docs/v2');
+    expect((await resolveConfig({ basePath: '' })).server.basePath).toBe('');
+    for (const [basePath, message] of [
+      ['docs', 'must start with "/"'],
+      ['/docs/', 'must not end with "/"'],
+      ['/docs//v2', 'must be segments'],
+      ['/do cs', 'must be segments'],
+    ]) {
+      await expect(resolveConfig({ basePath })).rejects.toThrow(message);
     }
   });
 

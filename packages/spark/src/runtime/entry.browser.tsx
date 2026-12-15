@@ -29,7 +29,7 @@ import type { ReactFormState } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 
 import { interruptOf } from '../interrupts.js';
-import type { Payload } from './payload.js';
+import { withBasePath, type Payload } from './payload.js';
 import {
   App,
   applyPayload,
@@ -77,7 +77,7 @@ setServerCallback(async (id, args) => {
   }
   const result = payload.action;
   if (result !== undefined && 'redirect' in result) {
-    window.location.assign(result.redirect);
+    window.location.assign(withBasePath(result.redirect));
     return undefined;
   }
   applyPayload(payload);

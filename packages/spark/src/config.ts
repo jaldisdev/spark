@@ -225,6 +225,12 @@ export type SparkConfig = {
      */
     allowedOrigins?: string[];
   };
+  /**
+   * A path the application is served under, such as `/docs`. Paths in the
+   * application (links, redirects, rewrites, `router.push`) leave it out;
+   * Spark adds it to the URLs it sends to the browser.
+   */
+  basePath?: string;
 };
 
 export function defineConfig(config: SparkConfig): SparkConfig {
@@ -252,6 +258,8 @@ export type ServerConfig = {
   serverHeader: boolean;
   cacheHeader: boolean;
   actions: Required<NonNullable<SparkConfig['actions']>>;
+  /** `''` when the application is served from the root. */
+  basePath: string;
   /**
    * Identifies the browser code of a production build, so pages from an
    * earlier build load anew instead of mixing with this one. Set by the
@@ -760,6 +768,19 @@ function actionSettings(value: unknown): ServerConfig['actions'] {
   };
 }
 
+function basePath(value: unknown): string {
+  if (value === undefined || value === '') return '';
+  const text = path(value, 'basePath');
+  if (text.endsWith('/')) fail('basePath', `must not end with "/" (got ${JSON.stringify(text)})`);
+  if (!/^(\/[A-Za-z0-9._~-]+)+$/.test(text)) {
+    fail(
+      'basePath',
+      `must be segments of letters, digits, ".", "_", "~" and "-" (got ${JSON.stringify(text)})`,
+    );
+  }
+  return text;
+}
+
 /** A middleware matcher in the form the server reads; errors name `where`. */
 export function normalizeMatcher(value: unknown, where: string): NormalizedMatcher[] {
   const entries = Array.isArray(value) ? value : [value];
@@ -866,6 +887,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'define',
     'vite',
     'actions',
+    'basePath',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
@@ -890,6 +912,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       serverHeader: flag(config['serverHeader'], 'serverHeader', true),
       cacheHeader: flag(config['cacheHeader'], 'cacheHeader', true),
       actions: actionSettings(config['actions']),
+      basePath: basePath(config['basePath']),
     },
   };
 }

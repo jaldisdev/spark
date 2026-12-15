@@ -42,6 +42,7 @@ import {
   prefetch as prefetchPayload,
   resolveSlot,
 } from './runtime/router.js';
+import { withBasePath } from './runtime/payload.js';
 import { useEnclosingSlots } from './runtime/segments.js';
 
 export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> &
@@ -137,7 +138,7 @@ export function Link({
     <a
       {...rest}
       ref={attach}
-      href={href}
+      href={withBasePath(href)}
       onMouseEnter={(event) => {
         onMouseEnter?.(event);
         if (prefetch === 'hover') prefetchPayload(href);

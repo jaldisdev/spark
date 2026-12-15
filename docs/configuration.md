@@ -56,6 +56,7 @@ and writes the result into the release, where the server checks it again. In
 | `reactStrictMode`                  | `false` runs the browser's React tree outside `<StrictMode>`. On by default; it only acts in development.                    |
 | `dev`                              | `restartOn`: files or directories whose changes restart the server in `spark dev`; see [the CLI](cli.md#spark-dev).          |
 | `actions`                          | `maxBodyBytes` (default 1 MiB) and `allowedOrigins`; see [actions](actions.md#limits).                                       |
+| `basePath`                         | A path to serve the application under, such as `/docs`. Below.                                                               |
 
 Spark brings React's Vite plugin and takes module aliases from `paths` in
 `tsconfig.json`, so an application needs no `vite.config.ts`. One that has
@@ -117,6 +118,16 @@ supported.
 Every matching rule adds its headers to the response, later rules overriding
 earlier ones for the same name. Rules match the path the browser asked for,
 before rewrites. Values may use placeholders.
+
+## Base path
+
+With `basePath: '/docs'`, the application answers `/docs` and the paths
+below it, and nothing else. Its own paths leave the base path out:
+`<Link href="/pricing">`, `router.push('/pricing')`, `redirect('/pricing')`,
+`usePathname()`, and the sources and destinations of redirects, rewrites and
+headers. Spark adds it where URLs leave the application: links' `href`, the
+router's requests, `Location` headers that are paths, built files and
+`<Image>`. A plain `<a>` and absolute URLs are left as they are.
 
 ## Trailing slashes
 

@@ -278,7 +278,13 @@ async function isFile(file: string): Promise<boolean> {
 }
 
 /** Whether Vite answers this path itself: its own modules, source and public files. */
-async function servedByVite(server: ViteDevServer, pathname: string): Promise<boolean> {
+async function servedByVite(server: ViteDevServer, requested: string): Promise<boolean> {
+  // Spark's own endpoints are at the root; Vite's modules and the
+  // application's files are under the base path, which Vite takes off.
+  if (requested.startsWith('/__')) return true;
+  const base = server.config.base;
+  const pathname =
+    base !== '/' && requested.startsWith(base) ? `/${requested.slice(base.length)}` : requested;
   if (
     pathname.startsWith('/@') ||
     pathname.startsWith('/__') ||
