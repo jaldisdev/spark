@@ -44,6 +44,12 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # typescript-eslint does not support TypeScript 7 yet, and linting fails
+      # without it. Remove this once typescript-eslint accepts 7.x.
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /
