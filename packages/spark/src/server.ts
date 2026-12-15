@@ -22,6 +22,17 @@
 import { currentRequest, hole } from './runtime/request.js';
 
 /**
+ * Wait for the request, for what must differ from request to request (the
+ * time, a random id). In a static shell it never comes: what follows is a
+ * hole, rendered per request inside its `<Suspense>` boundary.
+ */
+export function connection(): Promise<void> {
+  const store = currentRequest('connection()');
+  if (store.shell) return hole();
+  return Promise.resolve();
+}
+
+/**
  * The shape of `locals()`. Applications describe theirs by declaration
  * merging:
  *

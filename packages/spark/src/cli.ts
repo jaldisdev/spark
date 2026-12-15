@@ -119,6 +119,9 @@ function run(
   });
 }
 
+/** Output lines of the server the build lists as warnings, after this prefix. */
+const BUILD_WARNING = 'spark: warning: ';
+
 // The paths under `src` that decide which native files the build script
 // registers; it watches those that exist, and this variable tells Cargo when
 // one appears or goes.
@@ -466,7 +469,14 @@ async function build(root: string, verbose: boolean): Promise<void> {
       await progress.step(
         'Prerendering pages',
         async (step) => {
-          await run(checker, ['prerender', '--directory', release], { cwd: root, step });
+          await run(checker, ['prerender', '--directory', release], {
+            cwd: root,
+            step,
+            // What rendering found worth saying, such as a shell that is empty
+            onLine(line) {
+              if (line.startsWith(BUILD_WARNING)) step.warn(line.slice(BUILD_WARNING.length));
+            },
+          });
           return (await prerenderedPages(release)).length;
         },
         (count) => (count === 0 ? 'none' : `${String(count)} page${count === 1 ? '' : 's'}`),

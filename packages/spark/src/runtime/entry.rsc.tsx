@@ -72,14 +72,15 @@ import { reportServerError, withDevErrors } from './report.js';
 import {
   createRequestStore,
   hole,
+  installShellGuards,
   requestStorage,
   withCookies,
   type RequestStore,
 } from './request.js';
-import { pendingCacheWork } from './use-cache.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
 
 installDataCache();
+installShellGuards();
 
 const COMPONENT_TYPE = 'text/x-component';
 const ROUTER_STATE_HEADER = 'spark-router-state';
@@ -1243,7 +1244,7 @@ async function respond(
     // Only middleware that leaves prerendered pages alone lets a page without
     // holes be served from files; otherwise it is resumed like any shell.
     const middleware = unprerenderable(context, new URL(request.url).pathname) !== undefined;
-    return buildShell(payload, middleware);
+    return buildShell(payload, middleware, await mayBlock(plan));
   }
   if (context.shell !== undefined && request.method === 'GET') {
     return resumeStoredShell(context.shell, payload);
@@ -1279,16 +1280,56 @@ async function respond(
 
 const macrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** How long a shell's cached functions may take before the build gives up on them. */
+const CACHED_WORK_TIMEOUT = 50_000;
+
+/** A cached function's id as the compiler wrote it, as its module and name. */
+function cachedFunctionName(id: string): string {
+  const [module = id, name = ''] = id.split('#');
+  return `${name.replace(/^\$\$hoist_\d+_/, '').replace(/\$\$impl$/, '')} in ${module}`;
+}
+
 /**
- * Wait until cached functions have settled: what is still pending after
- * that is request-time work, a hole in the shell.
+ * Wait until the shell's cached functions have settled: what is still
+ * pending after that is request-time work, a hole in the shell. A cached
+ * function that never settles waits for the request itself, which it
+ * cannot: the build fails, naming it.
  */
-async function settled(): Promise<void> {
+async function settled(store: RequestStore): Promise<void> {
+  const deadline = performance.now() + CACHED_WORK_TIMEOUT;
   let quiet = 0;
-  for (let turn = 0; turn < 10_000 && quiet < 2; turn += 1) {
+  while (quiet < 2) {
     await macrotask();
-    quiet = pendingCacheWork() === 0 ? quiet + 1 : 0;
+    quiet = store.pendingCache.size === 0 ? quiet + 1 : 0;
+    if (performance.now() > deadline) {
+      const names = [...store.pendingCache.keys()].map(cachedFunctionName).join(', ');
+      throw new Error(
+        `a 'use cache' function took too long while rendering the static shell of ${new URL(store.request.url).pathname} (${names}). Does it wait for request data, such as searchParams passed in? Read it outside and pass what you need as arguments.`,
+      );
+    }
   }
+}
+
+/**
+ * Whether a page or layout the plan renders lets the page wait for the
+ * request without a shell (`export const instant = false`).
+ */
+async function mayBlock(plan: Plan): Promise<boolean> {
+  const files: string[] = [];
+  const visit = (node: PlanNode): void => {
+    for (const kind of ['layout', 'page'] as const) {
+      const file = node.files[kind];
+      if (file !== undefined) files.push(file);
+    }
+    for (const slot of [node.children, ...Object.values(node.slots)]) {
+      if (slot?.kind === 'matched') visit(slot.node);
+    }
+  };
+  visit(plan.root);
+  for (const file of files) {
+    if ((await load(file))?.['instant'] === false) return true;
+  }
+  return false;
 }
 
 /** The metadata of a shell, which must not wait for the request. */
@@ -1296,9 +1337,11 @@ async function staticMetadata(
   resolving: Promise<ReactNode>,
   leaf: string | undefined,
 ): Promise<ReactNode> {
+  const store = requestStorage.getStore();
+  if (store === undefined) throw new Error('a shell is built outside a request');
   const result = await Promise.race([
     resolving,
-    settled().then(() => ({ waiting: true }) as const),
+    settled(store).then(() => ({ waiting: true }) as const),
   ]);
   if (typeof result === 'object' && result !== null && 'waiting' in result) {
     throw new Error(
@@ -1317,7 +1360,11 @@ const DOCUMENT_END = '</body></html>';
  * a hole. The answer carries the shell, React's postponed state and the
  * cached results it used, for `spark build` to keep (`StoredShell`).
  */
-async function buildShell(payload: Payload, middleware: boolean): Promise<Response> {
+async function buildShell(
+  payload: Payload,
+  middleware: boolean,
+  mayWait: boolean,
+): Promise<Response> {
   const store = requestStorage.getStore();
   if (store === undefined) throw new Error('a shell is built outside a request');
   const controller = new AbortController();
@@ -1331,11 +1378,21 @@ async function buildShell(payload: Payload, middleware: boolean): Promise<Respon
       return typeof digest === 'string' ? digest : undefined;
     },
   });
-  await settled();
-  controller.abort();
+  try {
+    await settled(store);
+  } finally {
+    controller.abort();
+  }
   const { prelude } = await rendering;
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const shell = await ssr.prerenderShell(prelude);
+  if (store.shellProblems.length > 0) throw new Error(store.shellProblems.join('\n'));
+  if (shell.prelude.length === 0 && !mayWait) {
+    // `spark build` lists lines with this prefix as warnings.
+    console.warn(
+      `spark: warning: ${new URL(store.request.url).pathname} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request. Wrap it in <Suspense>, cache it with 'use cache', or export const instant = false to say the page may wait.`,
+    );
+  }
   // A page without holes is kept whole, unless JavaScript middleware must
   // run for it on every request.
   if (shell.postponed === null && !middleware) return htmlResponse(await renderHtml(payload), 200);
