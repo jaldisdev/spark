@@ -19,6 +19,8 @@
 
 import { defineConfig } from '@playwright/test';
 
+import { REDIS_PORT } from './e2e/redis';
+
 const ci = process.env['CI'] !== undefined;
 
 // `production` runs against `spark start`, so `spark build` must have run;
@@ -43,7 +45,18 @@ export default defineConfig({
     },
   ],
   webServer: [
-    { command: 'pnpm start', url: 'http://localhost:3200/', reuseExistingServer: !ci },
+    {
+      // The shared store, for 'use cache: remote'; in CI a service provides it.
+      command: `redis-server --port ${String(REDIS_PORT)} --save "" --appendonly no`,
+      port: REDIS_PORT,
+      reuseExistingServer: true,
+    },
+    {
+      command: `node e2e/wait-for-port.ts ${String(REDIS_PORT)} && pnpm start`,
+      env: { SPARK_KV_URL: `redis://127.0.0.1:${String(REDIS_PORT)}` },
+      url: 'http://localhost:3200/',
+      reuseExistingServer: !ci,
+    },
     {
       command: 'pnpm dev --port 3201',
       url: 'http://localhost:3201/',

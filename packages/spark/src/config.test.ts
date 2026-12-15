@@ -79,6 +79,7 @@ describe('resolveConfig', () => {
           weeks: { stale: 300, revalidate: 604_800, expire: 2_592_000 },
           max: { stale: 300, revalidate: 2_592_000, expire: 31_536_000 },
         },
+        prerenderTimeout: 50,
       },
       server: {
         hosts: {},

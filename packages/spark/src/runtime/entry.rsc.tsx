@@ -1392,8 +1392,14 @@ async function respond(
 
 const macrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** How long a shell's cached functions may take before the build gives up on them. */
-const CACHED_WORK_TIMEOUT = 50_000;
+declare const __SPARK_PRERENDER_TIMEOUT__: number | undefined;
+
+/**
+ * How long a shell's cached functions may take before the build gives up on
+ * them, in milliseconds: `prerenderTimeout` in spark.config.ts.
+ */
+const CACHED_WORK_TIMEOUT =
+  (typeof __SPARK_PRERENDER_TIMEOUT__ === 'undefined' ? 50 : __SPARK_PRERENDER_TIMEOUT__) * 1000;
 
 /** A cached function's id as the compiler wrote it, as its module and name. */
 function cachedFunctionName(id: string): string {
@@ -1416,7 +1422,7 @@ async function settled(store: RequestStore): Promise<void> {
     if (performance.now() > deadline) {
       const names = [...store.pendingCache.keys()].map(cachedFunctionName).join(', ');
       throw new Error(
-        `a 'use cache' function took too long while rendering the static shell of ${new URL(store.request.url).pathname} (${names}). Does it wait for request data, such as searchParams passed in? Read it outside and pass what you need as arguments.`,
+        `a 'use cache' function took longer than prerenderTimeout (${String(CACHED_WORK_TIMEOUT / 1000)} s) while rendering the static shell of ${new URL(store.request.url).pathname} (${names}). Does it wait for request data, such as searchParams passed in? Read it outside and pass what you need as arguments.`,
       );
     }
   }
