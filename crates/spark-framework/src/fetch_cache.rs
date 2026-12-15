@@ -38,7 +38,7 @@ use sha1::{Digest, Sha1};
 use spark_kv::{Kv, KvError};
 use tokio::sync::Notify;
 
-use crate::cache::{Invalidations, Stamp};
+use crate::cache::{Invalidations, Mark, Stamp};
 
 /// Where cached responses are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -112,6 +112,10 @@ struct Entry {
     /// Seconds the response is fresh for; `None` for as long as it is not
     /// invalidated.
     revalidate: Option<u64>,
+    /// Seconds after which the response is not served at all, not even
+    /// stale; `None` for as long as it is not invalidated.
+    #[serde(default)]
+    expire: Option<u64>,
     tags: Vec<String>,
     stamp: Stamp,
 }
@@ -119,6 +123,12 @@ struct Entry {
 impl Entry {
     fn stale_at(&self, now: u64) -> bool {
         self.revalidate.is_some_and(|seconds| {
+            now >= self.fetched_at.saturating_add(seconds.saturating_mul(1000))
+        })
+    }
+
+    fn expired_at(&self, now: u64) -> bool {
+        self.expire.is_some_and(|seconds| {
             now >= self.fetched_at.saturating_add(seconds.saturating_mul(1000))
         })
     }
@@ -161,6 +171,15 @@ pub enum Lookup {
     Miss { lease: bool },
 }
 
+/// How long a result is kept and what invalidates it, when they are known
+/// only once it has been computed, as for `'use cache'` functions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settled {
+    pub revalidate: Option<u64>,
+    pub expire: Option<u64>,
+    pub tags: Vec<String>,
+}
+
 /// One fetch, as JavaScript describes it.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -178,6 +197,8 @@ struct Lease {
     revalidate: Option<u64>,
     tags: Vec<String>,
     stamp: Stamp,
+    /// When the lease was taken, for tags that are known only at the end.
+    mark: Mark,
     fetched_at: u64,
 }
 
@@ -271,7 +292,12 @@ impl FetchCache {
         loop {
             let entry = self.read(store, &request.key).await?;
             let usable = match entry {
-                Some(entry) if self.stamp(store, &entry.tags).await? == entry.stamp => Some(entry),
+                Some(entry)
+                    if !entry.expired_at(now_millis())
+                        && self.stamp(store, &entry.tags).await? == entry.stamp =>
+                {
+                    Some(entry)
+                }
                 _ => None,
             };
             let stamp = self.stamp(store, &request.tags).await?;
@@ -325,45 +351,86 @@ impl FetchCache {
             revalidate: request.revalidate,
             tags: request.tags.clone(),
             stamp,
+            mark: self.invalidations.mark(),
             fetched_at: now_millis(),
         }
     }
 
     /// Keep the response the lease holder fetched, and wake those waiting.
+    /// `settled` gives the lifetime and further tags when they were not
+    /// known at the lookup.
     pub async fn put(
         &self,
         key: &str,
         store: Option<Store>,
         response: CachedResponse,
+        settled: Option<Settled>,
     ) -> Result<(), FetchCacheError> {
         let store = self.store_for(store)?;
         let Some(lease) = lock(&self.leases).remove(&(store, key.to_owned())) else {
             tracing::debug!("a cached fetch was answered after its lease had passed on");
             return Ok(());
         };
-        let result = if response.body.len() > MAX_ENTRY_BYTES {
-            tracing::debug!(
-                bytes = response.body.len(),
-                "a response is too large to cache"
-            );
-            Ok(())
-        } else {
-            let entry = Entry {
+        let entry = match settled {
+            None => Some(Entry {
                 response,
                 fetched_at: lease.fetched_at,
                 revalidate: lease.revalidate,
+                expire: None,
                 tags: lease.tags,
                 stamp: lease.stamp,
-            };
-            match store {
+            }),
+            Some(settled) => {
+                let mut tags = lease.tags;
+                for tag in settled.tags {
+                    if !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+                // The tags were not known when the work began, so their
+                // versions then are not either: what was invalidated while
+                // it ran is not kept.
+                if self.invalidations.invalidated_since(lease.mark, &tags) {
+                    tracing::debug!("a cached result was invalidated while it was computed");
+                    None
+                } else {
+                    match self.stamp(store, &tags).await {
+                        Ok(stamp) => Some(Entry {
+                            response,
+                            fetched_at: lease.fetched_at,
+                            revalidate: settled.revalidate,
+                            expire: settled.expire,
+                            tags,
+                            stamp,
+                        }),
+                        Err(error) => {
+                            lease.notify.notify_waiters();
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        };
+        let result = match entry {
+            None => Ok(()),
+            Some(entry) if entry.response.body.len() > MAX_ENTRY_BYTES => {
+                tracing::debug!(
+                    bytes = entry.response.body.len(),
+                    "a response is too large to cache"
+                );
+                Ok(())
+            }
+            Some(entry) => match store {
                 Store::Memory => {
                     lock(&self.memory).insert(key.to_owned(), entry);
                     Ok(())
                 }
                 Store::Kv => {
-                    let ttl = entry
-                        .revalidate
-                        .map(|seconds| Duration::from_secs(seconds).saturating_add(STALE_KEPT));
+                    let ttl = match (entry.expire, entry.revalidate) {
+                        (Some(expire), _) => Some(Duration::from_secs(expire)),
+                        (None, revalidate) => revalidate
+                            .map(|seconds| Duration::from_secs(seconds).saturating_add(STALE_KEPT)),
+                    };
                     match entry.encode() {
                         Ok(encoded) => self
                             .kv
@@ -373,7 +440,7 @@ impl FetchCache {
                         Err(error) => Err(error),
                     }
                 }
-            }
+            },
         };
         lease.notify.notify_waiters();
         result
@@ -496,7 +563,7 @@ mod tests {
             Lookup::Miss { lease: true }
         );
         cache
-            .put(&request.key, None, response("first"))
+            .put(&request.key, None, response("first"), None)
             .await
             .expect("stored");
         assert_eq!(
@@ -521,7 +588,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!waiting.is_finished());
         cache
-            .put(&request.key, None, response("shared"))
+            .put(&request.key, None, response("shared"), None)
             .await
             .expect("stored");
         assert_eq!(
@@ -557,7 +624,7 @@ mod tests {
             Lookup::Miss { lease: true }
         ));
         cache
-            .put(&request.key, None, response("old"))
+            .put(&request.key, None, response("old"), None)
             .await
             .expect("stored");
         invalidations
@@ -583,7 +650,7 @@ mod tests {
             .await
             .expect("invalidated");
         cache
-            .put(&request.key, None, response("fetched before"))
+            .put(&request.key, None, response("fetched before"), None)
             .await
             .expect("stored");
         assert_eq!(
@@ -601,7 +668,7 @@ mod tests {
             Lookup::Miss { lease: true }
         ));
         cache
-            .put(&request.key, None, response("old"))
+            .put(&request.key, None, response("old"), None)
             .await
             .expect("stored");
         assert_eq!(
@@ -617,6 +684,99 @@ mod tests {
                 response: response("old"),
                 refresh: false
             }
+        );
+    }
+
+    fn settled(revalidate: Option<u64>, expire: Option<u64>, tags: &[&str]) -> Option<Settled> {
+        Some(Settled {
+            revalidate,
+            expire,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_result_takes_the_lifetime_and_tags_it_settled_on() {
+        let (cache, invalidations) = cache().await;
+        let request = request(None, &["path:/shop"]);
+        assert!(matches!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        ));
+        cache
+            .put(
+                &request.key,
+                None,
+                response("computed"),
+                settled(Some(0), None, &["catalog"]),
+            )
+            .await
+            .expect("stored");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Stale {
+                response: response("computed"),
+                refresh: true
+            }
+        );
+        cache.release(&request.key, None).expect("released");
+        invalidations
+            .invalidate(&["catalog".to_owned()])
+            .await
+            .expect("invalidated");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_result_is_not_served_even_stale() {
+        let (cache, _) = cache().await;
+        let request = request(None, &[]);
+        assert!(matches!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        ));
+        cache
+            .put(
+                &request.key,
+                None,
+                response("short"),
+                settled(Some(0), Some(0), &[]),
+            )
+            .await
+            .expect("stored");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_whose_tags_were_invalidated_while_it_ran_is_not_kept() {
+        let (cache, invalidations) = cache().await;
+        let request = request(None, &[]);
+        assert!(matches!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        ));
+        invalidations
+            .invalidate(&["catalog".to_owned()])
+            .await
+            .expect("invalidated");
+        cache
+            .put(
+                &request.key,
+                None,
+                response("computed before"),
+                settled(None, None, &["catalog"]),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
         );
     }
 
@@ -637,6 +797,7 @@ mod tests {
             response: response(body),
             fetched_at: 0,
             revalidate: None,
+            expire: None,
             tags: Vec::new(),
             stamp: Stamp::default(),
         };

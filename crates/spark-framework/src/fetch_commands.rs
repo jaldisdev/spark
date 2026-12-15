@@ -30,7 +30,7 @@ use serde_json::Value;
 use spark_runtime::command::{Command, CommandCall, CommandContext, CommandError, Signature};
 
 use crate::cache::path_tags;
-use crate::fetch_cache::{CachedResponse, FetchCache, Lookup, Request, Store};
+use crate::fetch_cache::{CachedResponse, FetchCache, Lookup, Request, Settled, Store};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +94,18 @@ struct PutParameters {
     key: String,
     store: Option<Store>,
     response: WireResponse,
+    /// For results whose lifetime and tags are known only once computed.
+    #[serde(default)]
+    settled: Option<SettledParameters>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettledParameters {
+    revalidate: Option<u64>,
+    expire: Option<u64>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -189,7 +201,16 @@ pub(crate) fn commands() -> [Command; 3] {
             Box::pin(async move {
                 let request: PutParameters = parameters(arguments, "cachePut")?;
                 cache
-                    .put(&request.key, request.store, request.response.into_cached()?)
+                    .put(
+                        &request.key,
+                        request.store,
+                        request.response.into_cached()?,
+                        request.settled.map(|settled| Settled {
+                            revalidate: settled.revalidate,
+                            expire: settled.expire,
+                            tags: settled.tags,
+                        }),
+                    )
                     .await
                     .map_err(failed)?;
                 Ok(Value::Null)

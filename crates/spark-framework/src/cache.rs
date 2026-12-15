@@ -29,7 +29,7 @@
 //! store keeps versions for shared data, and every instance hears about
 //! invalidations by message and counts them locally too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use bytes::Bytes;
@@ -37,6 +37,10 @@ use spark_kv::{Delivery, Kv, KvError};
 
 const CHANNEL: &str = "invalidations";
 const VERSION_PREFIX: &str = "tag:";
+/// How many invalidations are remembered by tag, for telling whether data
+/// computed meanwhile is current. Beyond it, everything computed across
+/// them counts as invalidated.
+const REMEMBERED: usize = 4096;
 
 /// The tags a render of `path` implicitly carries: the page itself, and every
 /// layout level above it.
@@ -86,6 +90,14 @@ pub async fn announce(kv: &Kv, tags: &[String]) -> Result<(), KvError> {
     kv.publish(CHANNEL, Bytes::from(payload)).await
 }
 
+/// A moment in the sequence of invalidations, for data whose tags are known
+/// only once it has been computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    epoch: u64,
+    sequence: u64,
+}
+
 /// The versions of some tags at one moment, kept with cached data.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
@@ -99,6 +111,10 @@ pub struct Stamp {
 struct Local {
     epoch: u64,
     versions: HashMap<String, u64>,
+    /// Counts every tag invalidated here.
+    sequence: u64,
+    /// The latest invalidations, oldest first, with their place in the sequence.
+    recent: VecDeque<(u64, String)>,
 }
 
 pub struct Invalidations {
@@ -152,7 +168,43 @@ impl Invalidations {
         let mut local = self.write();
         for tag in tags {
             *local.versions.entry(tag.clone()).or_insert(0) += 1;
+            local.sequence += 1;
+            let sequence = local.sequence;
+            local.recent.push_back((sequence, tag.clone()));
+            if local.recent.len() > REMEMBERED {
+                local.recent.pop_front();
+            }
         }
+    }
+
+    /// The present moment, to ask later what was invalidated since.
+    pub fn mark(&self) -> Mark {
+        let local = self.local.read().unwrap_or_else(PoisonError::into_inner);
+        Mark {
+            epoch: local.epoch,
+            sequence: local.sequence,
+        }
+    }
+
+    /// Whether any of `tags` may have been invalidated since `mark`: one of
+    /// them was, or what happened is no longer known.
+    pub fn invalidated_since(&self, mark: Mark, tags: &[String]) -> bool {
+        let local = self.local.read().unwrap_or_else(PoisonError::into_inner);
+        if local.epoch != mark.epoch {
+            return true;
+        }
+        if local.sequence == mark.sequence {
+            return false;
+        }
+        let forgotten = local
+            .recent
+            .front()
+            .is_none_or(|(oldest, _)| *oldest > mark.sequence + 1);
+        forgotten
+            || local
+                .recent
+                .iter()
+                .any(|(sequence, tag)| *sequence > mark.sequence && tags.contains(tag))
     }
 
     /// Invalidate `tags` here and, with a shared store, everywhere.
@@ -217,6 +269,38 @@ mod tests {
         assert_eq!(path_tags("/"), vec!["path:/", "layout:/"]);
         assert_eq!(revalidated_path_tag("blog", true), "layout:/blog");
         assert_eq!(revalidated_path_tag("/blog/7", false), "path:/blog/7");
+    }
+
+    #[tokio::test]
+    async fn a_mark_tells_which_tags_were_invalidated_since() {
+        let invalidations = Invalidations::start(Kv::memory()).await.expect("started");
+        let mark = invalidations.mark();
+        let tags = vec!["catalog".to_owned()];
+        assert!(!invalidations.invalidated_since(mark, &tags));
+        invalidations
+            .invalidate(&["other".to_owned()])
+            .await
+            .expect("invalidated");
+        assert!(!invalidations.invalidated_since(mark, &tags));
+        invalidations
+            .invalidate(&["catalog".to_owned()])
+            .await
+            .expect("invalidated");
+        assert!(invalidations.invalidated_since(mark, &tags));
+    }
+
+    #[tokio::test]
+    async fn a_mark_older_than_what_is_remembered_counts_as_invalidated() {
+        let invalidations = Invalidations::start(Kv::memory()).await.expect("started");
+        let mark = invalidations.mark();
+        let others: Vec<String> = (0..=REMEMBERED)
+            .map(|index| format!("other-{index}"))
+            .collect();
+        invalidations
+            .invalidate(&others)
+            .await
+            .expect("invalidated");
+        assert!(invalidations.invalidated_since(mark, &["catalog".to_owned()]));
     }
 
     #[tokio::test]
