@@ -28,8 +28,8 @@ const GREETINGS = new Map([
   ['de', 'Hallo'],
 ]);
 
-export default function LanguageLayout({ children }: { children: ReactNode }) {
-  const language = dimensions().language ?? 'en';
+export default async function LanguageLayout({ children }: { children: ReactNode }) {
+  const language = (await dimensions()).language ?? 'en';
   return (
     <section>
       <p id="layout-greeting">{GREETINGS.get(language) ?? 'Hello'}</p>

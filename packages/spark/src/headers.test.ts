@@ -99,14 +99,12 @@ describe('headers and cookies', () => {
 
 describe('locals', () => {
   it('belong to one request', async () => {
-    await within('render', () => {
-      locals()['user'] = 'ada';
-      expect(locals()['user']).toBe('ada');
-      return Promise.resolve();
+    await within('render', async () => {
+      (await locals())['user'] = 'ada';
+      expect((await locals())['user']).toBe('ada');
     });
-    await within('render', () => {
-      expect(locals()).toEqual({});
-      return Promise.resolve();
+    await within('render', async () => {
+      expect(await locals()).toEqual({});
     });
   });
 });
@@ -126,7 +124,7 @@ describe('prerendered pages', () => {
 });
 
 describe('attributes', () => {
-  it('reads what Rust middleware set for the request', () => {
+  it('reads what Rust middleware set for the request', async () => {
     const store = createRequestStore(
       new Request('https://example.test/'),
       {},
@@ -134,8 +132,8 @@ describe('attributes', () => {
         session: { account: 'ada' },
       },
     );
-    requestStorage.run(store, () => {
-      expect(attributes()).toEqual({ session: { account: 'ada' } });
+    await requestStorage.run(store, async () => {
+      expect(await attributes()).toEqual({ session: { account: 'ada' } });
     });
     store.prerendering = 'page.tsx';
     requestStorage.run(store, () => {

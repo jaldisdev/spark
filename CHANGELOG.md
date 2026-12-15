@@ -29,6 +29,8 @@ pre-1.0 caveat that minor versions may still break things.
 
 ### Changed
 
+- `locals()`, `dimensions()` and `attributes()` return promises, as
+  `headers()` and `cookies()` do: `(await dimensions()).language`.
 - A path with a trailing slash redirects (308) to the path without it.
 - The server checks where a server action comes from in Rust, before the
   request reaches JavaScript.

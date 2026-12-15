@@ -19,12 +19,14 @@
 
 import { attributes, dimensions } from '@jaldis/spark/server';
 
-export default function LanguageHome() {
+export default async function LanguageHome() {
+  const { language } = await dimensions();
+  const { visitor } = await attributes();
   return (
     <>
       <h1>Language home</h1>
-      <p id="page-language">Rendered for {dimensions().language}</p>
-      <p id="chosen-by">Chosen by {attributes().visitor?.chosenBy}</p>
+      <p id="page-language">Rendered for {language}</p>
+      <p id="chosen-by">Chosen by {visitor?.chosenBy}</p>
     </>
   );
 }
