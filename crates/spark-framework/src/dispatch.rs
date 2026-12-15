@@ -818,10 +818,17 @@ impl Application {
                 plan.host.is_some().then(|| host_of(&request)).flatten(),
             )
         {
-            let full_load =
-                request.extensions().get::<Rewritten>().is_none() && !navigating(&request);
+            let unrewritten = request.extensions().get::<Rewritten>().is_none();
+            let full_load = unrewritten && !navigating(&request);
+            // A prefetch of a page with holes is answered with its shell.
+            let prefetch = unrewritten
+                && navigating(&request)
+                && request
+                    .headers()
+                    .get("spark-prefetch")
+                    .is_some_and(|value| value.as_bytes() == b"1");
             if let Some((stored, stale)) = prerendered.shell(&key) {
-                if full_load {
+                if full_load || prefetch {
                     shell = Some((stored, if stale { "STALE" } else { "HIT" }));
                 }
                 if stale {

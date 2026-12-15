@@ -69,6 +69,7 @@ import { installDataCache } from './fetch-cache.js';
 import { resolveRoute, runMiddleware, scopedMiddleware } from './middleware.js';
 import { href } from '../routes.js';
 import { reportServerError, withDevErrors } from './report.js';
+import { bodyOf, encodeBody } from './use-cache.js';
 import {
   createRequestStore,
   hole,
@@ -895,6 +896,11 @@ function pagePattern(file: string): string {
  */
 type PrerenderTarget = { path: string; host?: string; route?: string };
 
+/** Marks a client router's prefetch. */
+const PREFETCH_HEADER = 'spark-prefetch';
+/** Marks a payload that is only a page's shell, its holes never arriving. */
+const SHELL_PAYLOAD_HEADER = 'spark-shell';
+
 /** Marks the prerender request for the shell every URL of a route shares. */
 const ROUTE_SHELL_HEADER = 'spark-route-shell';
 
@@ -1170,6 +1176,22 @@ async function respond(
   }
   if (context.shell !== undefined) store.cacheSnapshot = new Map(context.shell.cache);
   store.routeShell = store.genericShell || context.shell?.route === true;
+  // A prefetch of a page with holes is answered with its shell: what a
+  // navigation can show at once, the same for everyone. The rest is
+  // fetched when the navigation happens.
+  if (
+    wantsComponents &&
+    request.headers.get(PREFETCH_HEADER) === '1' &&
+    context.shell?.payload !== undefined
+  ) {
+    return new Response(bodyOf(context.shell.payload), {
+      headers: {
+        'content-type': `${COMPONENT_TYPE};charset=utf-8`,
+        vary: COMPONENT_VARY,
+        [SHELL_PAYLOAD_HEADER]: '1',
+      },
+    });
+  }
   // A stored shell goes out before anything else is done for the request:
   // its metadata, its modules and its payload follow behind it. An empty
   // shell leaves nothing to send ahead, and the page answers as it would
@@ -1491,9 +1513,12 @@ async function buildShell(
 ): Promise<Response> {
   const store = requestStorage.getStore();
   if (store === undefined) throw new Error('a shell is built outside a request');
-  const prelude = await prerenderUntilSettled(payload, store);
+  // Kept as it is too, for navigations to show before the page arrives.
+  const shellPayload = new Uint8Array(
+    await new Response(await prerenderUntilSettled(payload, store)).arrayBuffer(),
+  );
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
-  const shell = await ssr.prerenderShell(prelude);
+  const shell = await ssr.prerenderShell(new Response(shellPayload).body ?? new ReadableStream());
   if (store.shellProblems.length > 0) throw new Error(store.shellProblems.join('\n'));
   if (shell.prelude.length === 0 && !mayWait && !store.genericShell) {
     const message = `${new URL(store.request.url).pathname} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request. Wrap it in <Suspense>, cache it with 'use cache', or export const instant = false to say the page may wait.`;
@@ -1518,7 +1543,8 @@ async function buildShell(
     html,
     postponed: shell.postponed,
     cache: [...store.cacheSnapshot],
-    ...(store.genericShell ? { route: true } : {}),
+    // A route's shell holds another URL's segments: it is not shown for this one.
+    ...(store.genericShell ? { route: true } : { payload: encodeBody(shellPayload) }),
   };
   return Response.json(stored, { headers: { 'spark-prerender-shell': '1' } });
 }
