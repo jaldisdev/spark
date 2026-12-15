@@ -29,5 +29,6 @@ export default async function handler(request, context) {
   return Response.json({
     ...context,
     body,
+    build: process.env.SPARK_BUILD_ID ?? null,
   });
 }

@@ -77,6 +77,11 @@ Before an action runs, the server checks the request in Rust:
   one gets 413. Uploads larger than that belong in a route handler, which
   reads its body as it arrives and has no such limit.
 
+When a new build is deployed, a page still open from the previous one sends
+its actions and navigations to a server whose browser code no longer matches
+it. The server refuses them (409), and the page loads anew: a navigation
+goes to its target, an action reloads the page without having run.
+
 ## Cookies and headers
 
 ```ts

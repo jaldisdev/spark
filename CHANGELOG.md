@@ -15,6 +15,8 @@ pre-1.0 caveat that minor versions may still break things.
   default; a larger one gets 413 before any JavaScript runs.
 - `actions.allowedOrigins` lists hosts besides the request's own whose pages
   may call server actions, for proxies that change `Host`.
+- A page open from an earlier build loads anew when it navigates or calls an
+  action, instead of mixing that build's browser code with the new one.
 
 ### Changed
 

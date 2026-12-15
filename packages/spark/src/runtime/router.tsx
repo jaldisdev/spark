@@ -23,6 +23,7 @@ import { createFromFetch } from '@vitejs/plugin-rsc/browser';
 import { createContext, startTransition, useEffect, useState, type ReactNode } from 'react';
 
 import {
+  BUILD_HEADER,
   DIMENSIONS_HEADER,
   FROM_HEADER,
   INTERCEPTED_HEADER,
@@ -92,6 +93,8 @@ let current: SegmentPayload | undefined;
 let currentPage: PageLocation | undefined;
 let currentUrl = '';
 let currentDimensions = '';
+// The build of the browser code running, which the server checks it still sends.
+let currentBuild: string | undefined;
 let entryCounter = 0;
 // Entries of earlier documents in the same tab keep their ids in
 // `history.state`, so ids carry this document's own prefix. `randomUUID` is
@@ -122,6 +125,7 @@ export function initialize(payload: Payload): void {
   currentPage = payload.location;
   currentUrl = window.location.href;
   currentDimensions = payload.dimensions ?? '';
+  currentBuild = payload.build;
   // A reload keeps the entry's place in history and where its parallel
   // routes were opened from; a fresh load starts a history of its own.
   const kept = readEntryState(window.history.state);
@@ -348,6 +352,27 @@ function entryOf(state: unknown): string | undefined {
   return readEntryState(state)?.spark;
 }
 
+/**
+ * The server sends another build's browser code now: this page's code cannot
+ * show what it sends, so the page is loaded anew.
+ */
+export class OtherBuildError extends Error {
+  override name = 'OtherBuildError';
+}
+
+/** The header naming this page's build, for requests the server checks it against. */
+export function buildHeaders(): Record<string, string> {
+  return currentBuild === undefined ? {} : { [BUILD_HEADER]: currentBuild };
+}
+
+/** Throw `OtherBuildError` when the server refused a request for coming from another build. */
+export function checkBuild(response: Response): Response {
+  if (response.status === 409 && response.headers.has(BUILD_HEADER)) {
+    throw new OtherBuildError('the server has a newer build of the application');
+  }
+  return response;
+}
+
 function encodedState(): string {
   const state = currentRouterState();
   return state === undefined ? '' : encodeURIComponent(JSON.stringify(state));
@@ -370,7 +395,8 @@ async function requestPayload(
   if (dismissed.length > 0)
     headers[DISMISS_HEADER] = dismissed.map((slot) => encodeURIComponent(slot)).join(',');
   if (currentDimensions !== '') headers[DIMENSIONS_HEADER] = currentDimensions;
-  const response = await fetch(url, { headers, credentials: 'same-origin' });
+  Object.assign(headers, buildHeaders());
+  const response = checkBuild(await fetch(url, { headers, credentials: 'same-origin' }));
   // React's result is a thenable whose `then` does not chain, so it is
   // awaited rather than chained.
   const payload = await createFromFetch<Payload>(Promise.resolve(response));
@@ -407,7 +433,9 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
         : await requestPayload(target.href, state, false, dismissed);
   } catch (error) {
     // Whatever went wrong, a normal page load shows it properly.
-    console.error('client navigation failed, loading the page instead:', error);
+    if (!(error instanceof OtherBuildError)) {
+      console.error('client navigation failed, loading the page instead:', error);
+    }
     window.location.assign(target.href);
     return;
   }
@@ -451,7 +479,9 @@ async function restore(state: unknown): Promise<void> {
     adoptInterception(payload, url);
     display(root, url, payload.location);
   } catch (error) {
-    console.error('restoring a history entry failed, loading the page instead:', error);
+    if (!(error instanceof OtherBuildError)) {
+      console.error('restoring a history entry failed, loading the page instead:', error);
+    }
     window.location.reload();
   }
 }
@@ -520,7 +550,14 @@ export function prefetch(href: string): void {
 
 /** Render every server component of the current page again. */
 export async function refresh(): Promise<void> {
-  const { payload } = await requestPayload(currentUrl, encodedState(), true);
+  let payload: Payload;
+  try {
+    ({ payload } = await requestPayload(currentUrl, encodedState(), true));
+  } catch (error) {
+    if (!(error instanceof OtherBuildError)) throw error;
+    window.location.reload();
+    return;
+  }
   adoptDimensions(payload);
   const root = mergePayload(current, payload.root);
   dismissTargets = targetsFor(root, payload);

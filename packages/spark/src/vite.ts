@@ -223,8 +223,27 @@ async function loadConfig(file: string): Promise<ResolvedConfig> {
 }
 
 /** The settings the server applies, as `spark start` reads them. */
-function serverConfigSource(config: ResolvedConfig): string {
-  return `${JSON.stringify(config.server, null, 2)}\n`;
+function serverConfigSource(config: ResolvedConfig, buildId?: string): string {
+  const server = buildId === undefined ? config.server : { ...config.server, buildId };
+  return `${JSON.stringify(server, null, 2)}\n`;
+}
+
+/**
+ * A digest of the browser bundle's files, names and contents. The same code
+ * gives the same id, so servers that built it separately agree on it.
+ */
+async function browserBuildId(directory: string): Promise<string> {
+  const files = (await readdir(directory, { withFileTypes: true, recursive: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .sort();
+  const hash = createHash('sha256');
+  for (const file of files) {
+    hash.update(`${path.relative(directory, file)}\0`);
+    hash.update(await readFile(file));
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
 }
 
 // Read before any other Spark plugin needs a setting, and again whenever the
@@ -802,9 +821,12 @@ function buildOutput(loaded: LoadedConfig, buildDirectory: string, release: Rele
         const rscDirectory = builder.environments['rsc']?.config.build.outDir;
         if (rscDirectory === undefined) throw new Error('the build has no rsc environment');
         const outputDirectory = path.dirname(path.resolve(builder.config.root, rscDirectory));
+        // Before the browser files gain compressed copies, which would
+        // only follow their content.
+        const buildId = await browserBuildId(path.join(outputDirectory, 'client'));
         await writeFile(
           path.join(outputDirectory, 'config.json'),
-          serverConfigSource(loadedConfig(loaded)),
+          serverConfigSource(loadedConfig(loaded), buildId),
         );
         // Node reads the server's `.js` modules as ES modules only when the
         // nearest package.json says so, and the application's may not.

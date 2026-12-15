@@ -252,6 +252,12 @@ export type ServerConfig = {
   serverHeader: boolean;
   cacheHeader: boolean;
   actions: Required<NonNullable<SparkConfig['actions']>>;
+  /**
+   * Identifies the browser code of a production build, so pages from an
+   * earlier build load anew instead of mixing with this one. Set by the
+   * build once the browser bundle is written.
+   */
+  buildId?: string;
 };
 
 /**

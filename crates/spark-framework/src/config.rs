@@ -91,6 +91,9 @@ pub struct AppConfig {
     pub cache_header: Option<bool>,
     #[serde(default)]
     pub actions: ActionsConfig,
+    /// Identifies a production build's browser code; absent in development.
+    #[serde(default)]
+    pub build_id: Option<String>,
 }
 
 /// Which requests may run server actions.
@@ -455,6 +458,13 @@ impl AppConfig {
                     format!("{pattern:?} is not a host name in lower case with an optional port"),
                 ));
             }
+        }
+        if self
+            .build_id
+            .as_deref()
+            .is_some_and(|id| id.is_empty() || http::HeaderValue::from_str(id).is_err())
+        {
+            return Err(invalid("buildId", "must be text a header can carry"));
         }
         self.images.validate()?;
         Ok(())

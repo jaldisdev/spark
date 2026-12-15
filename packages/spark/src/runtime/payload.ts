@@ -97,6 +97,8 @@ export type Payload = {
   formState?: unknown;
   /** The fingerprint of the request dimensions the payload was rendered for. */
   dimensions?: string;
+  /** The build of the browser code the server sends; absent in development. */
+  build?: string;
   /**
    * Where dismissing each parallel route the URL fills leads when there is
    * no history to go back to: the page's `background`, or its layout's URL.
@@ -109,6 +111,9 @@ export type Payload = {
    */
   intercepted?: string;
 };
+
+/** The header that names the build of the browser code a request comes from. */
+export const BUILD_HEADER = 'spark-build';
 
 /** The header that carries the dimensions fingerprint the browser's pages have. */
 export const DIMENSIONS_HEADER = 'spark-dimensions';

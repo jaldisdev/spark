@@ -18,6 +18,11 @@ running server keeps the release it started with: its pages, its hashed
 assets, and the bundle a replaced isolate loads. Restart the server to serve
 the new release; the five newest releases stay on disk for that.
 
+Each build is identified by a digest of its browser code, so instances that
+built the same code separately agree. A page loaded from one build that
+navigates or calls an action on a server with another is loaded anew rather
+than mixing the two builds' code.
+
 ## Containers
 
 Build inside an image of the target platform: the server links V8, which

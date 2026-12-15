@@ -33,9 +33,12 @@ import type { Payload } from './payload.js';
 import {
   App,
   applyPayload,
+  buildHeaders,
+  checkBuild,
   currentRouterState,
   initialize,
   interceptionHeaders,
+  OtherBuildError,
   refresh,
 } from './router.js';
 import { readRscPayload } from './rsc-payload.js';
@@ -46,7 +49,11 @@ const COMPONENT_TYPE = 'text/x-component';
 // re-rendered after the action comes back with the action's result.
 setServerCallback(async (id, args) => {
   const temporaryReferences = createTemporaryReferenceSet();
-  const headers: Record<string, string> = { accept: COMPONENT_TYPE, 'spark-action': id };
+  const headers: Record<string, string> = {
+    accept: COMPONENT_TYPE,
+    'spark-action': id,
+    ...buildHeaders(),
+  };
   const state = currentRouterState();
   if (state !== undefined) {
     headers['spark-router-state'] = encodeURIComponent(JSON.stringify(state));
@@ -56,8 +63,18 @@ setServerCallback(async (id, args) => {
     method: 'POST',
     headers,
     body: await encodeReply(args, { temporaryReferences }),
-  });
-  const payload = await createFromFetch<Payload>(response, { temporaryReferences });
+  }).then(checkBuild);
+  let payload: Payload;
+  try {
+    payload = await createFromFetch<Payload>(response, { temporaryReferences });
+  } catch (error) {
+    if (!(error instanceof OtherBuildError)) throw error;
+    // The action did not run: this page's code may name actions the server
+    // no longer has. The page loads anew, with the server's current code;
+    // until it goes, the caller waits rather than take the action as done.
+    window.location.reload();
+    return new Promise<never>(() => {});
+  }
   const result = payload.action;
   if (result !== undefined && 'redirect' in result) {
     window.location.assign(result.redirect);

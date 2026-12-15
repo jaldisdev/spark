@@ -60,6 +60,9 @@ const FROM_HEADER: &str = "spark-from";
 /// How many response chunks may wait for the connection to write them.
 const RESPONSE_CHANNEL_DEPTH: usize = 16;
 
+/// The build of the browser code a navigation or action comes from.
+pub(crate) const BUILD_HEADER: &str = "spark-build";
+
 /// Everything a request passes through, shared by all connections.
 #[derive(Clone)]
 pub(crate) struct Pipeline {
@@ -272,6 +275,8 @@ pub(crate) struct Application {
     pub(crate) cache_header: bool,
     /// Which requests may run server actions.
     pub(crate) actions: ActionsConfig,
+    /// The build of the browser code this server sends; `None` in development.
+    pub(crate) build_id: Option<String>,
     pub(crate) routes: NativeRoutes,
     /// The application's route tree, when its bundle lists route files.
     pub(crate) resolver: Option<Arc<Resolver>>,
@@ -414,6 +419,28 @@ impl Application {
                 .headers_mut()
                 .insert("spark-cache", http::HeaderValue::from_static(status));
         }
+    }
+
+    /// A navigation or action from a page of another build, refused before
+    /// the page could mix that build's browser code with this one's. The
+    /// browser loads the page anew when it sees this build named here.
+    fn refuse_other_build(&self, request: &Request) -> Option<Response> {
+        let own = self.build_id.as_deref()?;
+        let theirs = request.headers().get(BUILD_HEADER)?;
+        if theirs.as_bytes() == own.as_bytes() {
+            return None;
+        }
+        let mut response = spark_http::text(
+            StatusCode::CONFLICT,
+            "The page is from an earlier build; load it again\n",
+        );
+        match http::HeaderValue::from_str(own) {
+            Ok(value) => {
+                response.headers_mut().insert(BUILD_HEADER, value);
+            }
+            Err(error) => tracing::error!(%error, "the build id is not a valid header value"),
+        }
+        Some(response)
     }
 
     /// Whether a server action comes from a page of this site, or of a host
@@ -682,6 +709,9 @@ impl Application {
                 .call(&file, request, plan.params.clone(), self.shared.clone())
                 .instrument(span)
                 .await;
+        }
+        if let Some(response) = self.refuse_other_build(&request) {
+            return response;
         }
         // JavaScript runs the action a POST to anything but a route handler carries.
         let action = request.method() == http::Method::POST

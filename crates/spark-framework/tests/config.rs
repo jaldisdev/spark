@@ -132,6 +132,7 @@ fn invalid_configurations_are_refused() {
             json!({ "actions": { "allowedOrigins": ["https://proxy.example"] } }),
             "actions.allowedOrigins[0]",
         ),
+        (json!({ "buildId": "" }), "buildId"),
     ];
     for (value, expected) in cases {
         let error = parsed(value.clone()).expect_err(&format!("{value} must be refused"));
@@ -345,5 +346,49 @@ async fn action_bodies_are_limited() {
     assert_eq!(response.status(), 200);
     let body = json_of(response).await;
     assert_eq!(body["body"], 64 * 1024);
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn requests_from_another_build_are_refused() {
+    let mut config = configured();
+    config.build_id = Some("current".to_owned());
+    let (server, base) = serve(config).await;
+    let client = client();
+
+    let response = client
+        .get(format!("{base}/archive/7"))
+        .send()
+        .await
+        .expect("works");
+    let body = json_of(response).await;
+    assert_eq!(body["build"], "current");
+
+    let response = client
+        .get(format!("{base}/archive/7"))
+        .header("accept", "text/x-component")
+        .header("spark-build", "current")
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 200);
+
+    for method in [reqwest::Method::GET, reqwest::Method::POST] {
+        let response = client
+            .request(method.clone(), format!("{base}/archive/7"))
+            .header("accept", "text/x-component")
+            .header("spark-build", "earlier")
+            .send()
+            .await
+            .expect("works");
+        assert_eq!(response.status(), 409, "{method}");
+        assert_eq!(
+            response
+                .headers()
+                .get("spark-build")
+                .and_then(|value| value.to_str().ok()),
+            Some("current")
+        );
+    }
     server.shutdown().await.expect("the server must stop");
 }

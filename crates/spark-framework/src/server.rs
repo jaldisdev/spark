@@ -53,6 +53,9 @@ use spark_router::manifest::{Manifest, ManifestError, discover};
 use spark_router::resolve::{Resolver, ResolverError};
 use spark_router::{Converter, Converters};
 
+/// Where server JavaScript finds the build of the browser code, in `process.env`.
+const BUILD_ID_VARIABLE: &str = "SPARK_BUILD_ID";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
     #[error("no server bundle was configured")]
@@ -500,7 +503,12 @@ impl SparkBuilder {
         let plugins = Plugins::new(plugins)?;
         let mut pool_config = PoolConfig::new(size, bundle_root, entry);
         pool_config.settings.plugins = plugins;
-        pool_config.settings.environment = self.config.exposed_environment();
+        let mut environment = self.config.exposed_environment();
+        // The page payload names the build, for the browser to send back.
+        if let Some(build_id) = &self.config.build_id {
+            environment.push((BUILD_ID_VARIABLE.to_owned(), build_id.clone()));
+        }
+        pool_config.settings.environment = environment;
         let pool = tokio::task::spawn_blocking(move || RuntimePool::start(&pool_config))
             .await
             .map_err(|error| ServeError::Startup(error.to_string()))??;
@@ -571,6 +579,7 @@ impl SparkBuilder {
                 prerendering: self.prerendering,
                 cache_header: self.config.cache_header != Some(false),
                 actions: self.config.actions.clone(),
+                build_id: self.config.build_id.clone(),
                 routes,
                 resolver,
                 rules,

@@ -660,6 +660,14 @@ function withHead(root: SegmentPayload, head: ReactNode): SegmentPayload {
   return { ...root, head };
 }
 
+/**
+ * The build of the browser code, which the server puts in `process.env`;
+ * absent in development and wherever the bundle runs outside the server.
+ */
+function buildId(): string | undefined {
+  return typeof process === 'undefined' ? undefined : process.env['SPARK_BUILD_ID'];
+}
+
 function renderPayload(
   payload: Payload,
   temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
@@ -669,10 +677,12 @@ function renderPayload(
   const store = requestStorage.getStore();
   const location = store?.location;
   const dimensions = dimensionsFingerprint(store?.dimensions ?? {});
+  const build = buildId();
   const located: Payload = {
     ...payload,
     ...(payload.location === undefined && location !== undefined ? { location } : {}),
     ...(dimensions === '' ? {} : { dimensions }),
+    ...(build === undefined ? {} : { build }),
   };
   return renderToReadableStream(located, {
     temporaryReferences,
