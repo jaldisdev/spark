@@ -74,6 +74,7 @@ import {
   hole,
   installShellGuards,
   requestStorage,
+  unguarded,
   withCookies,
   type RequestStore,
 } from './request.js';
@@ -699,14 +700,17 @@ function renderPayload(
   payload: Payload,
   temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
 ): ReadableStream<Uint8Array> {
-  return renderToReadableStream(located(payload), {
-    temporaryReferences,
-    onError(error: unknown) {
-      if (interruptOf(error) === undefined) reportServerError(error);
-      const digest = (error as { digest?: unknown } | null)?.digest;
-      return typeof digest === 'string' ? digest : undefined;
-    },
-  });
+  // Starting the render is framework work, which static shells do not guard.
+  return unguarded(() =>
+    renderToReadableStream(located(payload), {
+      temporaryReferences,
+      onError(error: unknown) {
+        if (interruptOf(error) === undefined) reportServerError(error);
+        const digest = (error as { digest?: unknown } | null)?.digest;
+        return typeof digest === 'string' ? digest : undefined;
+      },
+    }),
+  );
 }
 
 const NOINDEX = new TextEncoder().encode('<meta name="robots" content="noindex">');
@@ -733,7 +737,9 @@ async function renderHtml(payload: Payload): Promise<ReadableStream<Uint8Array>>
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const html = await ssr.renderHtml(renderPayload(payload), { formState: payload.formState });
   const store = requestStorage.getStore();
-  return import.meta.env.DEV && store !== undefined ? withDevErrors(html, store.errors) : html;
+  return import.meta.env.DEV && store !== undefined
+    ? withDevErrors(html, store.errors, store.shellCheck)
+    : html;
 }
 
 function htmlResponse(body: ReadableStream<Uint8Array> | string, status: number): Response {
@@ -1155,7 +1161,13 @@ async function respond(
         store.shell ? refusedSearchParams(leaf ?? 'the page') : rendering.searchParams,
         true,
       ).then(resolveHead);
-      rendering.head = store.shell ? await staticMetadata(resolving, leaf) : await resolving;
+      // A shell's head is static: its metadata is refused the request.
+      store.shellMetadata = store.shell;
+      try {
+        rendering.head = await resolving;
+      } finally {
+        store.shellMetadata = false;
+      }
     } catch (error) {
       if (!(error instanceof MetadataFailure)) throw error;
       // A `generateMetadata` that throws fails its segment like a page would.
@@ -1249,6 +1261,17 @@ async function respond(
   if (context.shell !== undefined && request.method === 'GET') {
     return resumeStoredShell(context.shell, payload);
   }
+  // Development renders every page per request; what would stop its shell
+  // from being built shows in the overlay now rather than at `spark build`.
+  if (
+    import.meta.env.DEV &&
+    CACHE_COMPONENTS &&
+    request.method === 'GET' &&
+    store.prerendering === undefined
+  ) {
+    // Reports its own failures; the page's HTML waits for it at its end.
+    store.shellCheck = checkShell(request, context, store);
+  }
   let html: ReadableStream<Uint8Array> | undefined;
   let shellError: unknown;
   try {
@@ -1332,28 +1355,62 @@ async function mayBlock(plan: Plan): Promise<boolean> {
   return false;
 }
 
-/** The metadata of a shell, which must not wait for the request. */
-async function staticMetadata(
-  resolving: Promise<ReactNode>,
-  leaf: string | undefined,
-): Promise<ReactNode> {
-  const store = requestStorage.getStore();
-  if (store === undefined) throw new Error('a shell is built outside a request');
-  const result = await Promise.race([
-    resolving,
-    settled(store).then(() => ({ waiting: true }) as const),
-  ]);
-  if (typeof result === 'object' && result !== null && 'waiting' in result) {
-    throw new Error(
-      `${leaf ?? 'the page'} is kept as a static shell, but its metadata waits for the request (cookies(), headers(), searchParams …); its head must be static`,
-    );
+/**
+ * In development, render a page's static shell as the build would, in the
+ * background, so what would fail or empty it shows in the overlay.
+ */
+async function checkShell(
+  request: Request,
+  context: ServerContext,
+  page: RequestStore,
+): Promise<void> {
+  const store = createRequestStore(request, context.dimensions, context.attributes);
+  store.shell = true;
+  try {
+    await requestStorage.run(store, () => failures.run([], () => respond(request, context, store)));
+  } catch (error) {
+    requestStorage.run(store, () => {
+      reportServerError(error, 'the static shell cannot be built');
+    });
+  } finally {
+    // The page's HTML carries them if it is not finished yet, before the
+    // browser listens for errors reported later.
+    page.errors.push(...store.errors);
   }
-  return result;
 }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const DOCUMENT_END = '</body></html>';
+
+/**
+ * Render the payload until the cached functions it calls have settled; what
+ * still waits then is a hole.
+ */
+async function prerenderUntilSettled(
+  payload: Payload,
+  store: RequestStore,
+): Promise<ReadableStream<Uint8Array>> {
+  const controller = new AbortController();
+  const rendering = unguarded(() =>
+    prerenderPayload(located(payload), {
+      signal: controller.signal,
+      onError(error: unknown) {
+        // Aborting reports each hole with the abort's reason.
+        if (controller.signal.aborted) return undefined;
+        if (interruptOf(error) === undefined) reportServerError(error);
+        const digest = (error as { digest?: unknown } | null)?.digest;
+        return typeof digest === 'string' ? digest : undefined;
+      },
+    }),
+  );
+  try {
+    await settled(store);
+  } finally {
+    controller.abort();
+  }
+  return (await rendering).prelude;
+}
 
 /**
  * Render a page's static shell for the build: what reads the request is left
@@ -1367,31 +1424,15 @@ async function buildShell(
 ): Promise<Response> {
   const store = requestStorage.getStore();
   if (store === undefined) throw new Error('a shell is built outside a request');
-  const controller = new AbortController();
-  const rendering = prerenderPayload(located(payload), {
-    signal: controller.signal,
-    onError(error: unknown) {
-      // Aborting reports each hole with the abort's reason.
-      if (controller.signal.aborted) return undefined;
-      if (interruptOf(error) === undefined) reportServerError(error);
-      const digest = (error as { digest?: unknown } | null)?.digest;
-      return typeof digest === 'string' ? digest : undefined;
-    },
-  });
-  try {
-    await settled(store);
-  } finally {
-    controller.abort();
-  }
-  const { prelude } = await rendering;
+  const prelude = await prerenderUntilSettled(payload, store);
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const shell = await ssr.prerenderShell(prelude);
   if (store.shellProblems.length > 0) throw new Error(store.shellProblems.join('\n'));
   if (shell.prelude.length === 0 && !mayWait) {
+    const message = `${new URL(store.request.url).pathname} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request. Wrap it in <Suspense>, cache it with 'use cache', or export const instant = false to say the page may wait.`;
+    if (import.meta.env.DEV) reportServerError(new Error(message), 'static shell');
     // `spark build` lists lines with this prefix as warnings.
-    console.warn(
-      `spark: warning: ${new URL(store.request.url).pathname} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request. Wrap it in <Suspense>, cache it with 'use cache', or export const instant = false to say the page may wait.`,
-    );
+    else console.warn(`spark: warning: ${message}`);
   }
   // A page without holes is kept whole, unless JavaScript middleware must
   // run for it on every request.

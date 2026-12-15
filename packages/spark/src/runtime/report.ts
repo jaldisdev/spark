@@ -63,10 +63,15 @@ export function reportServerError(error: unknown, context?: string): void {
 export function withDevErrors(
   html: ReadableStream<Uint8Array>,
   errors: readonly ServerErrorReport[],
+  /** Checks still running that may report more, waited for a few seconds. */
+  checks?: Promise<void>,
 ): ReadableStream<Uint8Array> {
   return html.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
-      flush(controller) {
+      async flush(controller) {
+        if (checks !== undefined) {
+          await Promise.race([checks, new Promise((resolve) => setTimeout(resolve, 3000))]);
+        }
         if (errors.length === 0) return;
         const data = JSON.stringify(errors).replace(/</g, '\\u003c');
         controller.enqueue(

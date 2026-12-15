@@ -41,6 +41,7 @@ import type { CachedEntry } from './plan.js';
 import {
   cacheScopeStorage,
   requestStorage,
+  unguarded,
   type CacheScope,
   type RequestStore,
 } from './request.js';
@@ -328,17 +329,21 @@ async function compute(
     inner: undefined,
     tags: new Set(),
   };
-  const temporaryReferences = createTemporaryReferenceSet();
+  // Calls into React and its bundler are framework work, which static
+  // shells do not guard.
+  const temporaryReferences = unguarded(() => createTemporaryReferenceSet());
   const bytes = await cacheScopeStorage.run(scope, async () => {
-    const parameters = await decodeReply(encoded, { temporaryReferences });
+    const parameters = await unguarded(() => decodeReply(encoded, { temporaryReferences }));
     const result = await run(...parameters);
     let failure: unknown;
-    const stream = renderToReadableStream(result, {
-      temporaryReferences,
-      onError(error: unknown) {
-        failure ??= error;
-      },
-    });
+    const stream = unguarded(() =>
+      renderToReadableStream(result, {
+        temporaryReferences,
+        onError(error: unknown) {
+          failure ??= error;
+        },
+      }),
+    );
     const collected = await collect(stream);
     // A result that failed to render in part is not kept: the error
     // reaches the caller instead.
@@ -355,7 +360,7 @@ function decode(
   bytes: Uint8Array,
   temporaryReferences: ReturnType<typeof createClientTemporaryReferenceSet>,
 ): Promise<unknown> {
-  return createFromReadableStream(streamOf(bytes), { temporaryReferences });
+  return unguarded(() => createFromReadableStream(streamOf(bytes), { temporaryReferences }));
 }
 
 /** A computed result as it is kept, with what it settled on beside it. */
@@ -490,8 +495,10 @@ async function sharedCall(
     );
   }
   const request = requestStorage.getStore();
-  const clientReferences = createClientTemporaryReferenceSet();
-  const encoded = await encodeReply(parameters, { temporaryReferences: clientReferences });
+  const clientReferences = unguarded(() => createClientTemporaryReferenceSet());
+  const encoded = await unguarded(() =>
+    encodeReply(parameters, { temporaryReferences: clientReferences }),
+  );
   // Outside a request (a page rendered while building, say) nothing is kept.
   if (request === undefined) {
     const computed = await compute(directive, run, encoded);

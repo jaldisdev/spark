@@ -19,7 +19,7 @@
 
 import { existsSync } from 'node:fs';
 
-import { expect, test } from './fixtures';
+import { expect, test } from '../fixtures';
 
 const kept = (path: string, file: string): boolean =>
   existsSync(`.build/production/prerendered/pages${path}/${file}`);

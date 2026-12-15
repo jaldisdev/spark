@@ -77,6 +77,10 @@ export type RequestStore = {
   pendingCache: Map<string, number>;
   /** What a shell's render did that a shell cannot hold, to fail its build with. */
   shellProblems: string[];
+  /** Set while a shell's metadata resolves: its head is static, so the request is refused. */
+  shellMetadata: boolean;
+  /** In development, the check of the page's static shell, running beside its render. */
+  shellCheck: Promise<void> | undefined;
 };
 
 /** A `'use cache'` function running: what it settles on as it runs. */
@@ -129,6 +133,8 @@ export function createRequestStore(
     cacheSnapshot: new Map(),
     pendingCache: new Map(),
     shellProblems: [],
+    shellMetadata: false,
+    shellCheck: undefined,
   };
 }
 
@@ -164,11 +170,25 @@ export function hole<T>(): Promise<T> {
 }
 
 /**
+ * What `caller` gives while a static shell renders: a hole, except in the
+ * page's metadata, whose head is rendered once for every request.
+ */
+export function shellHole<T>(store: RequestStore, caller: string): Promise<T> {
+  if (store.shellMetadata) {
+    throw new Error(
+      `${caller} is read by the metadata of ${new URL(store.request.url).pathname}, which is kept as a static shell: its head is rendered once, for every request, and cannot read the request`,
+    );
+  }
+  return hole();
+}
+
+/**
  * Refuse a value that differs from request to request (the time, a random
  * number) while a static shell renders outside `'use cache'`: kept in the
  * shell, it would be the same for everyone.
  */
 function refuseInShell(what: string): void {
+  if (exemption.count > 0) return;
   const store = requestStorage.getStore();
   if (store?.shell !== true || cacheScopeStorage.getStore() !== undefined) return;
   const problem = `${what} was used while rendering the static shell of ${new URL(store.request.url).pathname}, where it would be the same for every request. Call it after \`await connection()\`, inside <Suspense>, to have it per request, or in a 'use cache' function to keep its value with the cached result.`;
@@ -177,6 +197,24 @@ function refuseInShell(what: string): void {
 }
 
 const GUARDS_KEY = Symbol.for('spark.shellGuards');
+
+// Set while the framework itself starts a render: React's and its bundler's
+// own set-up may use the time or randomness, which the shell does not keep.
+// On the global object: the HTML renderer has its own copy of this module.
+const EXEMPT_KEY = Symbol.for('spark.shellGuardsExempt');
+const exemption = ((globalThis as unknown as Record<symbol, { count: number } | undefined>)[
+  EXEMPT_KEY
+] ??= { count: 0 });
+
+/** Run `start`, the synchronous start of a framework render, unguarded. */
+export function unguarded<T>(start: () => T): T {
+  exemption.count += 1;
+  try {
+    return start();
+  } finally {
+    exemption.count -= 1;
+  }
+}
 
 /** Guard the clock and randomness against use while static shells render. */
 export function installShellGuards(): void {

@@ -19,7 +19,7 @@
 
 // Request-scoped values for server code.
 
-import { currentRequest, hole } from './runtime/request.js';
+import { currentRequest, shellHole } from './runtime/request.js';
 
 /**
  * Wait for the request, for what must differ from request to request (the
@@ -28,7 +28,7 @@ import { currentRequest, hole } from './runtime/request.js';
  */
 export function connection(): Promise<void> {
   const store = currentRequest('connection()');
-  if (store.shell) return hole();
+  if (store.shell) return shellHole(store, 'connection()');
   return Promise.resolve();
 }
 
@@ -52,7 +52,7 @@ export interface Locals {
  */
 export function locals(): Promise<Locals> {
   const store = currentRequest('locals()');
-  if (store.shell) return hole();
+  if (store.shell) return shellHole(store, 'locals()');
   return Promise.resolve(store.locals);
 }
 
@@ -77,7 +77,7 @@ export interface Dimensions {
  */
 export function dimensions(): Promise<Readonly<Dimensions>> {
   const store = currentRequest('dimensions()', { cacheable: true });
-  if (store.shell) return hole();
+  if (store.shell) return shellHole(store, 'dimensions()');
   return Promise.resolve(store.dimensions);
 }
 
@@ -102,6 +102,6 @@ export interface Attributes {
  */
 export function attributes(): Promise<Readonly<Attributes>> {
   const store = currentRequest('attributes()');
-  if (store.shell) return hole();
+  if (store.shell) return shellHole(store, 'attributes()');
   return Promise.resolve(store.attributes);
 }

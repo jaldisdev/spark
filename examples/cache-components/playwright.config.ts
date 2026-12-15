@@ -21,13 +21,34 @@ import { defineConfig } from '@playwright/test';
 
 const ci = process.env['CI'] !== undefined;
 
-// Runs against `spark start`, so `spark build` must have run.
+// `production` runs against `spark start`, so `spark build` must have run;
+// `development` against `spark dev`.
 export default defineConfig({
   testDir: './e2e',
   workers: 1,
   forbidOnly: ci,
   retries: ci ? 1 : 0,
   reporter: ci ? [['github'], ['list']] : 'list',
-  use: { trace: 'retain-on-failure', baseURL: 'http://localhost:3200' },
-  webServer: [{ command: 'pnpm start', url: 'http://localhost:3200/', reuseExistingServer: !ci }],
+  use: { trace: 'retain-on-failure' },
+  projects: [
+    {
+      name: 'production',
+      testDir: './e2e/production',
+      use: { baseURL: 'http://localhost:3200' },
+    },
+    {
+      name: 'development',
+      testDir: './e2e/development',
+      use: { baseURL: 'http://localhost:3201' },
+    },
+  ],
+  webServer: [
+    { command: 'pnpm start', url: 'http://localhost:3200/', reuseExistingServer: !ci },
+    {
+      command: 'pnpm dev --port 3201',
+      url: 'http://localhost:3201/',
+      reuseExistingServer: !ci,
+      timeout: 300_000,
+    },
+  ],
 });
