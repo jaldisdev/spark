@@ -19,7 +19,7 @@
 
 import type { FetchCacheOptions } from '../fetch.js';
 import { commands } from './commands.js';
-import { cacheScopeStorage, requestStorage } from './request.js';
+import { cacheScopeStorage, hole, requestStorage, uncachedInShell } from './request.js';
 
 type Upstream = (request: Request) => Promise<Response>;
 
@@ -153,7 +153,19 @@ async function cachedFetch(
   const tagged = cacheScopeStorage.getStore()?.tags ?? store?.tags;
   for (const tag of options?.tags ?? []) tagged?.add(tag);
   const policy = policyFor(request, options, store?.dimensions);
-  if (policy === undefined) return upstream(request);
+  // Spark's own endpoints (the development server's modules) are machinery,
+  // not data the page shows.
+  const shell = new URL(request.url).pathname.startsWith('/__spark/')
+    ? undefined
+    : uncachedInShell();
+  if (policy === undefined) {
+    // Not cached, so per request: a hole in a static shell.
+    return shell === undefined ? upstream(request) : hole();
+  }
+  // Cached, so the shell lasts as long as the response does.
+  if (shell !== undefined && policy.revalidate !== null) {
+    shell.revalidate = Math.min(shell.revalidate ?? Infinity, policy.revalidate);
+  }
 
   let lookup: Lookup;
   try {

@@ -156,8 +156,12 @@ its fallback goes into the page's static shell. Each request is answered
 with that shell at once; the server then renders what the holes need and
 streams it into place. The holes are what reads the request: `cookies()`,
 `headers()`, `searchParams`, `locals()`, `dimensions()`, `attributes()` and
-`connection()`, and uncached data that takes longer than the cached
-functions.
+`connection()`, and data nothing caches, however fast it comes: `fetch`
+without `spark: { revalidate }` or `cache: 'force-cache'`, the key-value
+store, and native commands, unless a `'use cache'` function calls them (a
+synchronous native command cannot wait and fails the build). A cached
+`fetch` stays in the shell, which then lasts no longer than its
+`revalidate`.
 
 - A page with no holes is stored whole and served from its file, as before,
   unless JavaScript middleware applies to it: then it is resumed like any

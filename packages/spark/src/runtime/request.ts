@@ -23,6 +23,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { CacheLifetime } from '../config.js';
+import type { Commands } from './commands.js';
 import type { PageLocation } from './payload.js';
 import type { CachedEntry } from './plan.js';
 import type { ServerErrorReport } from './report.js';
@@ -195,17 +196,57 @@ export function shellHole<T>(store: RequestStore, caller: string): Promise<T> {
 }
 
 /**
+ * The request whose static shell is rendering here, outside any cached
+ * function: what it reads that is not cached would be kept for everyone.
+ */
+export function uncachedInShell(): RequestStore | undefined {
+  if (exemption.count > 0) return undefined;
+  const store = requestStorage.getStore();
+  if (store?.shell !== true) return undefined;
+  const scope = cacheScopeStorage.getStore();
+  // A private result is the visitor's own: it is no cached function here.
+  return scope === undefined || scope.kind === 'private' ? store : undefined;
+}
+
+/**
  * Refuse a value that differs from request to request (the time, a random
  * number) while a static shell renders outside `'use cache'`: kept in the
  * shell, it would be the same for everyone.
  */
 function refuseInShell(what: string): void {
-  if (exemption.count > 0) return;
-  const store = requestStorage.getStore();
-  if (store?.shell !== true || cacheScopeStorage.getStore() !== undefined) return;
+  const store = uncachedInShell();
+  if (store === undefined) return;
   const problem = `${what} was used while rendering the static shell of ${new URL(store.request.url).pathname}, where it would be the same for every request. Call it after \`await connection()\`, inside <Suspense>, to have it per request, or in a 'use cache' function to keep its value with the cached result.`;
   store.shellProblems.push(problem);
   throw new Error(problem);
+}
+
+const COMMANDS_KEY = Symbol.for('spark.commands');
+
+/**
+ * Leave the application's commands (its native code, the key-value store)
+ * out of static shells: what they answer is per request unless a cached
+ * function keeps it. Spark's own commands are its machinery and pass.
+ */
+function guardCommands(): void {
+  const slots = globalThis as unknown as Record<symbol, Commands | undefined>;
+  const bridge = slots[COMMANDS_KEY];
+  if (bridge === undefined) return;
+  const application = (plugin: string): boolean => plugin !== 'spark';
+  Object.defineProperty(globalThis, COMMANDS_KEY, {
+    configurable: true,
+    value: Object.freeze({
+      invoke: (plugin: string, command: string, parameters: unknown[]): Promise<unknown> =>
+        application(plugin) && uncachedInShell() !== undefined
+          ? hole()
+          : bridge.invoke(plugin, command, parameters),
+      invokeSync: (plugin: string, command: string, parameters: unknown[]): unknown => {
+        // It cannot wait for the request: it is refused instead.
+        if (application(plugin)) refuseInShell(`The command ${plugin}.${command}()`);
+        return bridge.invokeSync(plugin, command, parameters);
+      },
+    } satisfies Commands),
+  });
 }
 
 const GUARDS_KEY = Symbol.for('spark.shellGuards');
@@ -233,6 +274,7 @@ export function installShellGuards(): void {
   const installed = globalThis as unknown as Record<symbol, boolean | undefined>;
   if (installed[GUARDS_KEY] === true) return;
   installed[GUARDS_KEY] = true;
+  guardCommands();
   const now = Date.now.bind(Date);
   Date.now = () => {
     refuseInShell('Date.now()');
