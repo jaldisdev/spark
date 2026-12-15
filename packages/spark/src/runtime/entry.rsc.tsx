@@ -27,6 +27,7 @@ import {
   loadServerAction,
   renderToReadableStream,
 } from '@vitejs/plugin-rsc/rsc';
+import { prerender as prerenderPayload } from '@vitejs/plugin-rsc/rsc/static';
 import { Fragment, Suspense, isValidElement, type ComponentType, type ReactNode } from 'react';
 import { files, hosts, modules } from 'virtual:spark/routes';
 
@@ -67,7 +68,14 @@ import { installDataCache } from './fetch-cache.js';
 import { resolveRoute, runMiddleware, scopedMiddleware } from './middleware.js';
 import { href } from '../routes.js';
 import { reportServerError, withDevErrors } from './report.js';
-import { createRequestStore, requestStorage, withCookies, type RequestStore } from './request.js';
+import {
+  createRequestStore,
+  hole,
+  requestStorage,
+  withCookies,
+  type RequestStore,
+} from './request.js';
+import { pendingCacheWork } from './use-cache.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
 
 installDataCache();
@@ -668,23 +676,28 @@ function buildId(): string | undefined {
   return typeof process === 'undefined' ? undefined : process.env['SPARK_BUILD_ID'];
 }
 
-function renderPayload(
-  payload: Payload,
-  temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
-): ReadableStream<Uint8Array> {
-  // Every payload says where it was rendered for, so the navigation hooks
-  // answer the same during server rendering and in the browser.
+/**
+ * Every payload says where it was rendered for, so the navigation hooks
+ * answer the same during server rendering and in the browser.
+ */
+function located(payload: Payload): Payload {
   const store = requestStorage.getStore();
   const location = store?.location;
   const dimensions = dimensionsFingerprint(store?.dimensions ?? {});
   const build = buildId();
-  const located: Payload = {
+  return {
     ...payload,
     ...(payload.location === undefined && location !== undefined ? { location } : {}),
     ...(dimensions === '' ? {} : { dimensions }),
     ...(build === undefined ? {} : { build }),
   };
-  return renderToReadableStream(located, {
+}
+
+function renderPayload(
+  payload: Payload,
+  temporaryReferences?: ReturnType<typeof createTemporaryReferenceSet>,
+): ReadableStream<Uint8Array> {
+  return renderToReadableStream(located(payload), {
     temporaryReferences,
     onError(error: unknown) {
       if (interruptOf(error) === undefined) reportServerError(error);
@@ -1179,6 +1192,16 @@ async function respond(
     formState: outcome.formState,
     ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
   };
+  if (leafModule?.['unstable_shell'] === true && request.method === 'GET') {
+    const shelled = await shellAndResume(payload, store, async () => ({
+      root: withHead(
+        await buildSegment(plan.root, { ...rendering, searchParams: hole() }, undefined),
+        rendering.head,
+      ),
+      ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
+    }));
+    if (shelled !== undefined) return shelled;
+  }
   let html: ReadableStream<Uint8Array> | undefined;
   let shellError: unknown;
   try {
@@ -1206,6 +1229,71 @@ async function respond(
     );
   }
   return htmlResponse(markLateFailures(html, recorded, recorded.length), 200);
+}
+
+const macrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Wait until cached functions have settled: what is still pending after
+ * that is request-time work, a hole in the shell.
+ */
+async function settled(): Promise<void> {
+  let quiet = 0;
+  for (let turn = 0; turn < 10_000 && quiet < 2; turn += 1) {
+    await macrotask();
+    quiet = pendingCacheWork() === 0 ? quiet + 1 : 0;
+  }
+}
+
+/**
+ * SPIKE (phase 8): render the page's static shell, as a build would, then
+ * resume it with the request's full payload, in one request. `undefined`
+ * when the page has no holes.
+ */
+async function shellAndResume(
+  payload: Payload,
+  store: RequestStore,
+  shellPayload: () => Promise<Payload>,
+): Promise<Response | undefined> {
+  const shellStore: RequestStore = { ...store, shell: true, privateResults: new Map() };
+  const started = performance.now();
+  const prelude = await requestStorage.run(shellStore, () =>
+    failures.run([], async () => {
+      const controller = new AbortController();
+      const rendering = prerenderPayload(located(await shellPayload()), {
+        signal: controller.signal,
+        onError(error: unknown) {
+          if (controller.signal.aborted) return undefined;
+          if (interruptOf(error) === undefined) reportServerError(error);
+          const digest = (error as { digest?: unknown } | null)?.digest;
+          return typeof digest === 'string' ? digest : undefined;
+        },
+      });
+      await settled();
+      controller.abort();
+      return (await rendering).prelude;
+    }),
+  );
+  const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
+  const shell = await ssr.prerenderShell(prelude);
+  const shellReady = performance.now();
+  if (shell.postponed === null) return undefined;
+  const rest = await ssr.resumeShell(renderPayload(payload), shell.postponed);
+  console.info(
+    `spark: shell of ${String(shell.prelude.length)} bytes in ${(shellReady - started).toFixed(1)} ms, resumed after ${(performance.now() - shellReady).toFixed(1)} ms`,
+  );
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+  void (async () => {
+    try {
+      await writer.write(shell.prelude);
+      writer.releaseLock();
+      await rest.pipeTo(writable);
+    } catch (error) {
+      console.error('streaming the resumed page failed:', error);
+    }
+  })();
+  return htmlResponse(readable, 200);
 }
 
 /**

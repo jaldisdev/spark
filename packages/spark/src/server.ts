@@ -19,7 +19,7 @@
 
 // Request-scoped values for server code.
 
-import { currentRequest } from './runtime/request.js';
+import { currentRequest, hole } from './runtime/request.js';
 
 /**
  * The shape of `locals()`. Applications describe theirs by declaration
@@ -40,7 +40,9 @@ export interface Locals {
  * set once, read from any server component, action or route handler.
  */
 export function locals(): Promise<Locals> {
-  return Promise.resolve(currentRequest('locals()').locals);
+  const store = currentRequest('locals()');
+  if (store.shell) return hole();
+  return Promise.resolve(store.locals);
 }
 
 /**
@@ -63,7 +65,9 @@ export interface Dimensions {
  * drops the pages it kept when they change.
  */
 export function dimensions(): Promise<Readonly<Dimensions>> {
-  return Promise.resolve(currentRequest('dimensions()', { cacheable: true }).dimensions);
+  const store = currentRequest('dimensions()', { cacheable: true });
+  if (store.shell) return hole();
+  return Promise.resolve(store.dimensions);
 }
 
 /**
@@ -86,5 +90,7 @@ export interface Attributes {
  * never reach the browser; a client cannot forge them.
  */
 export function attributes(): Promise<Readonly<Attributes>> {
-  return Promise.resolve(currentRequest('attributes()').attributes);
+  const store = currentRequest('attributes()');
+  if (store.shell) return hole();
+  return Promise.resolve(store.attributes);
 }

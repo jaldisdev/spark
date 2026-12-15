@@ -61,6 +61,11 @@ export type RequestStore = {
   stale: number | undefined;
   /** Results of `'use cache: private'` functions, by key, for this request only. */
   privateResults: Map<string, Promise<unknown>>;
+  /**
+   * Set while rendering a page's static shell: what reads the request waits
+   * forever, so it becomes a hole the request fills in.
+   */
+  shell: boolean;
 };
 
 /** A `'use cache'` function running: what it settles on as it runs. */
@@ -109,6 +114,7 @@ export function createRequestStore(
     revalidate: undefined,
     stale: undefined,
     privateResults: new Map(),
+    shell: false,
   };
 }
 
@@ -136,6 +142,11 @@ export function currentRequest(
     );
   }
   return store;
+}
+
+/** What request data gives while the static shell renders: nothing, ever. */
+export function hole<T>(): Promise<T> {
+  return new Promise<T>(() => undefined);
 }
 
 /** The response with the cookies the request set. */
