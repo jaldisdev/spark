@@ -98,6 +98,10 @@ pub struct AppConfig {
     /// Identifies a production build's browser code; absent in development.
     #[serde(default)]
     pub build_id: Option<String>,
+    /// Whether every page is prerendered as a static shell, those whose
+    /// parameters the build did not list after their first request.
+    #[serde(default)]
+    pub cache_components: bool,
 }
 
 /// Which requests may run server actions.

@@ -291,7 +291,7 @@ function configuration(
             // What `cacheLife()` can name.
             __SPARK_CACHE_LIFE__: JSON.stringify(settings.build.cacheLife),
             // Whether every page is prerendered as a static shell.
-            __SPARK_CACHE_COMPONENTS__: JSON.stringify(settings.build.cacheComponents),
+            __SPARK_CACHE_COMPONENTS__: JSON.stringify(settings.server.cacheComponents),
           },
         },
         vite,

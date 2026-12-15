@@ -42,7 +42,10 @@ test('a page without holes behind middleware is resumed, so the middleware runs'
   expect(await response.text()).toContain('<h1>Greeted</h1>');
 });
 
-test('listed parameters are prerendered, others render per request', async ({ page, request }) => {
+test('listed parameters are prerendered at build time, others when asked for', async ({
+  page,
+  request,
+}) => {
   expect(kept('/posts/hello', 'index.html')).toBe(true);
   const first = await (await request.get('/posts/hello')).text();
   const again = await (await request.get('/posts/hello')).text();
@@ -51,4 +54,27 @@ test('listed parameters are prerendered, others render per request', async ({ pa
 
   await page.goto('/posts/other');
   await expect(page.locator('#post')).toContainText('The post called other');
+});
+
+test('a page whose parameters were not listed is kept after its first request', async ({
+  request,
+}) => {
+  const first = await request.get('/posts/later');
+  expect(first.headers()['spark-cache']).toBeUndefined();
+  const text = await first.text();
+  expect(text).toContain('The post called later');
+  // Stored in the background: later requests get it from the file.
+  await expect
+    .poll(async () => (await request.get('/posts/later')).headers()['spark-cache'], {
+      timeout: 5000,
+    })
+    .toBe('HIT');
+  expect(kept('/posts/later', 'index.html')).toBe(true);
+});
+
+test('a page that was not found is not kept', async ({ request }) => {
+  expect((await request.get('/posts/missing')).status()).toBe(404);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(kept('/posts/missing', 'index.html')).toBe(false);
+  expect((await request.get('/posts/missing')).headers()['spark-cache']).toBeUndefined();
 });

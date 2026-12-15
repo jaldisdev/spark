@@ -505,9 +505,14 @@ impl SparkBuilder {
         let kv = self.kv.unwrap_or_else(Kv::memory);
         let invalidations = Invalidations::start(kv.clone()).await?;
         let prerendered = match &self.prerendered {
-            Some(directory) => Prerendered::load(directory, Arc::clone(&invalidations))
-                .map_err(|error| ServeError::Startup(error.to_string()))?
-                .map(Arc::new),
+            Some(directory) => Prerendered::load(
+                directory,
+                Arc::clone(&invalidations),
+                // Pages are stored as requests come, even if the build stored none.
+                self.config.cache_components,
+            )
+            .map_err(|error| ServeError::Startup(error.to_string()))?
+            .map(Arc::new),
             None => None,
         };
         let fetch_cache = Arc::new(FetchCache::new(
@@ -600,6 +605,7 @@ impl SparkBuilder {
                 chain: std::sync::OnceLock::new(),
                 prerendering: self.prerendering,
                 cache_header: self.config.cache_header != Some(false),
+                cache_components: self.config.cache_components,
                 actions: self.config.actions.clone(),
                 build_id: self.config.build_id.clone(),
                 routes,

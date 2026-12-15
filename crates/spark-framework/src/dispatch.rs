@@ -353,6 +353,8 @@ pub(crate) struct Application {
     pub(crate) prerendering: bool,
     /// Whether answers for prerendered pages say how they were served (`spark-cache`).
     pub(crate) cache_header: bool,
+    /// Whether every page is prerendered as a static shell (`cacheComponents`).
+    pub(crate) cache_components: bool,
     /// Which requests may run server actions.
     pub(crate) actions: ActionsConfig,
     /// The build of the browser code this server sends; `None` in development.
@@ -805,39 +807,44 @@ impl Application {
         // once and resumes it. A rewrite renders another page, and a
         // navigation needs the whole payload, so neither uses it.
         let mut shell = None;
+        // A page `cacheComponents` keeps whose parameters the build did not
+        // list: stored once this request has rendered it.
+        let mut unstored = None;
         if !rendering_prerendered
             && let Some(prerendered) = &self.prerendered
             && let Some(plan) = plan.as_ref().filter(|plan| !plan.intercepted)
-            && let Some(key) = prerendered.key(
-                &request,
-                plan.host.is_some().then(|| host_of(&request)).flatten(),
-            )
-            && let Some((stored, stale)) = prerendered.shell(&key)
-        {
-            if request.extensions().get::<Rewritten>().is_none() && !navigating(&request) {
-                shell = Some((stored, if stale { "STALE" } else { "HIT" }));
-            }
-            if stale {
-                self.render_again(prerendered, key);
-            }
-        } else if !rendering_prerendered
-            && let Some(prerendered) = &self.prerendered
-            && let Some(plan) = plan.as_ref().filter(|plan| !plan.intercepted)
-            && let Some(key) = prerendered.key(
+            && let Some(key) = prerendered.key_for(
                 &request,
                 plan.host.is_some().then(|| host_of(&request)).flatten(),
             )
         {
-            if self.serves_prerendered(&request, plan)
-                && let Some((mut response, stale)) = prerendered.serve(&request, &key).await
-            {
-                self.mark_cache(&mut response, if stale { "STALE" } else { "HIT" });
+            let full_load =
+                request.extensions().get::<Rewritten>().is_none() && !navigating(&request);
+            if let Some((stored, stale)) = prerendered.shell(&key) {
+                if full_load {
+                    shell = Some((stored, if stale { "STALE" } else { "HIT" }));
+                }
                 if stale {
                     self.render_again(prerendered, key);
                 }
-                return response;
+            } else if prerendered.has(&key) {
+                if self.serves_prerendered(&request, plan)
+                    && let Some((mut response, stale)) = prerendered.serve(&request, &key).await
+                {
+                    self.mark_cache(&mut response, if stale { "STALE" } else { "HIT" });
+                    if stale {
+                        self.render_again(prerendered, key);
+                    }
+                    return response;
+                }
+                missed = true;
+            } else if self.cache_components
+                && plan.leaf == Leaf::Page
+                && request.method() == http::Method::GET
+                && full_load
+            {
+                unstored = Some(key);
             }
-            missed = true;
         }
         let route = plan
             .as_ref()
@@ -946,6 +953,13 @@ impl Application {
         }
         if let Some((_, status)) = shell {
             self.mark_cache(&mut response, status);
+        }
+        // A page that failed or was not found is not kept.
+        if let Some(key) = unstored
+            && response.status() == StatusCode::OK
+            && let Some(prerendered) = &self.prerendered
+        {
+            self.render_again(prerendered, key);
         }
         response
     }
