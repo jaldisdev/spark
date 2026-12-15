@@ -9,6 +9,8 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 
 - `cacheComponents: true` prerenders every page as a static shell: what does
