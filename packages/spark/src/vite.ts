@@ -790,7 +790,7 @@ function useCache(): Plugin {
       }
       const moduleId = createHash('sha256').update(`${where}\0${code}`).digest('hex').slice(0, 16);
       const wrap = (value: string, name: string, kind: string): string =>
-        `__spark_cached(${JSON.stringify(`${moduleId}#${name}`)}, ${JSON.stringify(kind)}, ${value})`;
+        `__spark_cached(${JSON.stringify(`${where}#${name}#${moduleId}`)}, ${JSON.stringify(kind)}, ${value})`;
       let output: MagicString;
       if (fileDirective !== undefined) {
         const kind = cacheKind(fileDirective, where);

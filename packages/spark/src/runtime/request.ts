@@ -73,6 +73,10 @@ export type RequestStore = {
    * so what the request renders agrees with the shell.
    */
   cacheSnapshot: Map<string, CachedEntry>;
+  /** Shared cached functions being looked up or computed, by id, with how many calls. */
+  pendingCache: Map<string, number>;
+  /** What a shell's render did that a shell cannot hold, to fail its build with. */
+  shellProblems: string[];
 };
 
 /** A `'use cache'` function running: what it settles on as it runs. */
@@ -123,6 +127,8 @@ export function createRequestStore(
     privateResults: new Map(),
     shell: false,
     cacheSnapshot: new Map(),
+    pendingCache: new Map(),
+    shellProblems: [],
   };
 }
 
@@ -155,6 +161,55 @@ export function currentRequest(
 /** What request data gives while the static shell renders: nothing, ever. */
 export function hole<T>(): Promise<T> {
   return new Promise<T>(() => undefined);
+}
+
+/**
+ * Refuse a value that differs from request to request (the time, a random
+ * number) while a static shell renders outside `'use cache'`: kept in the
+ * shell, it would be the same for everyone.
+ */
+function refuseInShell(what: string): void {
+  const store = requestStorage.getStore();
+  if (store?.shell !== true || cacheScopeStorage.getStore() !== undefined) return;
+  const problem = `${what} was used while rendering the static shell of ${new URL(store.request.url).pathname}, where it would be the same for every request. Call it after \`await connection()\`, inside <Suspense>, to have it per request, or in a 'use cache' function to keep its value with the cached result.`;
+  store.shellProblems.push(problem);
+  throw new Error(problem);
+}
+
+const GUARDS_KEY = Symbol.for('spark.shellGuards');
+
+/** Guard the clock and randomness against use while static shells render. */
+export function installShellGuards(): void {
+  const installed = globalThis as unknown as Record<symbol, boolean | undefined>;
+  if (installed[GUARDS_KEY] === true) return;
+  installed[GUARDS_KEY] = true;
+  const now = Date.now.bind(Date);
+  Date.now = () => {
+    refuseInShell('Date.now()');
+    return now();
+  };
+  globalThis.Date = new Proxy(Date, {
+    construct(target, parameters, newTarget) {
+      if (parameters.length === 0) refuseInShell('new Date()');
+      // `Reflect.construct` gives an object of the constructor it is asked
+      // for; `Date` makes dates.
+      return Reflect.construct(target, parameters, newTarget) as object;
+    },
+    apply(target, self, parameters) {
+      refuseInShell('Date()');
+      return Reflect.apply(target, self, parameters) as unknown;
+    },
+  });
+  const random = Math.random.bind(Math);
+  Math.random = () => {
+    refuseInShell('Math.random()');
+    return random();
+  };
+  const randomUUID = crypto.randomUUID.bind(crypto);
+  crypto.randomUUID = () => {
+    refuseInShell('crypto.randomUUID()');
+    return randomUUID();
+  };
 }
 
 /** The response with the cookies the request set. */
