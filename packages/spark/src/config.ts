@@ -302,6 +302,8 @@ export type ServerConfig = {
   actions: Required<NonNullable<SparkConfig['actions']>>;
   /** `''` when the application is served from the root. */
   basePath: string;
+  /** Whether every page is prerendered as a static shell. */
+  cacheComponents: boolean;
   /**
    * Identifies the browser code of a production build, so pages from an
    * earlier build load anew instead of mixing with this one. Set by the
@@ -354,7 +356,6 @@ export type ResolvedConfig = {
     vite: UserConfig;
     /** Every profile `cacheLife()` can name, built-in ones included. */
     cacheLife: Record<string, WrittenCacheLifetime>;
-    cacheComponents: boolean;
   };
   server: ServerConfig;
 };
@@ -1010,7 +1011,6 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       define: definitions(config['define']),
       vite: viteSettings(config['vite']),
       cacheLife: cacheProfiles(config['cacheLife']),
-      cacheComponents: flag(config['cacheComponents'], 'cacheComponents', false),
     },
     server: {
       hosts: hosts(config['hosts']),
@@ -1027,6 +1027,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       cacheHeader: flag(config['cacheHeader'], 'cacheHeader', true),
       actions: actionSettings(config['actions']),
       basePath: basePath(config['basePath']),
+      cacheComponents: flag(config['cacheComponents'], 'cacheComponents', false),
     },
   };
 }

@@ -172,13 +172,19 @@ fn all_tags(stored: &Stored) -> Vec<String> {
 
 impl Prerendered {
     /// The prerendered pages under `directory`, if the build wrote any.
+    /// With `always`, an empty set when it did not, for pages stored later.
     pub(crate) fn load(
         directory: &Path,
         invalidations: Arc<Invalidations>,
+        always: bool,
     ) -> Result<Option<Self>, PrerenderError> {
         let manifest = directory.join(MANIFEST);
         let text = match std::fs::read_to_string(&manifest) {
             Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && always => {
+                std::fs::create_dir_all(directory).map_err(io(directory))?;
+                "[]".to_owned()
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io(&manifest)(error)),
         };
@@ -231,9 +237,14 @@ impl Prerendered {
         self.pages.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The key of the stored page for `request`, if there is one. `host` is
-    /// the request's host when the route belongs to a host group.
-    pub(crate) fn key(&self, request: &Request, host: Option<String>) -> Option<PageKey> {
+    /// Whether a page is stored under `key`.
+    pub(crate) fn has(&self, key: &PageKey) -> bool {
+        self.pages().contains_key(key)
+    }
+
+    /// The key a page for `request` is stored under, whether or not it is.
+    /// `host` is the request's host when the route belongs to a host group.
+    pub(crate) fn key_for(&self, request: &Request, host: Option<String>) -> Option<PageKey> {
         if request.method() != Method::GET && request.method() != Method::HEAD {
             return None;
         }
@@ -243,11 +254,10 @@ impl Prerendered {
         } else {
             path
         };
-        let key = PageKey {
+        Some(PageKey {
             host,
             path: path.to_owned(),
-        };
-        self.pages().contains_key(&key).then_some(key)
+        })
     }
 
     /// The stored page for `request`: its HTML, or its payload for a client
@@ -336,9 +346,19 @@ impl Prerendered {
         F: Fn(Request) -> Fut,
         Fut: Future<Output = Response>,
     {
-        let Some(previous) = self.pages().get(key).map(|page| page.stored.clone()) else {
-            return Ok(());
-        };
+        // A page not stored yet starts out with nothing known about it.
+        let previous = self
+            .pages()
+            .get(key)
+            .map(|page| page.stored.clone())
+            .unwrap_or_else(|| Stored {
+                path: key.path.clone(),
+                host: key.host.clone(),
+                tags: Vec::new(),
+                revalidate: None,
+                stale: None,
+                shell: false,
+            });
         // Versions as they are before rendering: an invalidation arriving
         // meanwhile must leave the new page stale.
         let before = self.invalidations.stamp(&all_tags(&previous));
@@ -585,6 +605,16 @@ mod tests {
 
     use super::*;
 
+    fn stored_key(
+        prerendered: &Prerendered,
+        request: &Request,
+        host: Option<String>,
+    ) -> Option<PageKey> {
+        prerendered
+            .key_for(request, host)
+            .filter(|key| prerendered.has(key))
+    }
+
     fn get(path: &str) -> Request {
         let mut request = http::Request::new(RequestBody::Empty);
         *request.uri_mut() = path.parse().expect("a path");
@@ -625,11 +655,11 @@ mod tests {
         let invalidations = Invalidations::start(spark_kv::Kv::memory())
             .await
             .expect("started");
-        let prerendered = Prerendered::load(directory.path(), Arc::clone(&invalidations))
+        let prerendered = Prerendered::load(directory.path(), Arc::clone(&invalidations), false)
             .expect("readable")
             .expect("present");
 
-        let news = prerendered.key(&get("/news/"), None).expect("stored");
+        let news = stored_key(&prerendered, &get("/news/"), None).expect("stored");
         let (response, stale) = prerendered
             .serve(&get("/news"), &news)
             .await
@@ -637,14 +667,10 @@ mod tests {
         assert_eq!(response.status(), 200);
         assert!(!stale);
         assert!(
-            prerendered.key(&get("/"), None).is_none(),
+            stored_key(&prerendered, &get("/"), None).is_none(),
             "the host group's page is not the page for other hosts"
         );
-        assert!(
-            prerendered
-                .key(&get("/"), Some("docs.example".to_owned()))
-                .is_some()
-        );
+        assert!(stored_key(&prerendered, &get("/"), Some("docs.example".to_owned())).is_some());
 
         invalidations
             .invalidate(&["news".to_owned()])
@@ -661,8 +687,7 @@ mod tests {
         let (_, docs_stale) = prerendered
             .serve(
                 &get("/"),
-                &prerendered
-                    .key(&get("/"), Some("docs.example".to_owned()))
+                &stored_key(&prerendered, &get("/"), Some("docs.example".to_owned()))
                     .expect("stored"),
             )
             .await
@@ -672,9 +697,8 @@ mod tests {
             .invalidate(&[crate::cache::revalidated_path_tag("/", false)])
             .await
             .expect("invalidated");
-        let key = prerendered
-            .key(&get("/"), Some("docs.example".to_owned()))
-            .expect("stored");
+        let key =
+            stored_key(&prerendered, &get("/"), Some("docs.example".to_owned())).expect("stored");
         assert!(prerendered.serve(&get("/"), &key).await.expect("served").1);
         assert!(prerendered.claim(&key));
         assert!(!prerendered.claim(&key), "one render again at a time");

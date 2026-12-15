@@ -18,6 +18,7 @@
 //
 
 import { cacheLife } from '@jaldis/spark/cache';
+import { notFound } from '@jaldis/spark/navigation';
 import type { PageProps } from '@jaldis/spark/routes';
 
 export function generateStaticParams() {
@@ -33,5 +34,6 @@ async function post(slug: string): Promise<string> {
 
 export default async function Post({ params }: PageProps<'/posts/[slug]'>) {
   const { slug } = await params;
+  if (slug === 'missing') notFound();
   return <p id="post">{await post(slug)}</p>;
 }
