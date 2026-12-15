@@ -39,8 +39,8 @@ export interface Locals {
  * Values that live for one request, such as the session middleware loaded:
  * set once, read from any server component, action or route handler.
  */
-export function locals(): Locals {
-  return currentRequest('locals()').locals;
+export function locals(): Promise<Locals> {
+  return Promise.resolve(currentRequest('locals()').locals);
 }
 
 /**
@@ -62,8 +62,8 @@ export interface Dimensions {
  * locale. Cached `fetch` responses are kept apart by them, and the browser
  * drops the pages it kept when they change.
  */
-export function dimensions(): Readonly<Dimensions> {
-  return currentRequest('dimensions()', { cacheable: true }).dimensions;
+export function dimensions(): Promise<Readonly<Dimensions>> {
+  return Promise.resolve(currentRequest('dimensions()', { cacheable: true }).dimensions);
 }
 
 /**
@@ -85,6 +85,6 @@ export interface Attributes {
  * visitor's session. Unlike dimensions, they do not keep cached data apart and
  * never reach the browser; a client cannot forge them.
  */
-export function attributes(): Readonly<Attributes> {
-  return currentRequest('attributes()').attributes;
+export function attributes(): Promise<Readonly<Attributes>> {
+  return Promise.resolve(currentRequest('attributes()').attributes);
 }

@@ -144,7 +144,7 @@ declare module '@jaldis/spark/server' {
   }
 }
 
-const { language = 'en' } = dimensions();
+const { language = 'en' } = await dimensions();
 ```
 
 `route.rs` handlers and route middleware read them with
@@ -196,7 +196,7 @@ declare module '@jaldis/spark/server' {
   }
 }
 
-const session = attributes().session;
+const { session } = await attributes();
 ```
 
 `route.rs` handlers and route middleware read them with

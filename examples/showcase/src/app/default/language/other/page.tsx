@@ -19,11 +19,12 @@
 
 import { dimensions } from '@jaldis/spark/server';
 
-export default function OtherLanguagePage() {
+export default async function OtherLanguagePage() {
+  const { language } = await dimensions();
   return (
     <>
       <h1>Other language page</h1>
-      <p id="page-language">Rendered for {dimensions().language}</p>
+      <p id="page-language">Rendered for {language}</p>
     </>
   );
 }

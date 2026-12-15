@@ -113,7 +113,7 @@ pages, actions and route handlers read it.
 import { locals } from '@jaldis/spark/server';
 
 export default async function middleware(request: Request, next: Next) {
-  locals().user = await loadUser(request);
+  (await locals()).user = await loadUser(request);
   return next();
 }
 ```
