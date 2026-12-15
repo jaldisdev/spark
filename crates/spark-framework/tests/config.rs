@@ -128,6 +128,10 @@ fn invalid_configurations_are_refused() {
             json!({ "actions": { "maxBodyBytes": 0 } }),
             "actions.maxBodyBytes",
         ),
+        (
+            json!({ "actions": { "allowedOrigins": ["https://proxy.example"] } }),
+            "actions.allowedOrigins[0]",
+        ),
     ];
     for (value, expected) in cases {
         let error = parsed(value.clone()).expect_err(&format!("{value} must be refused"));
@@ -251,6 +255,46 @@ async fn a_trailing_slash_redirects_to_the_path_without_it() {
         .await
         .expect("works");
     assert_ne!(response.status(), 308);
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn actions_from_other_origins_are_refused_unless_allowed() {
+    let mut config = configured();
+    config.actions.allowed_origins = vec!["*.proxy.example".to_owned()];
+    let (server, base) = serve(config).await;
+    let client = client();
+    let post = |origin: Option<&str>, site: Option<&str>| {
+        let mut request = client
+            .post(format!("{base}/archive/7"))
+            .header("spark-action", "id")
+            .body("[]");
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        if let Some(site) = site {
+            request = request.header("sec-fetch-site", site);
+        }
+        async move { request.send().await.expect("works").status() }
+    };
+
+    assert_eq!(post(Some(&base), None).await, 200);
+    assert_eq!(post(Some("https://eu.proxy.example"), None).await, 200);
+    assert_eq!(post(Some("https://evil.example"), None).await, 403);
+    assert_eq!(post(Some("https://a.eu.proxy.example"), None).await, 403);
+    assert_eq!(post(Some("null"), None).await, 403);
+    assert_eq!(post(None, Some("cross-site")).await, 403);
+    assert_eq!(post(None, None).await, 200);
+
+    // Route handlers answer requests from anywhere, as APIs do.
+    let response = client
+        .post(format!("{base}/upload"))
+        .header("origin", "https://evil.example")
+        .body("x")
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 200);
     server.shutdown().await.expect("the server must stop");
 }
 

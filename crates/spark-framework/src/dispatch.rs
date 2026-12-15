@@ -416,6 +416,29 @@ impl Application {
         }
     }
 
+    /// Whether a server action comes from a page of this site, or of a host
+    /// `actions.allowedOrigins` names. Browsers send `Origin` with every
+    /// POST; without one, `Sec-Fetch-Site` decides.
+    fn action_origin_allowed(&self, request: &Request) -> bool {
+        let Some(origin) = request.headers().get(http::header::ORIGIN) else {
+            return request
+                .headers()
+                .get("sec-fetch-site")
+                .is_none_or(|site| site.as_bytes() != b"cross-site");
+        };
+        // An opaque origin (`null`) has no host to compare.
+        let Some(origin) = origin
+            .to_str()
+            .ok()
+            .and_then(|origin| origin.parse::<http::Uri>().ok())
+            .and_then(|origin| origin.authority().cloned())
+        else {
+            return false;
+        };
+        let own = request_authority(request);
+        own.eq_ignore_ascii_case(origin.as_str()) || self.actions.allows(origin.as_str())
+    }
+
     /// Render a stale prerendered page again in the background, once.
     fn render_again(&self, prerendered: &Arc<Prerendered>, key: PageKey) {
         let Some(chain) = self.chain.get().and_then(std::sync::Weak::upgrade) else {
@@ -663,6 +686,12 @@ impl Application {
         // JavaScript runs the action a POST to anything but a route handler carries.
         let action = request.method() == http::Method::POST
             && plan.as_ref().is_none_or(|plan| plan.leaf != Leaf::Route);
+        if action && !self.action_origin_allowed(&request) {
+            return spark_http::text(
+                StatusCode::FORBIDDEN,
+                "Cross-origin server actions are refused\n",
+            );
+        }
         let rendering_prerendered =
             self.prerendering || request.extensions().get::<RenderingPrerendered>().is_some();
         // Set when the page is prerendered but its stored copy is not used
@@ -827,6 +856,20 @@ pub(crate) fn point_at(request: &mut Request, target: &str) -> Result<(), String
     Ok(())
 }
 
+/// The host the request addressed, as the application sees it in its URL.
+fn request_authority(request: &Request) -> String {
+    spark_http::authority(request)
+        .map(str::to_owned)
+        .or_else(|| {
+            request
+                .extensions()
+                .get::<Connection>()
+                .and_then(|connection| connection.server)
+                .map(|address| address.to_string())
+        })
+        .unwrap_or_else(|| "localhost".to_owned())
+}
+
 fn describe(request: &Request) -> BridgeRequest {
     let connection = request.extensions().get::<Connection>();
     let scheme = if connection.is_some_and(|connection| connection.secure) {
@@ -834,14 +877,7 @@ fn describe(request: &Request) -> BridgeRequest {
     } else {
         "http"
     };
-    let authority = spark_http::authority(request)
-        .map(str::to_owned)
-        .or_else(|| {
-            connection
-                .and_then(|connection| connection.server)
-                .map(|address| address.to_string())
-        })
-        .unwrap_or_else(|| "localhost".to_owned());
+    let authority = request_authority(request);
     let uri = request
         .extensions()
         .get::<Rewritten>()

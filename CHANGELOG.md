@@ -13,10 +13,14 @@ pre-1.0 caveat that minor versions may still break things.
 
 - `actions.maxBodyBytes` limits a server action's request body, 1 MiB by
   default; a larger one gets 413 before any JavaScript runs.
+- `actions.allowedOrigins` lists hosts besides the request's own whose pages
+  may call server actions, for proxies that change `Host`.
 
 ### Changed
 
 - A path with a trailing slash redirects (308) to the path without it.
+- The server checks where a server action comes from in Rust, before the
+  request reaches JavaScript.
 - `spark start` begins like `spark build` and `spark dev`: Spark's version, the
   local and network addresses and the environment files, then `Ready` once
   the server accepts connections.

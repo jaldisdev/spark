@@ -93,20 +93,73 @@ pub struct AppConfig {
     pub actions: ActionsConfig,
 }
 
-/// Limits for server actions.
+/// Which requests may run server actions.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct ActionsConfig {
     /// The largest request body an action accepts.
     pub max_body_bytes: u64,
+    /// Hosts other than the request's own whose pages may call actions, as
+    /// `Origin` names them; `*` stands for one label.
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for ActionsConfig {
     fn default() -> Self {
         Self {
             max_body_bytes: 1024 * 1024,
+            allowed_origins: Vec::new(),
         }
     }
+}
+
+impl ActionsConfig {
+    /// Whether `origin`, the host and port of an `Origin` header, is one of
+    /// the allowed ones.
+    pub fn allows(&self, origin: &str) -> bool {
+        self.allowed_origins
+            .iter()
+            .any(|pattern| origin_matches(pattern, origin))
+    }
+}
+
+fn origin_matches(pattern: &str, origin: &str) -> bool {
+    let (pattern_host, pattern_port) = split_port(pattern);
+    let (host, port) = split_port(origin);
+    if pattern_port != port {
+        return false;
+    }
+    let pattern_labels: Vec<&str> = pattern_host.split('.').collect();
+    let labels: Vec<&str> = host.split('.').collect();
+    pattern_labels.len() == labels.len()
+        && pattern_labels
+            .iter()
+            .zip(&labels)
+            .all(|(expected, label)| *expected == "*" || expected.eq_ignore_ascii_case(label))
+}
+
+fn split_port(host: &str) -> (&str, Option<&str>) {
+    match host.rsplit_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    }
+}
+
+fn valid_allowed_origin(pattern: &str) -> bool {
+    let (host, port) = split_port(pattern);
+    let port_valid = port.is_none_or(|port| {
+        !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    port_valid
+        && host.split('.').all(|label| {
+            label == "*"
+                || (!label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    }))
+        })
 }
 
 /// What the image endpoint may produce, and from where.
@@ -394,6 +447,14 @@ impl AppConfig {
         }
         if self.actions.max_body_bytes == 0 {
             return Err(invalid("actions.maxBodyBytes", "must be at least 1"));
+        }
+        for (index, pattern) in self.actions.allowed_origins.iter().enumerate() {
+            if !valid_allowed_origin(pattern) {
+                return Err(invalid(
+                    format!("actions.allowedOrigins[{index}]"),
+                    format!("{pattern:?} is not a host name in lower case with an optional port"),
+                ));
+            }
         }
         self.images.validate()?;
         Ok(())

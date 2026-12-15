@@ -214,10 +214,16 @@ export type SparkConfig = {
     /** V8 isolates rendering in parallel. Defaults to one per CPU. */
     isolates?: number;
   };
-  /** Limits for server actions. */
+  /** Which requests may run server actions. */
   actions?: {
     /** The largest request body an action accepts, in bytes. Defaults to 1 MiB. */
     maxBodyBytes?: number;
+    /**
+     * Hosts other than the request's own whose pages may call actions, as
+     * `Origin` names them: `proxy.example.com`, `example.com:8443`. `*` stands
+     * for one label, as in `*.example.com`.
+     */
+    allowedOrigins?: string[];
   };
 };
 
@@ -707,11 +713,30 @@ function serverSettings(value: unknown): ServerConfig['server'] {
 
 export const DEFAULT_ACTION_BODY_BYTES = 1024 * 1024;
 
+const ORIGIN_LABEL = /^(\*|[a-z0-9]([a-z0-9-]*[a-z0-9])?)$/;
+
+function allowedOrigin(value: unknown, where: string): string {
+  const text = string(value, where);
+  const [host = '', port, ...rest] = text.split(':');
+  const valid =
+    rest.length === 0 &&
+    host.split('.').every((label) => ORIGIN_LABEL.test(label)) &&
+    (port === undefined || /^[0-9]{1,5}$/.test(port));
+  if (!valid) {
+    fail(
+      where,
+      `(${JSON.stringify(text)}) must be a host name in lower case, with an optional port, where "*" may stand for one label`,
+    );
+  }
+  return text;
+}
+
 function actionSettings(value: unknown): ServerConfig['actions'] {
-  const defaults = { maxBodyBytes: DEFAULT_ACTION_BODY_BYTES };
+  const defaults = { maxBodyBytes: DEFAULT_ACTION_BODY_BYTES, allowedOrigins: [] };
   if (value === undefined) return defaults;
   const settings = record(value, 'actions');
-  checkKeys(settings, 'actions', ['maxBodyBytes']);
+  checkKeys(settings, 'actions', ['maxBodyBytes', 'allowedOrigins']);
+  const allowedOrigins = settings['allowedOrigins'];
   return {
     maxBodyBytes:
       optionalInteger(
@@ -720,6 +745,12 @@ function actionSettings(value: unknown): ServerConfig['actions'] {
         1,
         Number.MAX_SAFE_INTEGER,
       ) ?? defaults.maxBodyBytes,
+    allowedOrigins:
+      allowedOrigins === undefined
+        ? []
+        : list(allowedOrigins, 'actions.allowedOrigins').map((entry, index) =>
+            allowedOrigin(entry, `actions.allowedOrigins[${String(index)}]`),
+          ),
   };
 }
 

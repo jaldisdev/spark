@@ -57,15 +57,25 @@ Forms keep working without JavaScript: the browser posts them, the action
 runs, and the page comes back rendered with the action's result
 (`useActionState` included).
 
-Actions accept only requests from the site's own pages: the server compares
-`Origin` with the host (and `Sec-Fetch-Site` when there is no `Origin`).
-
 ## Limits
 
-An action's body may be up to `actions.maxBodyBytes` (1 MiB by default). The
-server refuses a larger one with 413 before any JavaScript runs. Uploads
-larger than that belong in a route handler, which reads its body as it
-arrives and has no such limit.
+Before an action runs, the server checks the request in Rust:
+
+- It must come from the site's own pages: `Origin` must name the request's
+  host (or, without `Origin`, `Sec-Fetch-Site` must not be `cross-site`).
+  Otherwise the answer is 403. Behind a proxy that changes `Host`, or for
+  pages on another of your hosts, list theirs:
+
+  ```ts
+  actions: { allowedOrigins: ['www.example.com', '*.example.com', 'localhost:8080'] },
+  ```
+
+  An entry is a host as `Origin` names it, with its port when it has one;
+  `*` stands for one label.
+
+- Its body may be up to `actions.maxBodyBytes` (1 MiB by default); a larger
+  one gets 413. Uploads larger than that belong in a route handler, which
+  reads its body as it arrives and has no such limit.
 
 ## Cookies and headers
 

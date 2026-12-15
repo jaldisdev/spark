@@ -55,7 +55,7 @@ and writes the result into the release, where the server checks it again. In
 | `vite`                             | Vite settings for what Spark does not cover, such as `plugins` for other file types; merged into Spark's own.                |
 | `reactStrictMode`                  | `false` runs the browser's React tree outside `<StrictMode>`. On by default; it only acts in development.                    |
 | `dev`                              | `restartOn`: files or directories whose changes restart the server in `spark dev`; see [the CLI](cli.md#spark-dev).          |
-| `actions`                          | `maxBodyBytes`, default 1 MiB; see [actions](actions.md#limits).                                                             |
+| `actions`                          | `maxBodyBytes` (default 1 MiB) and `allowedOrigins`; see [actions](actions.md#limits).                                       |
 
 Spark brings React's Vite plugin and takes module aliases from `paths` in
 `tsconfig.json`, so an application needs no `vite.config.ts`. One that has

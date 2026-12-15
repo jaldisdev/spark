@@ -918,20 +918,6 @@ export default function handler(request: Request, context: ServerContext = {}): 
 
 export { middlewareMatchers as middleware } from './middleware.js';
 
-/**
- * Whether a state-changing request comes from a page of this site. Browsers
- * send `Origin` with every POST; without one, `Sec-Fetch-Site` decides.
- */
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get('origin');
-  if (origin === null) return request.headers.get('sec-fetch-site') !== 'cross-site';
-  try {
-    return new URL(origin).host === new URL(request.url).host;
-  } catch {
-    return false;
-  }
-}
-
 type ActionOutcome = {
   /** For actions called from the browser: what to report back. */
   result?: ActionResult;
@@ -948,9 +934,8 @@ async function runAction(
   request: Request,
   store: RequestStore,
 ): Promise<ActionOutcome & { references?: ReturnType<typeof createTemporaryReferenceSet> }> {
-  if (!sameOrigin(request)) {
-    return { response: new Response('Cross-origin server actions are refused\n', { status: 403 }) };
-  }
+  // The server has checked where the request comes from and how large its
+  // body is (`actions` in spark.config.ts) before it gets here.
   const actionId = request.headers.get(ACTION_HEADER);
   store.phase = 'action';
   try {

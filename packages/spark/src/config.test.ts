@@ -80,16 +80,24 @@ describe('resolveConfig', () => {
         images: IMAGE_DEFAULTS,
         serverHeader: true,
         cacheHeader: true,
-        actions: { maxBodyBytes: 1024 * 1024 },
+        actions: { maxBodyBytes: 1024 * 1024, allowedOrigins: [] },
       },
     });
   });
 
   it('checks the action settings', async () => {
-    const resolved = await resolveConfig({ actions: { maxBodyBytes: 4096 } });
-    expect(resolved.server.actions).toEqual({ maxBodyBytes: 4096 });
+    const resolved = await resolveConfig({
+      actions: { maxBodyBytes: 4096, allowedOrigins: ['proxy.example.com', '*.example.com:8443'] },
+    });
+    expect(resolved.server.actions).toEqual({
+      maxBodyBytes: 4096,
+      allowedOrigins: ['proxy.example.com', '*.example.com:8443'],
+    });
     const refusals: Array<[unknown, string]> = [
       [{ maxBodyBytes: 0 }, 'actions.maxBodyBytes must be a whole number'],
+      [{ allowedOrigins: ['https://proxy.example.com'] }, 'actions.allowedOrigins[0]'],
+      [{ allowedOrigins: ['Proxy.example.com'] }, 'in lower case'],
+      [{ allowedOrigins: ['pro*.example.com'] }, 'may stand for one label'],
       [{ bodySizeLimit: '1mb' }, 'actions.bodySizeLimit is not a setting Spark knows'],
     ];
     for (const [actions, message] of refusals) {
