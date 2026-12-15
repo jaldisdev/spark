@@ -313,6 +313,13 @@ function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
 
 export type CacheKind = 'default' | 'remote' | 'private';
 
+let pending = 0;
+
+/** How many shared cached functions are being looked up or computed now. */
+export function pendingCacheWork(): number {
+  return pending;
+}
+
 type Computed = { bytes: Uint8Array<ArrayBuffer>; lifetime: CacheLifetime; tags: string[] };
 
 /**
@@ -463,6 +470,20 @@ export async function cacheFunction(
   parameters: unknown[],
 ): Promise<unknown> {
   if (kind === 'private') return privateCall(id, run, parameters);
+  pending += 1;
+  try {
+    return await sharedCall(id, kind, run, parameters);
+  } finally {
+    pending -= 1;
+  }
+}
+
+async function sharedCall(
+  id: string,
+  kind: 'default' | 'remote',
+  run: (...parameters: unknown[]) => Promise<unknown>,
+  parameters: unknown[],
+): Promise<unknown> {
   const directive = kind === 'remote' ? 'use cache: remote' : 'use cache';
   const outer = cacheScopeStorage.getStore();
   if (outer?.kind === 'private' && kind === 'remote') {

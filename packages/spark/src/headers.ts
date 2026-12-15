@@ -20,11 +20,12 @@
 // The incoming request's headers and cookies, for server components, server
 // actions and route handlers.
 
-import { currentRequest } from './runtime/request.js';
+import { currentRequest, hole } from './runtime/request.js';
 
 /** The request's headers. Read-only: changing them would change nothing. */
 export function headers(): Promise<Headers> {
   const store = currentRequest('headers()');
+  if (store.shell) return hole();
   return Promise.resolve(new Headers(store.request.headers));
 }
 
@@ -93,6 +94,7 @@ function serialize(name: string, value: string, options: CookieOptions): string 
 /** The request's cookies, including those set earlier in the same request. */
 export function cookies(): Promise<Cookies> {
   const store = currentRequest('cookies()');
+  if (store.shell) return hole();
   const values = (): Map<string, string> => {
     const merged = parseCookieHeader(store.request.headers.get('cookie'));
     for (const [name, value] of store.cookieValues) {

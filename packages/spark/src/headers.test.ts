@@ -26,7 +26,7 @@ import {
   withCookies,
   type RequestPhase,
 } from './runtime/request.js';
-import { attributes, locals } from './server.js';
+import { attributes, dimensions, locals } from './server.js';
 
 function within<T>(
   phase: RequestPhase,
@@ -138,6 +138,28 @@ describe('attributes', () => {
     store.prerendering = 'page.tsx';
     requestStorage.run(store, () => {
       expect(() => attributes()).toThrow('attributes() reads the request');
+    });
+  });
+});
+
+describe('static shells', () => {
+  it('leave what reads the request waiting, so it becomes a hole', async () => {
+    const store = createRequestStore(new Request('https://example.test/'), { language: 'de' });
+    store.shell = true;
+    const unanswered = Symbol('unanswered');
+    const settle = (read: () => Promise<unknown>): Promise<unknown> =>
+      Promise.race([
+        read(),
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve(unanswered);
+          }, 20);
+        }),
+      ]);
+    await requestStorage.run(store, async () => {
+      for (const read of [headers, cookies, locals, dimensions, attributes]) {
+        expect(await settle(read)).toBe(unanswered);
+      }
     });
   });
 });
