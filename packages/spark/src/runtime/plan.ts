@@ -80,6 +80,27 @@ export type ServerContext = {
   attributes?: Record<string, unknown>;
   /** Set while `spark build` prerenders pages: requests carry nothing of a visitor. */
   prerender?: boolean;
+  /** The page's stored static shell, for a full load to resume. */
+  shell?: StoredShell;
+};
+
+/** A cached result as the data cache keeps it, and as a shell's snapshot does. */
+export type CachedEntry = {
+  status: number;
+  headers: [string, string][];
+  body: string;
+  encoding: 'text' | 'base64';
+};
+
+/**
+ * What the build stores for a page with holes: its static shell without the
+ * closing tags, React's postponed state, and the cached results it was
+ * rendered with, by key without dimensions.
+ */
+export type StoredShell = {
+  html: string;
+  postponed: unknown;
+  cache: [string, CachedEntry][];
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

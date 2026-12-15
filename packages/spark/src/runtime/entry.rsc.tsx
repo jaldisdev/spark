@@ -58,6 +58,7 @@ import {
   interceptingSlot,
   leafFile,
   rendersOnFullLoad,
+  type StoredShell,
   type FileKind,
   type Plan,
   type PlanNode,
@@ -813,9 +814,11 @@ async function prerendered(
 ): Promise<Response> {
   const response = await requestStorage.run(store, () =>
     failures.run([], () =>
-      runMiddleware(request, context, store, load, (routed, routedContext) =>
-        respond(routed, routedContext, store),
-      ),
+      store.shell
+        ? respond(request, context, store)
+        : runMiddleware(request, context, store, load, (routed, routedContext) =>
+            respond(routed, routedContext, store),
+          ),
     ),
   );
   const body = await response.arrayBuffer();
@@ -872,7 +875,7 @@ async function prerenderTargets(): Promise<PrerenderTarget[]> {
     // A parallel route's page shows inside another page, never on its own.
     if (file.split('/').some((part) => part.startsWith('@'))) continue;
     const module = await load(file);
-    if (module?.['prerender'] !== true) continue;
+    if (module?.['prerender'] !== true && module?.['unstable_shell'] !== true) continue;
     // A page of a host's tree is rendered for each of the tree's hosts.
     const names: Array<string | undefined> = hosts[file.slice(0, file.indexOf('/'))] ?? [undefined];
     const add = (path: string): void => {
@@ -911,17 +914,31 @@ function unprerenderable(context: ServerContext, path: string): string | undefin
   return `${path} is prerendered, but middleware applies to it (${middleware.join(', ')}). Prerendered pages are served without running JavaScript middleware: remove \`export const prerender\` or exclude the path from the middleware.`;
 }
 
-export default function handler(request: Request, context: ServerContext = {}): Promise<Response> {
-  if (context.prerender === true) {
-    const path = new URL(request.url).pathname;
-    if (path === PRERENDER_TARGETS) {
-      return prerenderTargets().then((targets) => Response.json(targets));
-    }
-    const reason = unprerenderable(context, path);
-    if (reason !== undefined) return Promise.resolve(new Response(reason, { status: 500 }));
-  }
+/** Whether the page a plan leads to is kept as a static shell. */
+async function isShellPage(plan: Plan | null | undefined): Promise<boolean> {
+  const leaf = plan === null || plan === undefined ? undefined : leafFile(plan.root);
+  if (leaf === undefined || plan?.leaf === 'route') return false;
+  return (await load(leaf))?.['unstable_shell'] === true;
+}
+
+async function prerenderRequest(request: Request, context: ServerContext): Promise<Response> {
+  const path = new URL(request.url).pathname;
+  if (path === PRERENDER_TARGETS) return Response.json(await prerenderTargets());
   const store = createRequestStore(request, context.dimensions, context.attributes);
-  if (context.prerender === true) return prerendered(request, context, store);
+  // A shell is resumed per request, through the page's middleware then: it
+  // may sit behind middleware, which the build leaves out.
+  if (await isShellPage(context.route)) {
+    store.shell = true;
+  } else {
+    const reason = unprerenderable(context, path);
+    if (reason !== undefined) return new Response(reason, { status: 500 });
+  }
+  return prerendered(request, context, store);
+}
+
+export default function handler(request: Request, context: ServerContext = {}): Promise<Response> {
+  if (context.prerender === true) return prerenderRequest(request, context);
+  const store = createRequestStore(request, context.dimensions, context.attributes);
   return requestStorage.run(store, () =>
     failures.run([], async () => {
       try {
@@ -1079,9 +1096,11 @@ async function respond(
       store.revalidate = revalidate;
     }
   }
+  if (context.shell !== undefined) store.cacheSnapshot = new Map(context.shell.cache);
   const rendering: Rendering = {
-    searchParams:
-      store.prerendering === undefined
+    searchParams: store.shell
+      ? hole()
+      : store.prerendering === undefined
         ? Promise.resolve(searchParamsOf(target))
         : refusedSearchParams(store.prerendering),
     head: null,
@@ -1105,9 +1124,13 @@ async function respond(
       rendersOnFullLoad(plan.root, (node) => rendering.backgrounds.has(segmentKey(node))));
   if (found) {
     try {
-      rendering.head = await resolveHead(
-        await metadataLevels(plan.root, rendering.searchParams, true),
-      );
+      const resolving = metadataLevels(
+        plan.root,
+        // A shell's head is static: metadata cannot wait for the request.
+        store.shell ? refusedSearchParams(leaf ?? 'the page') : rendering.searchParams,
+        true,
+      ).then(resolveHead);
+      rendering.head = store.shell ? await staticMetadata(resolving, leaf) : await resolving;
     } catch (error) {
       if (!(error instanceof MetadataFailure)) throw error;
       // A `generateMetadata` that throws fails its segment like a page would.
@@ -1192,15 +1215,9 @@ async function respond(
     formState: outcome.formState,
     ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
   };
-  if (leafModule?.['unstable_shell'] === true && request.method === 'GET') {
-    const shelled = await shellAndResume(payload, store, async () => ({
-      root: withHead(
-        await buildSegment(plan.root, { ...rendering, searchParams: hole() }, undefined),
-        rendering.head,
-      ),
-      ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
-    }));
-    if (shelled !== undefined) return shelled;
+  if (store.shell) return buildShell(payload, leaf);
+  if (context.shell !== undefined && request.method === 'GET') {
+    return resumeStoredShell(context.shell, payload);
   }
   let html: ReadableStream<Uint8Array> | undefined;
   let shellError: unknown;
@@ -1245,54 +1262,99 @@ async function settled(): Promise<void> {
   }
 }
 
+/** The metadata of a shell, which must not wait for the request. */
+async function staticMetadata(
+  resolving: Promise<ReactNode>,
+  leaf: string | undefined,
+): Promise<ReactNode> {
+  const result = await Promise.race([
+    resolving,
+    settled().then(() => ({ waiting: true }) as const),
+  ]);
+  if (typeof result === 'object' && result !== null && 'waiting' in result) {
+    throw new Error(
+      `${leaf ?? 'the page'} is kept as a static shell, but its metadata waits for the request (cookies(), headers(), searchParams …); its head must be static`,
+    );
+  }
+  return result;
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const DOCUMENT_END = '</body></html>';
+
 /**
- * SPIKE (phase 8): render the page's static shell, as a build would, then
- * resume it with the request's full payload, in one request. `undefined`
- * when the page has no holes.
+ * Render a page's static shell for the build: what reads the request is left
+ * a hole. The answer carries the shell, React's postponed state and the
+ * cached results it used, for `spark build` to keep (`StoredShell`).
  */
-async function shellAndResume(
-  payload: Payload,
-  store: RequestStore,
-  shellPayload: () => Promise<Payload>,
-): Promise<Response | undefined> {
-  const shellStore: RequestStore = { ...store, shell: true, privateResults: new Map() };
-  const started = performance.now();
-  const prelude = await requestStorage.run(shellStore, () =>
-    failures.run([], async () => {
-      const controller = new AbortController();
-      const rendering = prerenderPayload(located(await shellPayload()), {
-        signal: controller.signal,
-        onError(error: unknown) {
-          if (controller.signal.aborted) return undefined;
-          if (interruptOf(error) === undefined) reportServerError(error);
-          const digest = (error as { digest?: unknown } | null)?.digest;
-          return typeof digest === 'string' ? digest : undefined;
-        },
-      });
-      await settled();
-      controller.abort();
-      return (await rendering).prelude;
-    }),
-  );
+async function buildShell(payload: Payload, leaf: string | undefined): Promise<Response> {
+  const store = requestStorage.getStore();
+  if (store === undefined) throw new Error('a shell is built outside a request');
+  const controller = new AbortController();
+  const rendering = prerenderPayload(located(payload), {
+    signal: controller.signal,
+    onError(error: unknown) {
+      // Aborting reports each hole with the abort's reason.
+      if (controller.signal.aborted) return undefined;
+      if (interruptOf(error) === undefined) reportServerError(error);
+      const digest = (error as { digest?: unknown } | null)?.digest;
+      return typeof digest === 'string' ? digest : undefined;
+    },
+  });
+  await settled();
+  controller.abort();
+  const { prelude } = await rendering;
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const shell = await ssr.prerenderShell(prelude);
-  const shellReady = performance.now();
-  if (shell.postponed === null) return undefined;
-  const rest = await ssr.resumeShell(renderPayload(payload), shell.postponed);
-  console.info(
-    `spark: shell of ${String(shell.prelude.length)} bytes in ${(shellReady - started).toFixed(1)} ms, resumed after ${(performance.now() - shellReady).toFixed(1)} ms`,
-  );
+  if (shell.postponed === null) {
+    throw new Error(
+      `${leaf ?? 'the page'} exports unstable_shell, but nothing in it reads the request; prerender it whole with \`export const prerender = true\` instead`,
+    );
+  }
+  let html = decoder.decode(shell.prelude);
+  // The resumed rest ends the document.
+  if (html.endsWith(DOCUMENT_END)) html = html.slice(0, -DOCUMENT_END.length);
+  const stored: StoredShell = {
+    html,
+    postponed: shell.postponed,
+    cache: [...store.cacheSnapshot],
+  };
+  return Response.json(stored, { headers: { 'spark-prerender-shell': '1' } });
+}
+
+/**
+ * Answer a full load of a page with holes: its stored shell at once, then
+ * what the request renders into the holes.
+ */
+function resumeStoredShell(shell: StoredShell, payload: Payload): Response {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
-  void (async () => {
+  let released = false;
+  const resume = async (): Promise<void> => {
     try {
-      await writer.write(shell.prelude);
+      await writer.write(encoder.encode(shell.html));
+      const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
+      const resumed = await ssr.resumeShell(renderPayload(payload), shell.postponed);
       writer.releaseLock();
-      await rest.pipeTo(writable);
+      released = true;
+      // Closes or aborts the response with the resumed stream.
+      await resumed.pipeTo(writable);
     } catch (error) {
-      console.error('streaming the resumed page failed:', error);
+      reportServerError(error, 'resuming the page failed');
+      // The shell has gone out with its status; the browser sees the
+      // response break off.
+      if (!released) {
+        try {
+          await writer.abort(error);
+        } catch (aborting) {
+          console.error('closing the response after a failed resume failed:', aborting);
+        }
+      }
     }
-  })();
+  };
+  // `resume` handles its own failures.
+  void resume();
   return htmlResponse(readable, 200);
 }
 

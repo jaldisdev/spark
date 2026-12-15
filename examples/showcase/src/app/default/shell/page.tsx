@@ -23,8 +23,8 @@ import { Suspense } from 'react';
 
 import { Counter } from './counter';
 
-// SPIKE (phase 8): the static shell is rendered first, then resumed with
-// what reads the request.
+// Kept as a static shell by the build; each request resumes it with what
+// reads the request.
 export const unstable_shell = true;
 
 // eslint-disable-next-line @typescript-eslint/require-await -- 'use cache' functions must be async
@@ -36,6 +36,8 @@ async function edition(): Promise<string> {
 
 async function Visitor() {
   const jar = await cookies();
+  // Slow enough to tell the shell's arrival from the rest's.
+  await new Promise((resolve) => setTimeout(resolve, 400));
   return <p id="visitor">Welcome, {jar.get('visitor')?.value ?? 'stranger'}</p>;
 }
 

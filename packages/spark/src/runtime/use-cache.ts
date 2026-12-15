@@ -37,6 +37,7 @@ import {
   type WrittenCacheLifetime,
 } from '../config.js';
 import { commands } from './commands.js';
+import type { CachedEntry } from './plan.js';
 import {
   cacheScopeStorage,
   requestStorage,
@@ -182,17 +183,12 @@ function propagate(
   }
 }
 
+type WireEntry = CachedEntry;
+
 type Lookup =
   | { kind: 'fresh'; response: WireEntry }
   | { kind: 'stale'; response: WireEntry; refresh: boolean }
   | { kind: 'miss'; lease: boolean };
-
-type WireEntry = {
-  status: number;
-  headers: [string, string][];
-  body: string;
-  encoding: 'text' | 'base64';
-};
 
 const LIFETIME_HEADER = 'spark-cache-life';
 const TAGS_HEADER = 'spark-cache-tags';
@@ -369,8 +365,9 @@ function decode(
   return createFromReadableStream(streamOf(bytes), { temporaryReferences });
 }
 
-async function keep(key: string, store: 'kv' | null, computed: Computed): Promise<void> {
-  const entry: WireEntry = {
+/** A computed result as it is kept, with what it settled on beside it. */
+function entryOf(computed: Computed): WireEntry {
+  return {
     status: 200,
     headers: [
       [
@@ -385,6 +382,10 @@ async function keep(key: string, store: 'kv' | null, computed: Computed): Promis
     ],
     ...encodeBody(computed.bytes),
   };
+}
+
+async function keep(key: string, store: 'kv' | null, computed: Computed): Promise<void> {
+  const entry = entryOf(computed);
   await invoke('cachePut', {
     key,
     store,
@@ -505,6 +506,17 @@ async function sharedCall(
     .join('&');
   const key = `use-cache ${kind} ${id} ${await digest([dimensions, ...(await argumentParts(encoded))])}`;
   const store = kind === 'remote' ? 'kv' : null;
+  // A shell cannot depend on dimensions (reading them is a hole), so its
+  // snapshot keeps results apart by everything else.
+  const snapshotKey = `use-cache ${kind} ${id} ${await digest(await argumentParts(encoded))}`;
+  if (!request.shell) {
+    const kept = request.cacheSnapshot.get(snapshotKey);
+    if (kept !== undefined) {
+      const { lifetime, tags } = settledOf(kept);
+      propagate(lifetime, tags, request);
+      return decode(bodyOf(kept), clientReferences);
+    }
+  }
 
   let lookup: Lookup;
   try {
@@ -531,6 +543,7 @@ async function sharedCall(
       }
       const { lifetime, tags } = settledOf(lookup.response);
       propagate(lifetime, tags, request);
+      if (request.shell) request.cacheSnapshot.set(snapshotKey, lookup.response);
       return decode(bodyOf(lookup.response), clientReferences);
     }
     case 'miss': {
@@ -538,6 +551,7 @@ async function sharedCall(
         ? await computeAndKeep(key, store, directive, run, encoded)
         : await compute(directive, run, encoded);
       propagate(computed.lifetime, computed.tags, request);
+      if (request.shell) request.cacheSnapshot.set(snapshotKey, entryOf(computed));
       return decode(computed.bytes, clientReferences);
     }
   }

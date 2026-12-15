@@ -626,12 +626,7 @@ impl Application {
     /// The plan of an intercepting route answering a client navigation, over
     /// the page the browser shows (`spark-from`), if one does.
     fn intercepted(&self, request: &Request) -> Option<Plan> {
-        let navigating = request
-            .headers()
-            .get(http::header::ACCEPT)
-            .and_then(|accept| accept.to_str().ok())
-            .is_some_and(|accept| accept.contains(COMPONENT_TYPE));
-        if !navigating {
+        if !navigating(request) {
             return None;
         }
         let from = request
@@ -806,7 +801,23 @@ impl Application {
             self.prerendering || request.extensions().get::<RenderingPrerendered>().is_some();
         // Set when the page is prerendered but its stored copy is not used
         let mut missed = false;
+        // A page with holes: its shell goes to JavaScript, which sends it at
+        // once and resumes it. A rewrite renders another page, and a
+        // navigation needs the whole payload, so neither uses it.
+        let mut shell = None;
         if !rendering_prerendered
+            && let Some(prerendered) = &self.prerendered
+            && let Some(plan) = plan.as_ref().filter(|plan| !plan.intercepted)
+            && let Some(key) = prerendered.key(
+                &request,
+                plan.host.is_some().then(|| host_of(&request)).flatten(),
+            )
+            && let Some(stored) = prerendered.shell(&key)
+        {
+            if request.extensions().get::<Rewritten>().is_none() && !navigating(&request) {
+                shell = Some(stored);
+            }
+        } else if !rendering_prerendered
             && let Some(prerendered) = &self.prerendered
             && let Some(plan) = plan.as_ref().filter(|plan| !plan.intercepted)
             && let Some(key) = prerendered.key(
@@ -849,6 +860,9 @@ impl Application {
         }
         if rendering_prerendered {
             context.insert("prerender".to_owned(), serde_json::json!(true));
+        }
+        if let Some(shell) = shell {
+            context.insert("shell".to_owned(), (*shell).clone());
         }
         if original.is_some() {
             let target = request
@@ -929,6 +943,15 @@ impl Application {
         }
         response
     }
+}
+
+/// Whether the client router asks for a payload rather than a page.
+fn navigating(request: &Request) -> bool {
+    request
+        .headers()
+        .get(http::header::ACCEPT)
+        .and_then(|accept| accept.to_str().ok())
+        .is_some_and(|accept| accept.contains(COMPONENT_TYPE))
 }
 
 /// A rewrite led to a target that is not a valid URL; it has been logged.

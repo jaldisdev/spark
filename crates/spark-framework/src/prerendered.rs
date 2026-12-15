@@ -51,6 +51,11 @@ const PAGES: &str = "pages";
 const HOSTS: &str = "hosts";
 const HTML: &str = "index.html";
 const PAYLOAD: &str = "index.rsc";
+/// A page with holes: its static shell, React's postponed state and the
+/// cached results the shell was rendered with, which the request resumes.
+const SHELL: &str = "shell.json";
+/// Marks a prerendering answer that is a shell rather than a whole page.
+const SHELL_HEADER: &str = "spark-prerender-shell";
 const COMPONENT_TYPE: &str = "text/x-component";
 /// What the server answers prerender targets on, while prerendering.
 const TARGETS: &str = "/__spark/prerender";
@@ -83,6 +88,10 @@ struct Stored {
     /// it rendered with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stale: Option<u64>,
+    /// Whether it is stored as a shell, resumed per request, rather than as
+    /// a whole page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shell: bool,
 }
 
 /// A page the application asks to prerender.
@@ -104,6 +113,8 @@ struct Page {
     stored: Stored,
     stamp: Stamp,
     rendered: SystemTime,
+    /// The stored shell, read once: it goes to JavaScript with every request.
+    shell: Option<Arc<serde_json::Value>>,
 }
 
 /// The prerendered pages of a release.
@@ -177,7 +188,17 @@ impl Prerendered {
         let pages = stored
             .into_iter()
             .map(|stored| {
-                let file = page_directory(&root, stored.host.as_deref(), &stored.path).join(HTML);
+                let directory = page_directory(&root, stored.host.as_deref(), &stored.path);
+                let shell = if stored.shell {
+                    let file = directory.join(SHELL);
+                    let text = std::fs::read_to_string(&file).map_err(io(&file))?;
+                    let value: serde_json::Value =
+                        serde_json::from_str(&text).map_err(PrerenderError::Targets)?;
+                    Some(Arc::new(value))
+                } else {
+                    None
+                };
+                let file = directory.join(if stored.shell { SHELL } else { HTML });
                 let rendered = std::fs::metadata(&file)
                     .and_then(|metadata| metadata.modified())
                     .unwrap_or_else(|_| SystemTime::now());
@@ -186,16 +207,17 @@ impl Prerendered {
                     path: stored.path.clone(),
                 };
                 let stamp = invalidations.stamp(&all_tags(&stored));
-                (
+                Ok((
                     key,
                     Page {
                         stored,
                         stamp,
                         rendered,
+                        shell,
                     },
-                )
+                ))
             })
-            .collect();
+            .collect::<Result<_, PrerenderError>>()?;
         Ok(Some(Self {
             root,
             files,
@@ -234,7 +256,7 @@ impl Prerendered {
     pub(crate) async fn serve(&self, request: &Request, key: &PageKey) -> Option<(Response, bool)> {
         let (stale, browser_stale) = {
             let pages = self.pages();
-            let page = pages.get(key)?;
+            let page = pages.get(key).filter(|page| page.shell.is_none())?;
             let expired = page.stored.revalidate.is_some_and(|seconds| {
                 page.rendered
                     .elapsed()
@@ -269,6 +291,11 @@ impl Prerendered {
                 .insert(BROWSER_STALE_HEADER, HeaderValue::from(seconds));
         }
         Some((response, stale))
+    }
+
+    /// The stored shell of `key`, for a page resumed per request.
+    pub(crate) fn shell(&self, key: &PageKey) -> Option<Arc<serde_json::Value>> {
+        self.pages().get(key)?.shell.clone()
     }
 
     /// Whether this caller is the one to render `key` again; nobody else is
@@ -364,6 +391,9 @@ impl Prerendered {
                 stored,
                 stamp,
                 rendered: SystemTime::now(),
+                // Only whole pages are rendered again here; a shell is not
+                // served from files, so it never goes stale this way.
+                shell: None,
             },
         );
         tracing::info!(
@@ -395,6 +425,7 @@ fn reported_by(headers: &http::HeaderMap, previous: &Stored) -> Stored {
         tags,
         revalidate: number(REVALIDATE_HEADER),
         stale: number(STALE_HEADER),
+        shell: previous.shell,
     }
 }
 
@@ -466,6 +497,7 @@ pub async fn render_all(
             tags: Vec::new(),
             revalidate: None,
             stale: None,
+            shell: false,
         };
         // Under a base path, the root is the base path itself: with its slash,
         // it would be redirected there.
@@ -481,6 +513,7 @@ pub async fn render_all(
             }
             let response = request.send().await?;
             let status = response.status();
+            let shell = name == HTML && response.headers().contains_key(SHELL_HEADER);
             if name == HTML {
                 stored = reported_by(response.headers(), &stored);
             }
@@ -491,6 +524,15 @@ pub async fn render_all(
                     status,
                     body: String::from_utf8_lossy(&body).into_owned(),
                 });
+            }
+            if shell {
+                // Navigations to a page with holes render per request: there
+                // is no payload to keep.
+                std::fs::create_dir_all(&page_files).map_err(io(&page_files))?;
+                let file = page_files.join(SHELL);
+                std::fs::write(&file, &body).map_err(io(&file))?;
+                stored.shell = true;
+                break;
             }
             write_page(&page_files.join(name), &body, 11)?;
         }
@@ -528,6 +570,7 @@ mod tests {
                 tags: vec!["news".to_owned()],
                 revalidate: None,
                 stale: None,
+                shell: false,
             },
             Stored {
                 path: "/".to_owned(),
@@ -535,6 +578,7 @@ mod tests {
                 tags: Vec::new(),
                 revalidate: Some(3600),
                 stale: None,
+                shell: false,
             },
         ];
         for page in &stored {
