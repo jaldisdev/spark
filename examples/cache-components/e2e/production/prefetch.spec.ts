@@ -43,3 +43,25 @@ test('a page with holes is prefetched as its shell, shown at once when followed'
   await expect(page.locator('#visitor-loading')).toHaveCount(0);
   expect(documents()).toBe(1);
 });
+
+test('a page with holes can be prefetched whole, shown complete when followed', async ({
+  page,
+  context,
+  documents,
+}) => {
+  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3200' }]);
+  const prefetched = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/shell' &&
+      response.request().headers()['spark-prefetch'] === 'full',
+  );
+  await page.goto('/go-full');
+  const response = await prefetched;
+  expect(response.headers()['spark-shell']).toBeUndefined();
+  expect(await response.text()).toContain('ada');
+
+  await page.getByRole('link', { name: 'To the whole shell page' }).click();
+  // Sooner than the page's hole could be rendered: it came with the prefetch.
+  await expect(page.locator('#visitor')).toHaveText('Welcome, ada', { timeout: 300 });
+  expect(documents()).toBe(1);
+});

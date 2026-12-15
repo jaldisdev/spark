@@ -51,6 +51,14 @@ const SHELL_HEADER = 'spark-shell';
 /** Counts navigations, so a slow one gives way to the next. */
 let navigations = 0;
 
+export type PrefetchOptions = {
+  /**
+   * Load the whole page, what reads the request included, rendered for this
+   * visitor. By default a page with holes loads only its shell.
+   */
+  full?: boolean;
+};
+
 export type NavigateOptions = {
   /** Replace the current history entry instead of adding one. */
   replace?: boolean;
@@ -411,11 +419,12 @@ async function requestPayload(
   state: string,
   refresh = false,
   dismissed: readonly string[] = [],
-  prefetching = false,
+  prefetching: false | 'shell' | 'full' = false,
 ): Promise<{ payload: Payload; url: string; lifetime: number; shell: boolean }> {
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
-  // Only for the development server's request log, which leaves prefetches out.
-  if (prefetching) headers['spark-prefetch'] = '1';
+  // A page with holes answers `1` with its shell; the development server's
+  // request log leaves prefetches out.
+  if (prefetching !== false) headers['spark-prefetch'] = prefetching === 'full' ? 'full' : '1';
   // Without the browser's state, nothing is kept to show behind an
   // intercepting route: the server answers the URL on its own.
   if (state !== '') Object.assign(headers, { 'spark-router-state': state }, interceptionHeaders());
@@ -627,11 +636,13 @@ export async function dismiss(
 }
 
 /** Load `href`'s payload ahead of a likely navigation. */
-export function prefetch(href: string): void {
+export function prefetch(href: string, options: PrefetchOptions = {}): void {
   const target = new URL(withBasePath(href), window.location.href);
   if (target.origin !== window.location.origin || target.href === currentUrl) return;
   const state = encodedState();
-  if (isFresh(prefetched.get(target.href), state)) return;
+  const known = prefetched.get(target.href);
+  // A shell does not do for a page wanted whole.
+  if (isFresh(known, state) && !(options.full === true && known?.shell !== false)) return;
   const dimensions = currentDimensions;
   const entry = {
     state,
@@ -640,7 +651,13 @@ export function prefetch(href: string): void {
     at: Date.now(),
     lifetime: PREFETCH_LIFETIME,
     shell: false,
-    payload: requestPayload(target.href, state, false, [], true).then((result) => {
+    payload: requestPayload(
+      target.href,
+      state,
+      false,
+      [],
+      options.full === true ? 'full' : 'shell',
+    ).then((result) => {
       entry.lifetime = result.lifetime;
       entry.shell = result.shell;
       return result.payload;

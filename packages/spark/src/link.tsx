@@ -67,6 +67,11 @@ export type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> &
      * scrolls into view, or not at all (the default).
      */
     prefetch?: 'hover' | 'viewport' | false;
+    /**
+     * Prefetch the whole page, rendered for this visitor, rather than only the
+     * shell of a page with holes.
+     */
+    prefetchFull?: boolean;
     children?: ReactNode;
     /** The rendered `<a>`, for libraries that manage focus or measure it. */
     ref?: Ref<HTMLAnchorElement>;
@@ -94,6 +99,7 @@ export function Link({
   replace,
   scroll,
   prefetch = false,
+  prefetchFull = false,
   onClick,
   onMouseEnter,
   children,
@@ -124,7 +130,7 @@ export function Link({
       return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        prefetchPayload(href);
+        prefetchPayload(href, { full: prefetchFull });
         observer.disconnect();
       }
     });
@@ -132,7 +138,7 @@ export function Link({
     return () => {
       observer.disconnect();
     };
-  }, [href, prefetch]);
+  }, [href, prefetch, prefetchFull]);
 
   return (
     <a
@@ -141,7 +147,7 @@ export function Link({
       href={withBasePath(href)}
       onMouseEnter={(event) => {
         onMouseEnter?.(event);
-        if (prefetch === 'hover') prefetchPayload(href);
+        if (prefetch === 'hover') prefetchPayload(href, { full: prefetchFull });
       }}
       onClick={(event) => {
         onClick?.(event);
