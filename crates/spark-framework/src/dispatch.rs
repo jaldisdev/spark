@@ -812,10 +812,13 @@ impl Application {
                 &request,
                 plan.host.is_some().then(|| host_of(&request)).flatten(),
             )
-            && let Some(stored) = prerendered.shell(&key)
+            && let Some((stored, stale)) = prerendered.shell(&key)
         {
             if request.extensions().get::<Rewritten>().is_none() && !navigating(&request) {
-                shell = Some(stored);
+                shell = Some((stored, if stale { "STALE" } else { "HIT" }));
+            }
+            if stale {
+                self.render_again(prerendered, key);
             }
         } else if !rendering_prerendered
             && let Some(prerendered) = &self.prerendered
@@ -861,8 +864,8 @@ impl Application {
         if rendering_prerendered {
             context.insert("prerender".to_owned(), serde_json::json!(true));
         }
-        if let Some(shell) = shell {
-            context.insert("shell".to_owned(), (*shell).clone());
+        if let Some((stored, _)) = &shell {
+            context.insert("shell".to_owned(), (**stored).clone());
         }
         if original.is_some() {
             let target = request
@@ -940,6 +943,9 @@ impl Application {
         metrics::rendered(&route, started.elapsed());
         if missed {
             self.mark_cache(&mut response, "MISS");
+        }
+        if let Some((_, status)) = shell {
+            self.mark_cache(&mut response, status);
         }
         response
     }

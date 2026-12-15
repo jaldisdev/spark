@@ -74,3 +74,29 @@ test('a navigation to a page with holes gets its whole payload', async ({ contex
   expect(response.status()).toBe(200);
   expect(await response.text()).toContain('ada');
 });
+
+test('an invalidated shell is served while it is built again', async ({ page, request }) => {
+  const edition = async (): Promise<{ text: string; cache: string | undefined }> => {
+    const response = await request.get('/shell');
+    const html = await response.text();
+    return {
+      text: /<p id="edition">([^<]*)<\/p>/.exec(html)?.[1] ?? '',
+      cache: response.headers()['spark-cache'],
+    };
+  };
+  const before = await edition();
+  expect(before.cache).toBe('HIT');
+
+  await page.goto('/shell');
+  await page.getByRole('button', { name: 'New edition' }).click();
+  await expect(page.locator('#edition')).not.toHaveText(before.text);
+
+  // The old shell, still whole and consistent, while a new one is built.
+  const stale = await edition();
+  expect(stale).toEqual({ text: before.text, cache: 'STALE' });
+
+  await expect.poll(edition, { timeout: 5000 }).toEqual({
+    text: expect.not.stringMatching(before.text) as unknown as string,
+    cache: 'HIT',
+  });
+});
