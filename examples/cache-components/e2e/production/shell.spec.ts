@@ -30,12 +30,14 @@ test('the build keeps the static shell of a page with holes', () => {
 });
 
 test('the shell arrives at once, and the holes follow', async () => {
+  // From before the request: the shell goes out ahead of the page's metadata
+  // (300 ms) and its hole (400 ms).
+  const sent = performance.now();
   const response = await fetch('http://localhost:3200/shell', {
     headers: { cookie: 'visitor=ada' },
   });
   const reader = response.body?.getReader();
   if (reader === undefined) throw new Error('the page has no body');
-  const sent = performance.now();
   const first = await reader.read();
   const firstAfter = performance.now() - sent;
   const shell = new TextDecoder().decode(first.value);

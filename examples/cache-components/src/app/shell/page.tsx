@@ -19,6 +19,7 @@
 
 import { cacheLife, cacheTag, updateTag } from '@jaldis/spark/cache';
 import { cookies } from '@jaldis/spark/headers';
+import type { Metadata } from '@jaldis/spark/metadata';
 import { Suspense } from 'react';
 
 import { Counter } from './counter';
@@ -29,6 +30,12 @@ async function edition(): Promise<string> {
   cacheLife('hours');
   cacheTag('edition');
   return `Edition of ${new Date().toISOString()}`;
+}
+
+// Slow on purpose: the stored shell goes out before metadata is resolved.
+export async function generateMetadata(): Promise<Metadata> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  return { title: 'Shell' };
 }
 
 async function newEdition() {

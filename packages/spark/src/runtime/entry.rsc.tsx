@@ -1075,6 +1075,11 @@ async function respond(
   request: Request,
   context: ServerContext,
   store: RequestStore,
+  /**
+   * Set when the page's shell has gone out already: the page's payload is
+   * handed here instead of answered.
+   */
+  deliver?: (payload: Payload) => void,
 ): Promise<Response> {
   const plan = context.route ?? null;
   const url = new URL(request.url);
@@ -1128,6 +1133,28 @@ async function respond(
     }
   }
   if (context.shell !== undefined) store.cacheSnapshot = new Map(context.shell.cache);
+  // A stored shell goes out before anything else is done for the request:
+  // its metadata, its modules and its payload follow behind it. An empty
+  // shell leaves nothing to send ahead, and the page answers as it would
+  // without one, its status included.
+  if (
+    deliver === undefined &&
+    context.shell !== undefined &&
+    context.shell.html !== '' &&
+    request.method === 'GET' &&
+    !wantsComponents
+  ) {
+    let handOver!: (payload: Payload) => void;
+    let handedOver = false;
+    const payload = new Promise<Payload>((resolve) => {
+      handOver = (rendered) => {
+        handedOver = true;
+        resolve(rendered);
+      };
+    });
+    const rest = respond(request, context, store, handOver);
+    return resumeStoredShell(context.shell, payload, rest, () => handedOver);
+  }
   const rendering: Rendering = {
     searchParams: store.shell
       ? hole()
@@ -1258,8 +1285,9 @@ async function respond(
     const middleware = unprerenderable(context, new URL(request.url).pathname) !== undefined;
     return buildShell(payload, middleware, await mayBlock(plan));
   }
-  if (context.shell !== undefined && request.method === 'GET') {
-    return resumeStoredShell(context.shell, payload);
+  if (deliver !== undefined) {
+    deliver(payload);
+    return new Response(null);
   }
   // Development renders every page per request; what would stop its shell
   // from being built shows in the overlay now rather than at `spark build`.
@@ -1452,18 +1480,39 @@ async function buildShell(
  * Answer a full load of a page with holes: its stored shell at once, then
  * what the request renders into the holes.
  */
-function resumeStoredShell(shell: StoredShell, payload: Payload): Response {
+function resumeStoredShell(
+  shell: StoredShell,
+  payload: Promise<Payload>,
+  /** The rest of the page's answer, settled once it has handed over its payload. */
+  rest: Promise<Response>,
+  handedOver: () => boolean,
+): Response {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
   let released = false;
   const resume = async (): Promise<void> => {
     try {
       await writer.write(encoder.encode(shell.html));
+      // What settles the rest after the payload is no longer the answer's.
+      const unanswered = rest.then(
+        () => {
+          if (handedOver()) return new Promise<never>(() => undefined);
+          throw new Error(
+            'the page answered without rendering, after its shell had gone out; what changes its answer must be in a hole',
+          );
+        },
+        (error: unknown) => {
+          if (!handedOver()) throw error;
+          reportServerError(error, 'the page failed after handing over its payload');
+          return new Promise<never>(() => undefined);
+        },
+      );
+      const handed = await Promise.race([payload, unanswered]);
       const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
       const resumed =
         shell.postponed === null
-          ? ssr.completeShell(renderPayload(payload))
-          : await ssr.resumeShell(renderPayload(payload), shell.postponed);
+          ? ssr.completeShell(renderPayload(handed))
+          : await ssr.resumeShell(renderPayload(handed), shell.postponed);
       writer.releaseLock();
       released = true;
       // Closes or aborts the response with the resumed stream.
