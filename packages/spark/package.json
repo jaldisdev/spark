@@ -95,7 +95,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@babel/core": "^7.29.19",
+    "@babel/core": "^8.1.7",
     "@rolldown/plugin-babel": "^0.3.2",
     "@vitejs/plugin-react": "^6.3.1",
     "@vitejs/plugin-rsc": "^0.5.41",
