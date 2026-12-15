@@ -19,7 +19,7 @@
 
 import { existsSync } from 'node:fs';
 
-import { expect, test } from './fixtures';
+import { expect, test } from '../fixtures';
 
 const started = new Date();
 

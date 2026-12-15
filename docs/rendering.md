@@ -188,6 +188,10 @@ have them per request. A cached function that never settles while the shell
 renders (because it waits for request data passed in) fails the build after
 50 seconds.
 
+`spark dev` renders every page per request, as before; beside each page
+load it builds the page's shell the way the build would, and shows in the
+error overlay what would fail or empty it.
+
 ## The root layout
 
 `src/app/layout.tsx` renders the document:

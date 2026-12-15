@@ -19,7 +19,7 @@
 
 import { existsSync } from 'node:fs';
 
-import { expect, test } from './fixtures';
+import { expect, test } from '../fixtures';
 
 const text = async (
   request: { get: (url: string) => Promise<{ text: () => Promise<string> }> },
