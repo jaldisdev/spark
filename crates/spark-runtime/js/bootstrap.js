@@ -263,8 +263,11 @@ core.setUnhandledPromiseRejectionHandler((_promise, reason) => {
   return true;
 });
 
-// The generated `spark:plugin/*` modules call Rust through these.
+// The generated `spark:plugin/*` modules call Rust through these. The
+// framework may wrap them, to keep commands out of what it renders once for
+// everyone.
 Object.defineProperty(globalThis, Symbol.for('spark.commands'), {
+  configurable: true,
   value: Object.freeze({
     invoke: async (plugin, command, parameters) =>
       JSON.parse(await op_spark_invoke(plugin, command, parameters, currentRequestId())),

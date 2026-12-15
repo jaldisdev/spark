@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import { expect, test } from '../fixtures';
 
@@ -43,4 +43,21 @@ test('a page that may wait for the request has an empty shell and still works', 
   await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3200' }]);
   await page.goto('/blocked');
   await expect(page.locator('#who')).toHaveText('ada');
+});
+
+test('uncached data is a hole in the shell, however fast it answers', async ({ request }) => {
+  const page = '.build/production/prerendered/pages/fresh/shell.json';
+  const shell = JSON.parse(readFileSync(page, 'utf8')) as { html: string };
+  expect(shell.html).toContain('kept-in-shell');
+  expect(shell.html).toContain('Fetching…');
+  expect(shell.html).not.toContain('fresh-from-fetch');
+  expect(shell.html).toContain('Counting…');
+  const manifest = JSON.parse(
+    readFileSync('.build/production/prerendered/manifest.json', 'utf8'),
+  ) as { path: string; revalidate?: number }[];
+  expect(manifest.find((stored) => stored.path === '/fresh')?.revalidate).toBe(60);
+
+  const html = await (await request.get('/fresh')).text();
+  expect(html).toContain('fresh-from-fetch');
+  expect(html).toMatch(/Visits <!-- -->\d+/);
 });
