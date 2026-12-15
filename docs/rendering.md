@@ -118,6 +118,76 @@ again, `MISS` rendered for this request because no stored copy could be used.
 Pages rendered for every request carry no such header. `cacheHeader: false` in
 `spark.config.ts` turns it off.
 
+## Static shells
+
+With `cacheComponents: true` in `spark.config.ts`, every page is prerendered,
+and what reads the request becomes a hole in it:
+
+```tsx
+// src/app/shop/page.tsx
+import { cookies } from '@jaldis/spark/headers';
+import { Suspense } from 'react';
+
+async function catalog() {
+  'use cache';
+  return db.products.findMany();
+}
+
+async function Basket() {
+  const jar = await cookies();
+  return <p>{jar.get('basket')?.value ?? 'Empty'}</p>;
+}
+
+export default async function Shop() {
+  return (
+    <main>
+      <ProductList products={await catalog()} />
+      <Suspense fallback={<p>Loading your basket…</p>}>
+        <Basket />
+      </Suspense>
+    </main>
+  );
+}
+```
+
+The build renders the page once, without a request: the catalog comes from
+its cached function, and `<Basket>` waits for cookies that never arrive, so
+its fallback goes into the page's static shell. Each request is answered
+with that shell at once; the server then renders what the holes need and
+streams it into place. The holes are what reads the request: `cookies()`,
+`headers()`, `searchParams`, `locals()`, `dimensions()`, `attributes()` and
+`connection()`, and uncached data that takes longer than the cached
+functions.
+
+- A page with no holes is stored whole and served from its file, as before,
+  unless JavaScript middleware applies to it: then it is resumed like any
+  shell, so the middleware runs.
+- Cached functions keep their results for the shell as it was built, so a
+  request renders the same values the shell shows. The shell is built again
+  when the shortest `revalidate` of what it cached passes, or a tag of it is
+  invalidated; the old one is served meanwhile.
+- `generateStaticParams` lists parameters to prerender and must list at least
+  one. Other values are rendered when first asked for, and kept from then on.
+- `export const prerender` and `export const revalidate` are build errors:
+  every page is prerendered, and `'use cache'` with `cacheLife` says how long
+  what it shows lasts.
+- A page's metadata cannot read the request.
+- Client navigations to a page with holes render its payload per request.
+
+What reads the request outside any `<Suspense>` leaves the shell empty: the
+whole page waits for each request, and `spark build` warns. Wrap it in
+`<Suspense>`, cache it, or `export const instant = false` from the page or a
+layout to say it may wait.
+
+The time and random values would be the same for every visitor if kept in
+a shell: `Date.now()`, `new Date()`, `Math.random()` and
+`crypto.randomUUID()` fail the build there. Call them in a `'use cache'`
+function to keep the value with the cached result, or after
+`await connection()` (from `@jaldis/spark/server`), inside `<Suspense>`, to
+have them per request. A cached function that never settles while the shell
+renders (because it waits for request data passed in) fails the build after
+50 seconds.
+
 ## The root layout
 
 `src/app/layout.tsx` renders the document:

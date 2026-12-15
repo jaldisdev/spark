@@ -38,26 +38,27 @@ The build evaluates the file, checks it (a mistake names the setting:
 and writes the result into the release, where the server checks it again. In
 `spark dev`, changing the file restarts the dev server.
 
-| Setting                            |                                                                                                                               |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `hosts`                            | Sites by host: `{ docs: ['docs.example.com'] }` serves `src/app/docs` there. See [routing](routing.md#hosts).                 |
-| `converters`                       | Custom converters: `pattern` (a regular expression in Rust syntax), `rank` (1–89, default 30), `type` (`text` or `integer`).  |
-| `environment`                      | Variables server JavaScript may read from `process.env`; values come from the server's environment at startup.                |
-| `redirects`, `rewrites`, `headers` | Below. A value or a function returning one, which may be async.                                                               |
-| `middleware`                       | The global middleware stack; see [middleware](middleware.md).                                                                 |
-| `kv`                               | `prefix` for every key, default `spark:`. Where the store is comes from the environment; see [data](data.md).                 |
-| `fetchCache`                       | `store` (`memory` or `kv`) and `maxMemoryBytes`; see [data](data.md).                                                         |
-| `server`                           | Defaults for `spark start`: `host`, `port`, `isolates`. Its options take precedence.                                          |
-| `serverHeader`                     | `false` leaves out `Server: spark`. On by default.                                                                            |
-| `cacheHeader`                      | `false` leaves out `spark-cache` on [prerendered pages](rendering.md#revalidation). On by default.                            |
-| `reactCompiler`                    | `true` compiles components with the React Compiler, cached in `.build/cache` so a build compiles only changed files.          |
-| `define`                           | Expressions replaced in the code as it is built: `{ API_URL: '…', 'process.env.REGION': 'eu' }`; values are written as JSON.  |
-| `vite`                             | Vite settings for what Spark does not cover, such as `plugins` for other file types; merged into Spark's own.                 |
-| `reactStrictMode`                  | `false` runs the browser's React tree outside `<StrictMode>`. On by default; it only acts in development.                     |
-| `dev`                              | `restartOn`: files or directories whose changes restart the server in `spark dev`; see [the CLI](cli.md#spark-dev).           |
-| `actions`                          | `maxBodyBytes` (default 1 MiB) and `allowedOrigins`; see [actions](actions.md#limits).                                        |
-| `basePath`                         | A path to serve the application under, such as `/docs`. Below.                                                                |
-| `cacheLife`                        | Profiles for `cacheLife()`: `{ blog: { stale: 60, revalidate: 900, expire: 86_400 } }`; see [data](data.md#cached-functions). |
+| Setting                            |                                                                                                                                     |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `hosts`                            | Sites by host: `{ docs: ['docs.example.com'] }` serves `src/app/docs` there. See [routing](routing.md#hosts).                       |
+| `converters`                       | Custom converters: `pattern` (a regular expression in Rust syntax), `rank` (1–89, default 30), `type` (`text` or `integer`).        |
+| `environment`                      | Variables server JavaScript may read from `process.env`; values come from the server's environment at startup.                      |
+| `redirects`, `rewrites`, `headers` | Below. A value or a function returning one, which may be async.                                                                     |
+| `middleware`                       | The global middleware stack; see [middleware](middleware.md).                                                                       |
+| `kv`                               | `prefix` for every key, default `spark:`. Where the store is comes from the environment; see [data](data.md).                       |
+| `fetchCache`                       | `store` (`memory` or `kv`) and `maxMemoryBytes`; see [data](data.md).                                                               |
+| `server`                           | Defaults for `spark start`: `host`, `port`, `isolates`. Its options take precedence.                                                |
+| `serverHeader`                     | `false` leaves out `Server: spark`. On by default.                                                                                  |
+| `cacheHeader`                      | `false` leaves out `spark-cache` on [prerendered pages](rendering.md#revalidation). On by default.                                  |
+| `reactCompiler`                    | `true` compiles components with the React Compiler, cached in `.build/cache` so a build compiles only changed files.                |
+| `define`                           | Expressions replaced in the code as it is built: `{ API_URL: '…', 'process.env.REGION': 'eu' }`; values are written as JSON.        |
+| `vite`                             | Vite settings for what Spark does not cover, such as `plugins` for other file types; merged into Spark's own.                       |
+| `reactStrictMode`                  | `false` runs the browser's React tree outside `<StrictMode>`. On by default; it only acts in development.                           |
+| `dev`                              | `restartOn`: files or directories whose changes restart the server in `spark dev`; see [the CLI](cli.md#spark-dev).                 |
+| `actions`                          | `maxBodyBytes` (default 1 MiB) and `allowedOrigins`; see [actions](actions.md#limits).                                              |
+| `basePath`                         | A path to serve the application under, such as `/docs`. Below.                                                                      |
+| `cacheLife`                        | Profiles for `cacheLife()`: `{ blog: { stale: 60, revalidate: 900, expire: 86_400 } }`; see [data](data.md#cached-functions).       |
+| `cacheComponents`                  | `true` prerenders every page as a static shell, with holes for what reads the request; see [rendering](rendering.md#static-shells). |
 
 Spark brings React's Vite plugin and takes module aliases from `paths` in
 `tsconfig.json`, so an application needs no `vite.config.ts`. One that has
