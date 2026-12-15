@@ -56,6 +56,8 @@ const PAYLOAD: &str = "index.rsc";
 const SHELL: &str = "shell.json";
 /// Marks a prerendering answer that is a shell rather than a whole page.
 const SHELL_HEADER: &str = "spark-prerender-shell";
+/// Asks for the shell every URL of a route shares, its parameters left holes.
+const ROUTE_SHELL_HEADER: &str = "spark-route-shell";
 const COMPONENT_TYPE: &str = "text/x-component";
 /// What the server answers prerender targets on, while prerendering.
 const TARGETS: &str = "/__spark/prerender";
@@ -92,6 +94,10 @@ struct Stored {
     /// a whole page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shell: bool,
+    /// For the shell every URL of a route shares: the URL it is rendered at.
+    /// `path` is then the route's pattern, never a URL a request has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sample: Option<String>,
 }
 
 /// A page the application asks to prerender.
@@ -100,6 +106,9 @@ struct Target {
     path: String,
     #[serde(default)]
     host: Option<String>,
+    /// For the shell every URL of this route shares, rendered at `path`.
+    #[serde(default)]
+    route: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -243,7 +252,30 @@ impl Prerendered {
 
     /// Whether a page is stored under `key`.
     pub(crate) fn has(&self, key: &PageKey) -> bool {
-        self.pages().contains_key(key)
+        self.pages()
+            .get(key)
+            .is_some_and(|page| page.stored.sample.is_none())
+    }
+
+    /// The shell every URL of the route `pattern` shares, for a value that
+    /// has no page of its own yet, and whether it is stale.
+    pub(crate) fn route_shell(
+        &self,
+        host: Option<String>,
+        pattern: &str,
+    ) -> Option<(PageKey, Arc<serde_json::Value>, bool)> {
+        let key = PageKey {
+            host,
+            path: pattern.to_owned(),
+        };
+        let pages = self.pages();
+        let page = pages
+            .get(&key)
+            .filter(|page| page.stored.sample.is_some())?;
+        let shell = page.shell.clone()?;
+        let stale = self.is_stale(page);
+        drop(pages);
+        Some((key, shell, stale))
     }
 
     /// The key a page for `request` is stored under, whether or not it is.
@@ -314,7 +346,7 @@ impl Prerendered {
     /// it is stale. A stale shell is still used while it is rendered again.
     pub(crate) fn shell(&self, key: &PageKey) -> Option<(Arc<serde_json::Value>, bool)> {
         let pages = self.pages();
-        let page = pages.get(key)?;
+        let page = pages.get(key).filter(|page| page.stored.sample.is_none())?;
         let shell = page.shell.clone()?;
         Some((shell, self.is_stale(page)))
     }
@@ -362,6 +394,7 @@ impl Prerendered {
                 revalidate: None,
                 stale: None,
                 shell: false,
+                sample: None,
             });
         // Versions as they are before rendering: an invalidation arriving
         // meanwhile must leave the new page stale.
@@ -370,10 +403,18 @@ impl Prerendered {
         let mut reported = None;
         for (name, accept) in [(HTML, "text/html"), (PAYLOAD, COMPONENT_TYPE)] {
             let mut request = http::Request::new(RequestBody::Empty);
-            *request.uri_mut() = key
-                .path
+            // A route's shared shell is rendered at the URL it was built at.
+            *request.uri_mut() = previous
+                .sample
+                .as_deref()
+                .unwrap_or(&key.path)
                 .parse()
                 .map_err(|error: http::uri::InvalidUri| PrerenderError::Body(error.to_string()))?;
+            if previous.sample.is_some() {
+                request
+                    .headers_mut()
+                    .insert(ROUTE_SHELL_HEADER, HeaderValue::from_static("1"));
+            }
             let host = key.host.as_deref().unwrap_or("localhost");
             if let Ok(value) = HeaderValue::from_str(host) {
                 request.headers_mut().insert(header::HOST, value);
@@ -484,6 +525,7 @@ fn reported_by(headers: &http::HeaderMap, previous: &Stored) -> Stored {
         revalidate: number(REVALIDATE_HEADER),
         stale: number(STALE_HEADER),
         shell: previous.shell,
+        sample: previous.sample.clone(),
     }
 }
 
@@ -568,6 +610,7 @@ pub async fn render_all(
             revalidate: None,
             stale: None,
             shell: false,
+            sample: None,
         };
         // Under a base path, the root is the base path itself: with its slash,
         // it would be redirected there.
@@ -576,6 +619,42 @@ pub async fn render_all(
         } else {
             format!("{origin}{base_path}{}", target.path)
         };
+        if let Some(route) = &target.route {
+            let mut request = client
+                .get(&url)
+                .header(header::ACCEPT, "text/html")
+                .header(ROUTE_SHELL_HEADER, "1");
+            if let Some(host) = &target.host {
+                request = request.header(header::HOST, host);
+            }
+            let response = request.send().await?;
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body = response.bytes().await?;
+            if status == http::StatusCode::OK && headers.contains_key(SHELL_HEADER) {
+                let stored = reported_by(
+                    &headers,
+                    &Stored {
+                        path: route.clone(),
+                        shell: true,
+                        sample: Some(target.path.clone()),
+                        ..stored
+                    },
+                );
+                let files = page_directory(directory, target.host.as_deref(), route);
+                std::fs::create_dir_all(&files).map_err(io(&files))?;
+                let file = files.join(SHELL);
+                std::fs::write(&file, &body).map_err(io(&file))?;
+                manifest.push(stored);
+            } else if status != http::StatusCode::NO_CONTENT {
+                tracing::warn!(
+                    route,
+                    %status,
+                    "the shell the URLs of a route share could not be rendered; values not listed render whole"
+                );
+            }
+            continue;
+        }
         for (name, accept) in [(HTML, "text/html"), (PAYLOAD, COMPONENT_TYPE)] {
             let mut request = client.get(&url).header(header::ACCEPT, accept);
             if let Some(host) = &target.host {
@@ -686,6 +765,7 @@ mod tests {
                 revalidate: None,
                 stale: None,
                 shell: false,
+                sample: None,
             },
             Stored {
                 path: "/".to_owned(),
@@ -694,6 +774,7 @@ mod tests {
                 revalidate: Some(3600),
                 stale: None,
                 shell: false,
+                sample: None,
             },
         ];
         for page in &stored {

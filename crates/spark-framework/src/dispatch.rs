@@ -843,6 +843,19 @@ impl Application {
                 && request.method() == http::Method::GET
                 && full_load
             {
+                // Until it has a page of its own, a value the build did not
+                // list is answered with the shell its route's URLs share.
+                if let Some(pattern) = route_pattern(plan)
+                    && let Some((route_key, stored, stale)) = prerendered.route_shell(
+                        plan.host.is_some().then(|| host_of(&request)).flatten(),
+                        &pattern,
+                    )
+                {
+                    shell = Some((stored, "MISS"));
+                    if stale {
+                        self.render_again(prerendered, route_key);
+                    }
+                }
                 unstored = Some(key);
             }
         }

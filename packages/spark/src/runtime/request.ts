@@ -79,6 +79,16 @@ export type RequestStore = {
   shellProblems: string[];
   /** Set while a shell's metadata resolves: its head is static, so the request is refused. */
   shellMetadata: boolean;
+  /**
+   * Set while rendering the shell every URL of a route shares: its
+   * parameters are holes too.
+   */
+  genericShell: boolean;
+  /**
+   * Set while rendering for or from the shell every URL of a route shares:
+   * segments are keyed without their parameter values, as in that shell.
+   */
+  routeShell: boolean;
   /** In development, the check of the page's static shell, running beside its render. */
   shellCheck: Promise<void> | undefined;
 };
@@ -135,6 +145,8 @@ export function createRequestStore(
     shellProblems: [],
     shellMetadata: false,
     shellCheck: undefined,
+    genericShell: false,
+    routeShell: false,
   };
 }
 

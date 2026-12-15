@@ -214,6 +214,13 @@ function guard(
 }
 
 function paramsOf(node: PlanNode): Promise<Params> {
+  const store = requestStorage.getStore();
+  if (store?.genericShell === true) {
+    // The head is shared by every URL of the route: it cannot use them.
+    return store.shellMetadata
+      ? refused<Params>('params', 'the shell every URL of a route shares')
+      : hole();
+  }
   return Promise.resolve(Object.fromEntries(node.params));
 }
 
@@ -291,6 +298,9 @@ async function buildSegment(
 ): Promise<SegmentPayload> {
   const key = segmentKey(node);
   const outlets: Record<string, OutletPayload> = {};
+  const routeShell = requestStorage.getStore()?.routeShell === true;
+  const shellKey = (suffix: string): { shellKey?: string } =>
+    routeShell ? { shellKey: `${node.directory}${suffix}` } : {};
 
   if (node.leaf === 'page') {
     const Page = await component(node.files.page);
@@ -300,6 +310,7 @@ async function buildSegment(
         // Pages are rendered on every request, so their key never matches
         // and they are never reused.
         key: `${key}|page`,
+        ...shellKey('|page'),
         element:
           Page === undefined
             ? null
@@ -337,8 +348,8 @@ async function buildSegment(
   // A layout the client shows for the same segment is not rendered again.
   const value = node.segment === '' ? {} : { value: node.segment };
   if (client !== undefined && client.key === key && !rendering.refresh)
-    return { key, ...value, outlets };
-  return { key, ...value, element: await levelElement(node), outlets };
+    return { key, ...shellKey(''), ...value, outlets };
+  return { key, ...shellKey(''), ...value, element: await levelElement(node), outlets };
 }
 
 async function buildOutlet(
@@ -846,17 +857,24 @@ async function prerendered(
  * page awaits it.
  */
 function refusedSearchParams(file: string): Promise<SearchParams> {
+  return refused(
+    'searchParams',
+    `${file}, which is prerendered: it is rendered once, for every visitor`,
+  );
+}
+
+/**
+ * What `name` gives where it cannot be known: a thenable rather than a
+ * rejected promise, so nothing is reported unless it is awaited.
+ */
+function refused<T>(name: string, where: string): Promise<T> {
   const refusal = {
     then(_resolve: unknown, reject?: (reason: Error) => void) {
-      reject?.(
-        new Error(
-          `searchParams vary per request, but ${file} is prerendered: it is rendered once, for every visitor`,
-        ),
-      );
+      reject?.(new Error(`${name} vary per request, but are read by ${where}`));
     },
   };
   // Pages only ever await it, which needs nothing but `then`.
-  return refusal as unknown as Promise<SearchParams>;
+  return refusal as unknown as Promise<T>;
 }
 
 /** Where `spark build` asks for the pages to prerender. */
@@ -871,8 +889,14 @@ function pagePattern(file: string): string {
   return `/${directories.filter((part) => !/^\(.*\)$/.test(part)).join('/')}`;
 }
 
-/** A page to prerender: its path, and the host it is for in a host's tree. */
-type PrerenderTarget = { path: string; host?: string };
+/**
+ * A page to prerender: its path, and the host it is for in a host's tree.
+ * With `route`, the shell every URL of that route shares, rendered at `path`.
+ */
+type PrerenderTarget = { path: string; host?: string; route?: string };
+
+/** Marks the prerender request for the shell every URL of a route shares. */
+const ROUTE_SHELL_HEADER = 'spark-route-shell';
 
 /** The URLs of every page that exports `prerender = true`. */
 async function prerenderTargets(): Promise<PrerenderTarget[]> {
@@ -924,6 +948,16 @@ async function prerenderTargets(): Promise<PrerenderTarget[]> {
       // `href` checks that every parameter is there.
       add(href(pattern as never, params as never));
     }
+    // Values not listed get the route's shell, its parameters left holes;
+    // it is rendered at a URL that is known to resolve to the route.
+    if (CACHE_COMPONENTS) {
+      const path = href(pattern as never, listed[0] as never);
+      for (const host of names) {
+        targets.push(
+          host === undefined ? { path, route: pattern } : { path, host, route: pattern },
+        );
+      }
+    }
   }
   return targets;
 }
@@ -960,6 +994,7 @@ async function prerenderRequest(request: Request, context: ServerContext): Promi
   // may sit behind middleware, which the build leaves out.
   if (isShellPage(context.route)) {
     store.shell = true;
+    store.genericShell = request.headers.has(ROUTE_SHELL_HEADER);
   } else {
     const reason = unprerenderable(context, path);
     if (reason !== undefined) return new Response(reason, { status: 500 });
@@ -1088,6 +1123,7 @@ async function respond(
     pathname: url.pathname,
     search: url.search,
     params: Object.fromEntries(plan?.params ?? []),
+    ...(store.shell ? { shell: store.genericShell ? ('route' as const) : ('page' as const) } : {}),
   };
   const wantsComponents = request.headers.get('accept')?.includes(COMPONENT_TYPE) === true;
 
@@ -1133,6 +1169,7 @@ async function respond(
     }
   }
   if (context.shell !== undefined) store.cacheSnapshot = new Map(context.shell.cache);
+  store.routeShell = store.genericShell || context.shell?.route === true;
   // A stored shell goes out before anything else is done for the request:
   // its metadata, its modules and its payload follow behind it. An empty
   // shell leaves nothing to send ahead, and the page answers as it would
@@ -1204,7 +1241,9 @@ async function respond(
         interrupt: interruptOf(error.reason),
         error: error.reason,
       };
-      if (failure.interrupt === undefined)
+      // Metadata that reads the parameters only means a route's shared
+      // shell is not kept: nothing to report.
+      if (failure.interrupt === undefined && !store.genericShell)
         reportServerError(failure.error, 'generateMetadata failed');
       if (!wantsComponents) {
         // Rendered all the same: a layout above may still interrupt (send a
@@ -1456,15 +1495,22 @@ async function buildShell(
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const shell = await ssr.prerenderShell(prelude);
   if (store.shellProblems.length > 0) throw new Error(store.shellProblems.join('\n'));
-  if (shell.prelude.length === 0 && !mayWait) {
+  if (shell.prelude.length === 0 && !mayWait && !store.genericShell) {
     const message = `${new URL(store.request.url).pathname} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request. Wrap it in <Suspense>, cache it with 'use cache', or export const instant = false to say the page may wait.`;
     if (import.meta.env.DEV) reportServerError(new Error(message), 'static shell');
     // `spark build` lists lines with this prefix as warnings.
     else console.warn(`spark: warning: ${message}`);
   }
-  // A page without holes is kept whole, unless JavaScript middleware must
-  // run for it on every request.
-  if (shell.postponed === null && !middleware) return htmlResponse(await renderHtml(payload), 200);
+  // A route's shell is kept only if it shows something and its metadata does
+  // not depend on the parameters; otherwise unlisted values render whole.
+  if (store.genericShell) {
+    const failed = (failures.getStore() ?? []).length > 0;
+    if (shell.prelude.length === 0 || failed) return new Response(null, { status: 204 });
+  } else if (shell.postponed === null && !middleware) {
+    // A page without holes is kept whole, unless JavaScript middleware must
+    // run for it on every request.
+    return htmlResponse(await renderHtml(payload), 200);
+  }
   let html = decoder.decode(shell.prelude);
   // The resumed rest ends the document.
   if (html.endsWith(DOCUMENT_END)) html = html.slice(0, -DOCUMENT_END.length);
@@ -1472,6 +1518,7 @@ async function buildShell(
     html,
     postponed: shell.postponed,
     cache: [...store.cacheSnapshot],
+    ...(store.genericShell ? { route: true } : {}),
   };
   return Response.json(stored, { headers: { 'spark-prerender-shell': '1' } });
 }

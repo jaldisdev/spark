@@ -167,7 +167,13 @@ functions.
   when the shortest `revalidate` of what it cached passes, or a tag of it is
   invalidated; the old one is served meanwhile.
 - `generateStaticParams` lists parameters to prerender and must list at least
-  one. Other values are rendered when first asked for, and kept from then on.
+  one. Other values are kept once first asked for. Until then they get the
+  shell every URL of the route shares, its parameters holes like the
+  request, if it shows something and the page's metadata does not read the
+  parameters; otherwise their first request renders whole.
+- In a shell, `useSearchParams()` waits for the request, and in a route's
+  shared shell `useParams()`, `usePathname()` and the layout segment hooks
+  do too: put what uses them inside `<Suspense>`.
 - `export const prerender` and `export const revalidate` are build errors:
   every page is prerendered, and `'use cache'` with `cacheLife` says how long
   what it shows lasts.

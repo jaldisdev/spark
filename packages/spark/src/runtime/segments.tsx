@@ -123,7 +123,9 @@ function OutletContent({ outlet }: { outlet: OutletPayload | undefined }): React
     case 'segment':
       // Keyed by segment, so moving to a different page or parameter value
       // starts that subtree afresh while unchanged ones keep their state.
-      return <Segment key={outlet.segment.key} segment={outlet.segment} />;
+      return (
+        <Segment key={outlet.segment.shellKey ?? outlet.segment.key} segment={outlet.segment} />
+      );
     case 'default':
       return <Fragment key={outlet.key}>{outlet.element}</Fragment>;
     default:

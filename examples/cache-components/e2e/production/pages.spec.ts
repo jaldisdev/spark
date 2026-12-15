@@ -59,17 +59,19 @@ test('listed parameters are prerendered at build time, others when asked for', a
 test('a page whose parameters were not listed is kept after its first request', async ({
   request,
 }) => {
-  const first = await request.get('/posts/later');
+  // New on every run: pages stored while serving outlive the server.
+  const slug = `later-${String(Date.now())}`;
+  const first = await request.get(`/posts/${slug}`);
   expect(first.headers()['spark-cache']).toBeUndefined();
   const text = await first.text();
-  expect(text).toContain('The post called later');
+  expect(text).toContain(`The post called ${slug}`);
   // Stored in the background: later requests get it from the file.
   await expect
-    .poll(async () => (await request.get('/posts/later')).headers()['spark-cache'], {
+    .poll(async () => (await request.get(`/posts/${slug}`)).headers()['spark-cache'], {
       timeout: 5000,
     })
     .toBe('HIT');
-  expect(kept('/posts/later', 'index.html')).toBe(true);
+  expect(kept(`/posts/${slug}`, 'index.html')).toBe(true);
 });
 
 test('a page that was not found is not kept', async ({ request }) => {

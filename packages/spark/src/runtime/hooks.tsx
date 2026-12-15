@@ -22,7 +22,7 @@
 // The navigation hooks. They answer the same during server rendering and in
 // the browser, from the location every payload carries.
 
-import { useContext, useMemo } from 'react';
+import { use, useContext, useMemo } from 'react';
 
 import type { ParamValue, RouteParams, RoutePattern, SlotName } from '../routes.js';
 import type { PageLocation } from './payload.js';
@@ -80,6 +80,15 @@ function useLocation(hook: string): PageLocation {
   return location;
 }
 
+// What a static shell cannot know never comes while it renders: the
+// component reading it waits, which leaves it a hole each request fills.
+const NEVER = new Promise<never>(() => undefined);
+
+/** Wait forever in a shell that does not know the URL's `part`. */
+function useKnown(location: PageLocation, part: 'query' | 'path'): void {
+  if (location.shell === 'route' || (part === 'query' && location.shell === 'page')) use(NEVER);
+}
+
 export function useRouter(): Router {
   const enclosing = useEnclosingSlots();
   return useMemo(
@@ -97,12 +106,16 @@ export function useRouter(): Router {
 
 /** The path of the page on screen, without query or fragment. */
 export function usePathname(): string {
-  return useLocation('usePathname()').pathname;
+  const location = useLocation('usePathname()');
+  useKnown(location, 'path');
+  return location.pathname;
 }
 
 /** The query of the page on screen. Read-only: navigate to change it. */
 export function useSearchParams(): URLSearchParams {
-  const { search } = useLocation('useSearchParams()');
+  const location = useLocation('useSearchParams()');
+  useKnown(location, 'query');
+  const { search } = location;
   return useMemo(() => new URLSearchParams(search), [search]);
 }
 
@@ -115,9 +128,11 @@ export function useSearchParams(): URLSearchParams {
 export function useParams<
   Route extends RoutePattern | Record<string, ParamValue | undefined> = RoutePattern,
 >(): Route extends string ? RouteParams<Route> : Route {
+  const location = useLocation('useParams()');
+  useKnown(location, 'path');
   // The location holds the parameters of whichever route matched; the type
   // argument is the caller's word for which that is.
-  return useLocation('useParams()').params as Route extends string ? RouteParams<Route> : Route;
+  return location.params as Route extends string ? RouteParams<Route> : Route;
 }
 
 /**
@@ -126,10 +141,12 @@ export function useParams<
  * `children`.
  */
 export function useSelectedLayoutSegments(parallelRoutesKey = 'children'): string[] {
+  useKnown(useLocation('useSelectedLayoutSegments()'), 'path');
   return useSegmentsBelow(parallelRoutesKey);
 }
 
 /** The first segment below the layout this is called in, or `null`. */
 export function useSelectedLayoutSegment(parallelRoutesKey = 'children'): string | null {
+  useKnown(useLocation('useSelectedLayoutSegment()'), 'path');
   return useSegmentsBelow(parallelRoutesKey)[0] ?? null;
 }
