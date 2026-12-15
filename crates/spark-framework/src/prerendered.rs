@@ -123,6 +123,9 @@ pub(crate) struct Prerendered {
     files: StaticAssets,
     pages: Mutex<HashMap<PageKey, Page>>,
     regenerating: Mutex<HashSet<PageKey>>,
+    /// Held while the manifest is written, so two writers cannot leave out
+    /// each other's page.
+    manifest: Mutex<()>,
     invalidations: Arc<Invalidations>,
 }
 
@@ -229,6 +232,7 @@ impl Prerendered {
             files,
             pages: Mutex::new(pages),
             regenerating: Mutex::new(HashSet::new()),
+            manifest: Mutex::new(()),
             invalidations,
         }))
     }
@@ -435,12 +439,27 @@ impl Prerendered {
                 shell,
             },
         );
+        self.write_manifest()?;
         tracing::info!(
             path = key.path,
             host = key.host,
             "rendered a prerendered page again"
         );
         Ok(())
+    }
+
+    /// Record every stored page in the manifest, so a restart finds the pages
+    /// stored or rendered again since the build.
+    fn write_manifest(&self) -> Result<(), PrerenderError> {
+        let _writing = self.manifest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stored: Vec<Stored> = self
+            .pages()
+            .values()
+            .map(|page| page.stored.clone())
+            .collect();
+        stored.sort_by(|left, right| (&left.host, &left.path).cmp(&(&right.host, &right.path)));
+        let text = serde_json::to_vec_pretty(&stored).map_err(PrerenderError::Targets)?;
+        write_atomically(&self.root.join(MANIFEST), &text)
     }
 }
 
@@ -619,6 +638,41 @@ mod tests {
         let mut request = http::Request::new(RequestBody::Empty);
         *request.uri_mut() = path.parse().expect("a path");
         request
+    }
+
+    #[tokio::test]
+    async fn a_page_stored_while_serving_is_still_there_after_a_restart() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let invalidations = Invalidations::start(spark_kv::Kv::memory())
+            .await
+            .expect("started");
+        let prerendered = Prerendered::load(directory.path(), Arc::clone(&invalidations), true)
+            .expect("loaded")
+            .expect("an empty set");
+        let key = prerendered
+            .key_for(&get("/posts/later"), None)
+            .expect("a key");
+        assert!(!prerendered.has(&key));
+        prerendered
+            .regenerate(key.clone(), |request| async move {
+                let body = if request
+                    .headers()
+                    .get(header::ACCEPT)
+                    .is_some_and(|accept| accept.as_bytes() == COMPONENT_TYPE.as_bytes())
+                {
+                    "payload"
+                } else {
+                    "<p>later</p>"
+                };
+                crate::http::text(http::StatusCode::OK, body)
+            })
+            .await;
+        assert!(prerendered.has(&key));
+
+        let restarted = Prerendered::load(directory.path(), invalidations, false)
+            .expect("loaded")
+            .expect("pages");
+        assert!(restarted.has(&key));
     }
 
     #[tokio::test]
