@@ -79,6 +79,7 @@ import {
   withCookies,
   type RequestStore,
 } from './request.js';
+import { DefaultError, DefaultErrorDocument } from './default-error.js';
 import { Boundary, Outlet, type ErrorProps } from './segments.js';
 
 installDataCache();
@@ -493,22 +494,6 @@ function boundaryFile(interrupt: Interrupt | undefined): FileKind {
   return 'error';
 }
 
-const REASONS: Record<number, string> = {
-  401: 'You need to sign in to see this page.',
-  403: 'You may not see this page.',
-  404: 'This page could not be found.',
-  500: 'Something went wrong.',
-};
-
-function plainError(status: number, message: string | undefined): ReactNode {
-  return (
-    <main>
-      <h1>{status}</h1>
-      <p>{message ?? REASONS[status] ?? 'The request could not be answered.'}</p>
-    </main>
-  );
-}
-
 function statusOf(failure: Pick<Failure, 'interrupt'>): number {
   return failure.interrupt?.kind === 'http' ? failure.interrupt.status : 500;
 }
@@ -538,7 +523,11 @@ async function replacementFor(root: PlanNode, failure: Failure): Promise<Replace
   }
   const top = candidates[0];
   if (top === undefined) return undefined;
-  return { owner: segmentKey(top.node), outlet: top.outlet, element: plainError(status, message) };
+  return {
+    owner: segmentKey(top.node),
+    outlet: top.outlet,
+    element: <DefaultError status={status} message={message} />,
+  };
 }
 
 /** The layouts and the page along the `children` path, whose metadata merges. */
@@ -787,17 +776,16 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
 
   if (failure.part === 'layout' && failure.key === segmentKey(root)) {
     const GlobalError = await component(root.files['global-error']);
-    if (GlobalError === undefined) {
-      return htmlResponse(
-        `<!DOCTYPE html><html><body><h1>${String(status)}</h1></body></html>`,
-        status,
-      );
-    }
     const message = failure.interrupt?.kind === 'http' ? failure.interrupt.message : undefined;
     const payload: Payload = {
       root: {
         key: 'global-error',
-        element: <GlobalError status={status} message={message} />,
+        element:
+          GlobalError === undefined ? (
+            <DefaultErrorDocument status={status} message={message} />
+          ) : (
+            <GlobalError status={status} message={message} />
+          ),
         outlets: {},
       },
     };
@@ -1650,14 +1638,7 @@ export async function renderStaticError(status: number, tree = ''): Promise<stri
   const GlobalError = await component(root.files['global-error']);
   const element =
     GlobalError === undefined ? (
-      <html lang="en">
-        <body>
-          {plainError(
-            status,
-            status === 503 ? 'The service is unavailable. Please try again shortly.' : undefined,
-          )}
-        </body>
-      </html>
+      <DefaultErrorDocument status={status} message={undefined} />
     ) : (
       <GlobalError status={status} message={undefined} />
     );
