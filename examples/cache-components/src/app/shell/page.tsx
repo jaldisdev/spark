@@ -23,10 +23,6 @@ import { Suspense } from 'react';
 
 import { Counter } from './counter';
 
-// Kept as a static shell by the build; each request resumes it with what
-// reads the request.
-export const unstable_shell = true;
-
 // eslint-disable-next-line @typescript-eslint/require-await -- 'use cache' functions must be async
 async function edition(): Promise<string> {
   'use cache';

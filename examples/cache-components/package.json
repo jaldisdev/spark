@@ -1,0 +1,26 @@
+{
+  "name": "@jaldis/spark-example-cache-components",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "cargo build -p spark-framework --bin spark",
+    "dev": "SPARK_BINARY=../../target/debug/spark spark dev",
+    "build": "SPARK_BINARY=../../target/debug/spark spark build",
+    "start": "SPARK_BINARY=../../target/debug/spark spark start",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@jaldis/spark": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.2"
+  }
+}

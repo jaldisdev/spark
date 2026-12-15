@@ -233,6 +233,14 @@ export type SparkConfig = {
    */
   cacheLife?: Record<string, Partial<CacheLifetime>>;
   /**
+   * Prerender every page as a static shell: what does not read the request
+   * is rendered once, by the build, and what does is a hole each request
+   * fills in, behind a `<Suspense>` boundary. Pages then cache with
+   * `'use cache'` and `cacheLife` instead of `export const prerender` and
+   * `export const revalidate`. Defaults to `false`.
+   */
+  cacheComponents?: boolean;
+  /**
    * A path the application is served under, such as `/docs`. Paths in the
    * application (links, redirects, rewrites, `router.push`) leave it out;
    * Spark adds it to the URLs it sends to the browser.
@@ -346,6 +354,7 @@ export type ResolvedConfig = {
     vite: UserConfig;
     /** Every profile `cacheLife()` can name, built-in ones included. */
     cacheLife: Record<string, WrittenCacheLifetime>;
+    cacheComponents: boolean;
   };
   server: ServerConfig;
 };
@@ -990,6 +999,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'actions',
     'basePath',
     'cacheLife',
+    'cacheComponents',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
@@ -1000,6 +1010,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       define: definitions(config['define']),
       vite: viteSettings(config['vite']),
       cacheLife: cacheProfiles(config['cacheLife']),
+      cacheComponents: flag(config['cacheComponents'], 'cacheComponents', false),
     },
     server: {
       hosts: hosts(config['hosts']),

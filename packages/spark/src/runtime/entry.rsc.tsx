@@ -875,7 +875,17 @@ async function prerenderTargets(): Promise<PrerenderTarget[]> {
     // A parallel route's page shows inside another page, never on its own.
     if (file.split('/').some((part) => part.startsWith('@'))) continue;
     const module = await load(file);
-    if (module?.['prerender'] !== true && module?.['unstable_shell'] !== true) continue;
+    if (CACHE_COMPONENTS) {
+      for (const removed of ['prerender', 'revalidate']) {
+        if (module?.[removed] !== undefined) {
+          throw new Error(
+            `${file} exports ${removed}, which cacheComponents replaces: every page is prerendered, and what it caches says how long it lasts with 'use cache' and cacheLife()`,
+          );
+        }
+      }
+    } else if (module?.['prerender'] !== true) {
+      continue;
+    }
     // A page of a host's tree is rendered for each of the tree's hosts.
     const names: Array<string | undefined> = hosts[file.slice(0, file.indexOf('/'))] ?? [undefined];
     const add = (path: string): void => {
@@ -886,8 +896,10 @@ async function prerenderTargets(): Promise<PrerenderTarget[]> {
       add(pattern);
       continue;
     }
-    const generate = module['generateStaticParams'];
+    const generate = module?.['generateStaticParams'];
     if (typeof generate !== 'function') {
+      // Rendered per request, as parameters come.
+      if (CACHE_COMPONENTS) continue;
       throw new Error(
         `${file} is prerendered, and its path has parameters: export generateStaticParams() to list them`,
       );
@@ -895,6 +907,11 @@ async function prerenderTargets(): Promise<PrerenderTarget[]> {
     const listed: unknown = await (generate as () => unknown)();
     if (!Array.isArray(listed)) {
       throw new Error(`generateStaticParams() of ${file} must return a list of parameter objects`);
+    }
+    if (CACHE_COMPONENTS && listed.length === 0) {
+      throw new Error(
+        `generateStaticParams() of ${file} returned no parameters; with cacheComponents it must list at least one, so the page's shell can be checked when building`,
+      );
     }
     for (const params of listed) {
       // `href` checks that every parameter is there.
@@ -914,11 +931,18 @@ function unprerenderable(context: ServerContext, path: string): string | undefin
   return `${path} is prerendered, but middleware applies to it (${middleware.join(', ')}). Prerendered pages are served without running JavaScript middleware: remove \`export const prerender\` or exclude the path from the middleware.`;
 }
 
+declare const __SPARK_CACHE_COMPONENTS__: boolean | undefined;
+
+/**
+ * Whether every page is prerendered as a static shell (`cacheComponents`).
+ * Not defined where the bundle was not built by Spark's plugin.
+ */
+const CACHE_COMPONENTS =
+  typeof __SPARK_CACHE_COMPONENTS__ !== 'undefined' && __SPARK_CACHE_COMPONENTS__;
+
 /** Whether the page a plan leads to is kept as a static shell. */
-async function isShellPage(plan: Plan | null | undefined): Promise<boolean> {
-  const leaf = plan === null || plan === undefined ? undefined : leafFile(plan.root);
-  if (leaf === undefined || plan?.leaf === 'route') return false;
-  return (await load(leaf))?.['unstable_shell'] === true;
+function isShellPage(plan: Plan | null | undefined): boolean {
+  return CACHE_COMPONENTS && plan !== null && plan !== undefined && plan.leaf !== 'route';
 }
 
 async function prerenderRequest(request: Request, context: ServerContext): Promise<Response> {
@@ -927,7 +951,7 @@ async function prerenderRequest(request: Request, context: ServerContext): Promi
   const store = createRequestStore(request, context.dimensions, context.attributes);
   // A shell is resumed per request, through the page's middleware then: it
   // may sit behind middleware, which the build leaves out.
-  if (await isShellPage(context.route)) {
+  if (isShellPage(context.route)) {
     store.shell = true;
   } else {
     const reason = unprerenderable(context, path);
@@ -1215,7 +1239,12 @@ async function respond(
     formState: outcome.formState,
     ...(slotsOpen === undefined ? {} : { dismiss: slotsOpen.dismiss }),
   };
-  if (store.shell) return buildShell(payload, leaf);
+  if (store.shell) {
+    // Only middleware that leaves prerendered pages alone lets a page without
+    // holes be served from files; otherwise it is resumed like any shell.
+    const middleware = unprerenderable(context, new URL(request.url).pathname) !== undefined;
+    return buildShell(payload, middleware);
+  }
   if (context.shell !== undefined && request.method === 'GET') {
     return resumeStoredShell(context.shell, payload);
   }
@@ -1288,7 +1317,7 @@ const DOCUMENT_END = '</body></html>';
  * a hole. The answer carries the shell, React's postponed state and the
  * cached results it used, for `spark build` to keep (`StoredShell`).
  */
-async function buildShell(payload: Payload, leaf: string | undefined): Promise<Response> {
+async function buildShell(payload: Payload, middleware: boolean): Promise<Response> {
   const store = requestStorage.getStore();
   if (store === undefined) throw new Error('a shell is built outside a request');
   const controller = new AbortController();
@@ -1307,11 +1336,9 @@ async function buildShell(payload: Payload, leaf: string | undefined): Promise<R
   const { prelude } = await rendering;
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const shell = await ssr.prerenderShell(prelude);
-  if (shell.postponed === null) {
-    throw new Error(
-      `${leaf ?? 'the page'} exports unstable_shell, but nothing in it reads the request; prerender it whole with \`export const prerender = true\` instead`,
-    );
-  }
+  // A page without holes is kept whole, unless JavaScript middleware must
+  // run for it on every request.
+  if (shell.postponed === null && !middleware) return htmlResponse(await renderHtml(payload), 200);
   let html = decoder.decode(shell.prelude);
   // The resumed rest ends the document.
   if (html.endsWith(DOCUMENT_END)) html = html.slice(0, -DOCUMENT_END.length);
@@ -1335,7 +1362,10 @@ function resumeStoredShell(shell: StoredShell, payload: Payload): Response {
     try {
       await writer.write(encoder.encode(shell.html));
       const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
-      const resumed = await ssr.resumeShell(renderPayload(payload), shell.postponed);
+      const resumed =
+        shell.postponed === null
+          ? ssr.completeShell(renderPayload(payload))
+          : await ssr.resumeShell(renderPayload(payload), shell.postponed);
       writer.releaseLock();
       released = true;
       // Closes or aborts the response with the resumed stream.

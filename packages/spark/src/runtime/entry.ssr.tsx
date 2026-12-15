@@ -128,6 +128,21 @@ export async function prerenderShell(
   return { prelude: await collect(prelude), postponed };
 }
 
+const DOCUMENT_END = new TextEncoder().encode('</body></html>');
+
+/**
+ * The end of a shell that has no holes: the request's payload for hydration,
+ * and the closing tags the stored shell leaves out.
+ */
+export function completeShell(payload: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(DOCUMENT_END);
+      controller.close();
+    },
+  }).pipeThrough(injectRscPayload(payload));
+}
+
 /** The rest of a postponed document, rendered from the request's full payload. */
 export async function resumeShell(
   payload: ReadableStream<Uint8Array>,
