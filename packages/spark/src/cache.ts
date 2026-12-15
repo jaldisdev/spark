@@ -18,6 +18,8 @@
 //
 
 import { commands } from './runtime/commands.js';
+import { requestStorage } from './runtime/request.js';
+import { lifetimeOf, type CacheLifetimeInput } from './runtime/use-cache.js';
 
 export type { FetchCacheOptions } from './fetch.js';
 export type { CacheLifetime } from './config.js';
@@ -29,16 +31,50 @@ function normalize(path: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
-async function invalidate(caller: string, tags: string[]): Promise<void> {
-  await commands(caller).invoke('spark', 'invalidate', [tags]);
+/** `null` invalidates at once; seconds serve stale data for at most that long. */
+async function invalidate(
+  caller: string,
+  tags: string[],
+  expire: number | null = null,
+): Promise<void> {
+  await commands(caller).invoke('spark', 'invalidate', [tags, expire]);
+}
+
+/** Seconds to serve stale data for, as the server takes them: `null` for none. */
+function expireSeconds(profile: string | Pick<CacheLifetimeInput, 'expire'>): number | null {
+  const { expire } = lifetimeOf(profile);
+  if (expire === 0) return null;
+  return expire === Infinity ? Number.MAX_SAFE_INTEGER : Math.ceil(expire);
 }
 
 /**
- * Mark cached data carrying `tag` as stale, on every instance when the
- * server shares a key-value store.
+ * Invalidate cached data carrying `tag`, on every instance when the server
+ * shares a key-value store. Alone, the next request waits for fresh data.
+ * With a profile (`'max'`, `'hours'`) or `{ expire }` in seconds, the data
+ * is served stale while it is fetched again, for at most that long.
  */
-export function revalidateTag(tag: string): Promise<void> {
-  return invalidate('revalidateTag()', [tag]);
+export function revalidateTag(
+  tag: string,
+  profile?: string | Pick<CacheLifetimeInput, 'expire'>,
+): Promise<void> {
+  return invalidate(
+    'revalidateTag()',
+    [tag],
+    profile === undefined ? null : expireSeconds(profile),
+  );
+}
+
+/**
+ * Invalidate cached data carrying `tag` at once, from a server action, so
+ * the page it renders next shows what the action changed.
+ */
+export function updateTag(tag: string): Promise<void> {
+  if (requestStorage.getStore()?.phase !== 'action') {
+    throw new Error(
+      'updateTag() can only be called from a server action; elsewhere, use revalidateTag()',
+    );
+  }
+  return invalidate('updateTag()', [tag]);
 }
 
 /**

@@ -38,7 +38,7 @@ use sha1::{Digest, Sha1};
 use spark_kv::{Kv, KvError};
 use tokio::sync::Notify;
 
-use crate::cache::{Invalidations, Mark, Stamp};
+use crate::cache::{Currency, Invalidations, Mark, Stamp};
 
 /// Where cached responses are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -265,6 +265,17 @@ impl FetchCache {
         })
     }
 
+    async fn currency(&self, store: Store, entry: &Entry) -> Result<Currency, FetchCacheError> {
+        Ok(match store {
+            Store::Memory => self.invalidations.currency(&entry.tags, &entry.stamp),
+            Store::Kv => {
+                self.invalidations
+                    .shared_currency(&entry.tags, &entry.stamp)
+                    .await?
+            }
+        })
+    }
+
     async fn read(&self, store: Store, key: &str) -> Result<Option<Entry>, FetchCacheError> {
         match store {
             Store::Memory => Ok(lock(&self.memory).get(key)),
@@ -292,11 +303,12 @@ impl FetchCache {
         loop {
             let entry = self.read(store, &request.key).await?;
             let usable = match entry {
-                Some(entry)
-                    if !entry.expired_at(now_millis())
-                        && self.stamp(store, &entry.tags).await? == entry.stamp =>
-                {
-                    Some(entry)
+                Some(entry) if !entry.expired_at(now_millis()) => {
+                    match self.currency(store, &entry).await? {
+                        Currency::Current => Some((entry, false)),
+                        Currency::Stale => Some((entry, true)),
+                        Currency::Invalidated => None,
+                    }
                 }
                 _ => None,
             };
@@ -313,16 +325,16 @@ impl FetchCache {
                 }
                 let held = leases.get(&slot).map(|lease| Arc::clone(&lease.notify));
                 match (usable, held) {
-                    (Some(entry), _) if !entry.stale_at(now_millis()) => {
+                    (Some((entry, false)), _) if !entry.stale_at(now_millis()) => {
                         return Ok(Lookup::Fresh(entry.response));
                     }
-                    (Some(entry), Some(_)) => {
+                    (Some((entry, _)), Some(_)) => {
                         return Ok(Lookup::Stale {
                             response: entry.response,
                             refresh: false,
                         });
                     }
-                    (Some(entry), None) => {
+                    (Some((entry, _)), None) => {
                         leases.insert(slot.clone(), self.lease(request, stamp));
                         return Ok(Lookup::Stale {
                             response: entry.response,
@@ -774,6 +786,61 @@ mod tests {
             )
             .await
             .expect("answered");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_softly_invalidated_entry_is_served_stale_while_one_caller_refreshes() {
+        let (cache, invalidations) = cache().await;
+        let request = request(None, &["catalog"]);
+        assert!(matches!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        ));
+        cache
+            .put(&request.key, None, response("old"), None)
+            .await
+            .expect("stored");
+        invalidations
+            .invalidate_stale(&["catalog".to_owned()], Duration::from_secs(3600))
+            .await
+            .expect("invalidated");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Stale {
+                response: response("old"),
+                refresh: true
+            }
+        );
+        cache
+            .put(&request.key, None, response("new"), None)
+            .await
+            .expect("stored");
+        assert_eq!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Fresh(response("new"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_softly_invalidated_entry_past_its_deadline_is_a_miss() {
+        let (cache, invalidations) = cache().await;
+        let request = request(None, &["catalog"]);
+        assert!(matches!(
+            cache.lookup(&request).await.expect("looked up"),
+            Lookup::Miss { lease: true }
+        ));
+        cache
+            .put(&request.key, None, response("old"), None)
+            .await
+            .expect("stored");
+        invalidations
+            .invalidate_stale(&["catalog".to_owned()], Duration::ZERO)
+            .await
+            .expect("invalidated");
         assert_eq!(
             cache.lookup(&request).await.expect("looked up"),
             Lookup::Miss { lease: true }

@@ -168,21 +168,36 @@ fn framework_plugin(
     let invalidate = Command {
         name: "invalidate",
         // `revalidateTag` and `revalidatePath`.
+        // With `expire` (seconds), softly: data is served stale while it is
+        // fetched again, for at most that long.
         call: CommandCall::Async(Arc::new(|context, parameters| {
             Box::pin(async move {
                 let invalidations = context.state::<Arc<Invalidations>>()?;
+                let mut parameters = parameters.into_iter();
                 let tags: Vec<String> =
-                    serde_json::from_value(parameters.into_iter().next().unwrap_or_default())
+                    serde_json::from_value(parameters.next().unwrap_or_default())
                         .map_err(|_| CommandError::new("invalidate takes a list of tags"))?;
-                invalidations
-                    .invalidate(&tags)
-                    .await
-                    .map_err(|error| CommandError::new(error.to_string()))?;
+                let expire: Option<u64> = serde_json::from_value(
+                    parameters.next().unwrap_or_default(),
+                )
+                .map_err(|_| CommandError::new("invalidate takes seconds to expire, or null"))?;
+                let invalidated = match expire {
+                    None | Some(0) => invalidations.invalidate(&tags).await,
+                    Some(seconds) => {
+                        invalidations
+                            .invalidate_stale(&tags, std::time::Duration::from_secs(seconds))
+                            .await
+                    }
+                };
+                invalidated.map_err(|error| CommandError::new(error.to_string()))?;
                 Ok(serde_json::Value::Null)
             })
         })),
         signature: Signature {
-            parameters: vec![("tags".to_owned(), "string[]".to_owned())],
+            parameters: vec![
+                ("tags".to_owned(), "string[]".to_owned()),
+                ("expire".to_owned(), "number | null".to_owned()),
+            ],
             returns: "void".to_owned(),
         },
     };

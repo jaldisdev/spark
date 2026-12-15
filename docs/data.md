@@ -107,16 +107,23 @@ In `spark dev` nothing is kept, as for `fetch`; the checks still apply.
 ## Revalidation
 
 ```ts
-import { revalidatePath, revalidateTag } from '@jaldis/spark/cache';
+import { revalidatePath, revalidateTag, updateTag } from '@jaldis/spark/cache';
 
-await revalidateTag('catalog'); // everything fetched with the tag
+await revalidateTag('catalog'); // everything fetched or cached with the tag
+await revalidateTag('catalog', 'max'); // … served stale while fetched again
+await updateTag('catalog'); // in a server action: at once
 await revalidatePath('/blog/42'); // everything fetched while rendering this page
 await revalidatePath('/blog', 'layout'); // … and every page at and below /blog
 ```
 
 Invalidated data is not served again: the next request fetches it. With a
-shared store, an invalidation on one server reaches all of them. Data fetched
-while an invalidation was happening is stored as already stale.
+profile (`'max'`, `'hours'`, one of your own) or `{ expire: 3600 }`, it is
+served stale while one request fetches it again, for at most that profile's
+`expire`; after that it is not served at all. `updateTag` invalidates at
+once and works only in server actions, so the page an action renders shows
+what it changed. With a shared store, an invalidation on one server reaches
+all of them; stale serving ends by the clock, so their clocks should agree.
+Data fetched while an invalidation was happening is stored as already stale.
 
 Call these from server actions, route handlers or middleware; after an action,
 the page renders again with fresh data.

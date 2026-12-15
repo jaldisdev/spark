@@ -17,7 +17,7 @@
 // limitations under the License.
 //
 
-import { revalidateTag } from '@jaldis/spark/cache';
+import { revalidateTag, updateTag } from '@jaldis/spark/cache';
 import { cookies } from '@jaldis/spark/headers';
 import type { ReactNode } from 'react';
 
@@ -25,7 +25,13 @@ import { quote } from './quotes';
 
 async function refreshQuotes() {
   'use server';
-  await revalidateTag('quotes');
+  await updateTag('quotes');
+}
+
+async function refreshQuotesLater() {
+  'use server';
+  // Served stale while computed again in the background.
+  await revalidateTag('quotes', 'max');
 }
 
 let privateRuns = 0;
@@ -71,6 +77,9 @@ export default async function CachedFunctions({
       </p>
       <form action={refreshQuotes}>
         <button type="submit">Refresh the quotes</button>
+      </form>
+      <form action={refreshQuotesLater}>
+        <button type="submit">Refresh the quotes in the background</button>
       </form>
     </main>
   );

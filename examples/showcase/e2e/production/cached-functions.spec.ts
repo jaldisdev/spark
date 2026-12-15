@@ -36,7 +36,7 @@ test("a 'use cache' function runs once for every request, until its tag is inval
 }) => {
   await page.goto('/cached-functions');
   const framed = await page.locator('#framed').textContent();
-  await page.getByRole('button', { name: 'Refresh the quotes' }).click();
+  await page.getByRole('button', { name: 'Refresh the quotes', exact: true }).click();
   // The nested cached component streams in after the rest of the page.
   await expect(page.locator('#framed')).not.toHaveText(framed ?? '');
   const before = await upstreamHits();
@@ -47,7 +47,7 @@ test("a 'use cache' function runs once for every request, until its tag is inval
   expect(await upstreamHits()).toBe(before);
 
   const shown = await page.locator('#quote').textContent();
-  await page.getByRole('button', { name: 'Refresh the quotes' }).click();
+  await page.getByRole('button', { name: 'Refresh the quotes', exact: true }).click();
   await expect(page.locator('#quote')).not.toHaveText(shown ?? '');
 });
 
@@ -81,6 +81,20 @@ test("'use cache: private' runs once per request and may read cookies", async ({
   expect(left).toMatch(/^ada \(run \d+\)$/);
   expect(right).toBe(left);
   expect(await text(request, '/cached-functions', 'visitor')).not.toBe(visitor);
+});
+
+test('revalidateTag with a profile serves the old result while it is computed again', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/cached-functions');
+  const shown = await page.locator('#quote').textContent();
+  await page.getByRole('button', { name: 'Refresh the quotes in the background' }).click();
+  // The page the action renders still shows the old result.
+  await expect(page.locator('#quote')).toHaveText(shown ?? '');
+  await expect
+    .poll(() => text(request, '/cached-functions', 'quote'), { timeout: 5000 })
+    .not.toBe(shown);
 });
 
 test("reading the request inside 'use cache' fails", async ({ request }) => {
