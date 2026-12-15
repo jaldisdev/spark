@@ -215,7 +215,8 @@ function fromBase64(text: string): Uint8Array<ArrayBuffer> {
 
 const strictText = new TextDecoder('utf-8', { fatal: true });
 
-function encodeBody(bytes: Uint8Array): Pick<WireEntry, 'body' | 'encoding'> {
+/** Bytes as text where they are UTF-8, as base64 where not. */
+export function encodeBody(bytes: Uint8Array): Pick<WireEntry, 'body' | 'encoding'> {
   try {
     return { body: strictText.decode(bytes), encoding: 'text' };
   } catch (error) {
@@ -224,7 +225,8 @@ function encodeBody(bytes: Uint8Array): Pick<WireEntry, 'body' | 'encoding'> {
   }
 }
 
-function bodyOf(entry: WireEntry): Uint8Array<ArrayBuffer> {
+/** The bytes `encodeBody` wrote. */
+export function bodyOf(entry: Pick<WireEntry, 'body' | 'encoding'>): Uint8Array<ArrayBuffer> {
   return entry.encoding === 'text' ? new TextEncoder().encode(entry.body) : fromBase64(entry.body);
 }
 

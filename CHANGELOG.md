@@ -13,8 +13,10 @@ pre-1.0 caveat that minor versions may still break things.
 
 - `cacheComponents: true` prerenders every page as a static shell: what does
   not read the request is rendered by the build and sent at once, what does
-  is streamed into its `<Suspense>` boundaries per request. Pages whose
-  parameters were not listed are kept after their first request.
+  is streamed into its `<Suspense>` boundaries per request. Values the build
+  did not list get the shell their route's URLs share until their own page
+  is kept, after their first request. Prefetching a page fetches only its
+  shell, shown at once when the link is followed.
 - `connection()` from `@jaldis/spark/server` waits for the request, for
   values that differ per request, and `export const instant = false` lets a
   page wait for the request without a shell.

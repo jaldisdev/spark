@@ -103,6 +103,11 @@ export type StoredShell = {
   cache: [string, CachedEntry][];
   /** Whether it is the shell every URL of a route shares. */
   route?: boolean;
+  /**
+   * The shell's server component payload, for prefetching: what a
+   * navigation shows at once, before the rest of the page arrives.
+   */
+  payload?: Pick<CachedEntry, 'body' | 'encoding'>;
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

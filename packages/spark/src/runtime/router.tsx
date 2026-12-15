@@ -19,7 +19,7 @@
 
 'use client';
 
-import { createFromFetch } from '@vitejs/plugin-rsc/browser';
+import { createFromFetch, createFromReadableStream } from '@vitejs/plugin-rsc/browser';
 import { createContext, startTransition, useEffect, useState, type ReactNode } from 'react';
 
 import {
@@ -45,6 +45,11 @@ const COMPONENT_TYPE = 'text/x-component';
 const PREFETCH_LIFETIME = 30_000;
 /** How long, in seconds, the server says a payload may be kept. */
 const STALE_HEADER = 'spark-stale';
+/** Marks a payload that is only a page's shell, its holes never arriving. */
+const SHELL_HEADER = 'spark-shell';
+
+/** Counts navigations, so a slow one gives way to the next. */
+let navigations = 0;
 
 export type NavigateOptions = {
   /** Replace the current history entry instead of adding one. */
@@ -122,6 +127,8 @@ const prefetched = new Map<
     dimensions: string;
     from: string;
     at: number;
+    /** Whether the answer is only the page's shell, to show while the rest is fetched. */
+    shell: boolean;
     /** Milliseconds it may be used for; until the answer arrives, the shortest. */
     lifetime: number;
     payload: Promise<Payload>;
@@ -405,7 +412,7 @@ async function requestPayload(
   refresh = false,
   dismissed: readonly string[] = [],
   prefetching = false,
-): Promise<{ payload: Payload; url: string; lifetime: number }> {
+): Promise<{ payload: Payload; url: string; lifetime: number; shell: boolean }> {
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
   // Only for the development server's request log, which leaves prefetches out.
   if (prefetching) headers['spark-prefetch'] = '1';
@@ -418,15 +425,32 @@ async function requestPayload(
   if (currentDimensions !== '') headers[DIMENSIONS_HEADER] = currentDimensions;
   Object.assign(headers, buildHeaders());
   const response = checkBuild(await fetch(url, { headers, credentials: 'same-origin' }));
+  const shell = response.headers.get(SHELL_HEADER) === '1';
   // React's result is a thenable whose `then` does not chain, so it is
   // awaited rather than chained.
-  const payload = await createFromFetch<Payload>(Promise.resolve(response));
+  const payload = shell
+    ? await createFromReadableStream<Payload>(heldOpen(await response.arrayBuffer()))
+    : await createFromFetch<Payload>(Promise.resolve(response));
   // Redirects are followed by fetch; the address bar shows where they led.
   return {
     payload,
     url: response.url === '' ? url : response.url,
     lifetime: lifetimeOf(response),
+    shell,
   };
+}
+
+/**
+ * A shell's payload as a stream that never ends: its holes never arrive,
+ * and an end would fail what waits for them instead of leaving their
+ * fallbacks shown.
+ */
+function heldOpen(bytes: ArrayBuffer): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(bytes));
+    },
+  });
 }
 
 function scrollAfter(url: string): void {
@@ -447,15 +471,23 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
   }
   const state = encodedState();
   const dismissed = options.dismiss ?? [];
+  navigations += 1;
+  const navigation = navigations;
   // A prefetch did not ask for routes to be closed.
   const cached = dismissed.length === 0 ? prefetched.get(target.href) : undefined;
   prefetched.delete(target.href);
   let result: { payload: Payload; url: string };
   try {
-    result =
-      cached !== undefined && isFresh(cached, state)
-        ? { payload: await cached.payload, url: target.href }
-        : await requestPayload(target.href, state, false, dismissed);
+    if (cached !== undefined && isFresh(cached, state)) {
+      const payload = await cached.payload;
+      if (cached.shell) {
+        await navigateThroughShell(target, options, state, payload, navigation);
+        return;
+      }
+      result = { payload, url: target.href };
+    } else {
+      result = await requestPayload(target.href, state, false, dismissed);
+    }
   } catch (error) {
     // Whatever went wrong, a normal page load shows it properly.
     if (!(error instanceof OtherBuildError)) {
@@ -479,6 +511,42 @@ export async function navigate(href: string, options: NavigateOptions = {}): Pro
   display(root, result.url, result.payload.location);
   remember(entry);
   if (options.scroll !== false) scrollAfter(result.url);
+}
+
+/**
+ * Show a prefetched shell at once, its holes as their fallbacks, then the
+ * page when it arrives. The page is requested for what the browser showed
+ * before, not for the shell, which holds nothing to reuse.
+ */
+async function navigateThroughShell(
+  target: URL,
+  options: NavigateOptions,
+  state: string,
+  shell: Payload,
+  navigation: number,
+): Promise<void> {
+  const before = current;
+  const replace = options.replace === true;
+  const entry = replace ? (entryOf(window.history.state) ?? newEntry()) : newEntry();
+  const nextBases = basesFor(shell.root, replace);
+  if (!replace) position += 1;
+  bases = nextBases;
+  const entryState: EntryState = { spark: entry, position, bases };
+  if (replace) window.history.replaceState(entryState, '', target.href);
+  else window.history.pushState(entryState, '', target.href);
+  display(shell.root, target.href, shell.location);
+  if (options.scroll !== false) scrollAfter(target.href);
+
+  const result = await requestPayload(target.href, state);
+  // Another navigation started meanwhile: the page is no longer wanted.
+  if (navigation !== navigations) return;
+  adoptDimensions(result.payload);
+  const root = mergePayload(before, result.payload.root);
+  dismissTargets = targetsFor(root, result.payload);
+  adoptInterception(result.payload, result.url);
+  if (result.url !== target.href) window.history.replaceState(entryState, '', result.url);
+  display(root, result.url, result.payload.location);
+  remember(entry);
 }
 
 async function restore(state: unknown): Promise<void> {
@@ -571,8 +639,10 @@ export function prefetch(href: string): void {
     from: fromPath(),
     at: Date.now(),
     lifetime: PREFETCH_LIFETIME,
+    shell: false,
     payload: requestPayload(target.href, state, false, [], true).then((result) => {
       entry.lifetime = result.lifetime;
+      entry.shell = result.shell;
       return result.payload;
     }),
   };
