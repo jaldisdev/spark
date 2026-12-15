@@ -19,7 +19,7 @@
 
 import type { FetchCacheOptions } from '../fetch.js';
 import { commands } from './commands.js';
-import { requestStorage } from './request.js';
+import { cacheScopeStorage, requestStorage } from './request.js';
 
 type Upstream = (request: Request) => Promise<Response>;
 
@@ -148,8 +148,10 @@ async function cachedFetch(
   upstream: Upstream,
 ): Promise<Response> {
   const store = requestStorage.getStore();
-  // A prerendered page goes stale with the data it shows.
-  for (const tag of options?.tags ?? []) store?.tags.add(tag);
+  // A prerendered page goes stale with the data it shows, and a cached
+  // function's result with the data it was computed from.
+  const tagged = cacheScopeStorage.getStore()?.tags ?? store?.tags;
+  for (const tag of options?.tags ?? []) tagged?.add(tag);
   const policy = policyFor(request, options, store?.dimensions);
   if (policy === undefined) return upstream(request);
 

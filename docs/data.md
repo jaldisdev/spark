@@ -41,6 +41,69 @@ missing, concurrent requests for it wait for one upstream fetch.
 If the cache cannot be reached, the fetch goes to the network and the error is
 logged. In `spark dev` the data cache is off.
 
+## Cached functions
+
+`'use cache'` keeps what an async function returns, for every request:
+
+```ts
+// src/lib/catalog.ts
+import { cacheLife, cacheTag } from '@jaldis/spark/cache';
+
+export async function products(category: string) {
+  'use cache';
+  cacheLife('hours');
+  cacheTag('catalog');
+  return db.products.findMany({ where: { category } });
+}
+```
+
+The directive goes at the top of an async function, an async component, or a
+file, where it applies to every export (which must all be async functions).
+A result is kept by the function, its module's code, its arguments, and the
+request's [dimensions](middleware.md#request-dimensions); values an inline
+function uses from around it count as arguments. Arguments and results may be
+what a server component can pass to a client component, including JSX.
+`children` and other elements passed in go through untouched: the cached
+result holds a place for them, so a cached layout can wrap a different page
+on every request.
+
+| Directive              | Kept                                                                  | May read the request |
+| ---------------------- | --------------------------------------------------------------------- | -------------------- |
+| `'use cache'`          | In the data cache (`fetchCache.store`, memory by default)             | No                   |
+| `'use cache: remote'`  | In the shared key-value store, for every instance                     | No                   |
+| `'use cache: private'` | For the request only: repeated calls with the same arguments run once | Yes                  |
+
+Inside `'use cache'`, `cookies()`, `headers()`, `locals()` and `attributes()`
+throw: read them outside and pass what you need. `dimensions()` may be read.
+
+`cacheLife` says how long a result lasts, by profile name or in seconds:
+
+| Profile   | `stale` | `revalidate` | `expire` |
+| --------- | ------- | ------------ | -------- |
+| `default` | 5 min   | 15 min       | never    |
+| `seconds` | 30 s    | 1 s          | 1 min    |
+| `minutes` | 5 min   | 1 min        | 1 h      |
+| `hours`   | 5 min   | 1 h          | 1 day    |
+| `days`    | 5 min   | 1 day        | 1 week   |
+| `weeks`   | 5 min   | 1 week       | 30 days  |
+| `max`     | 5 min   | 30 days      | 1 year   |
+
+After `revalidate`, the result is still served while one request computes
+it again in the background; after `expire`, the next request waits for a new
+one. `stale` is for the browser and not used yet. `cacheLife({ revalidate:
+60 })` sets seconds directly, `cacheLife` in `spark.config.ts` adds profiles
+or redefines these, and fields left out come from `default`. Without
+`cacheLife`, a result lasts as long as `default` and the shortest of the
+cached functions it called; with it, as long as it says. Called more than
+once, the shortest of each field counts.
+
+`cacheTag` names tags that `revalidateTag` invalidates; the tags of `fetch`
+calls made inside count too, and both reach the functions and the page
+around it. A prerendered page goes stale with the shortest `revalidate` of
+what it cached.
+
+In `spark dev` nothing is kept, as for `fetch`; the checks still apply.
+
 ## Revalidation
 
 ```ts

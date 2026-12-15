@@ -22,6 +22,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import type { CacheLifetime } from '../config.js';
 import type { PageLocation } from './payload.js';
 import type { ServerErrorReport } from './report.js';
 
@@ -56,7 +57,27 @@ export type RequestStore = {
   tags: Set<string>;
   /** How long a prerendered page stays fresh, in seconds, as the page says. */
   revalidate: number | undefined;
+  /** Results of `'use cache: private'` functions, by key, for this request only. */
+  privateResults: Map<string, Promise<unknown>>;
 };
+
+/** A `'use cache'` function running: what it settles on as it runs. */
+export type CacheScope = {
+  kind: 'shared' | 'private';
+  /** The directive, for messages. */
+  directive: string;
+  /** The shortest of each field the function's own `cacheLife` calls gave. */
+  explicit: CacheLifetime | undefined;
+  /** The shortest of each field of the cached functions it called. */
+  inner: CacheLifetime | undefined;
+  tags: Set<string>;
+};
+
+// Kept on the global object for the reason the request store is.
+const SCOPE_KEY = Symbol.for('spark.cacheScopeStorage');
+const scopes = globalThis as unknown as Record<symbol, AsyncLocalStorage<CacheScope> | undefined>;
+export const cacheScopeStorage: AsyncLocalStorage<CacheScope> = (scopes[SCOPE_KEY] ??=
+  new AsyncLocalStorage<CacheScope>());
 
 // One per process, kept on the global object: in development a change makes
 // the next request evaluate the modules afresh, and a request still running
@@ -84,13 +105,27 @@ export function createRequestStore(
     prerendering: undefined,
     tags: new Set(),
     revalidate: undefined,
+    privateResults: new Map(),
   };
 }
 
-export function currentRequest(caller: string): RequestStore {
+/**
+ * The request being handled, for `caller` to read. `dimensions()` may be read
+ * inside `'use cache'`, as they are part of what a cached result is kept by.
+ */
+export function currentRequest(
+  caller: string,
+  options: { cacheable?: boolean } = {},
+): RequestStore {
   const store = requestStorage.getStore();
   if (store === undefined) {
     throw new Error(`${caller} can only be used while the server handles a request`);
+  }
+  const scope = cacheScopeStorage.getStore();
+  if (scope?.kind === 'shared' && options.cacheable !== true) {
+    throw new Error(
+      `${caller} reads the request, but it is called inside a '${scope.directive}' function, whose result is shared by every request. Read it outside and pass what you need as an argument, or use 'use cache: private'.`,
+    );
   }
   if (store.prerendering !== undefined) {
     throw new Error(

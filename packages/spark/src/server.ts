@@ -63,7 +63,7 @@ export interface Dimensions {
  * drops the pages it kept when they change.
  */
 export function dimensions(): Readonly<Dimensions> {
-  return currentRequest('dimensions()').dimensions;
+  return currentRequest('dimensions()', { cacheable: true }).dimensions;
 }
 
 /**

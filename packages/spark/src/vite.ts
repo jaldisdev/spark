@@ -30,6 +30,8 @@ import { brotliCompress, constants as zlib, gzip } from 'node:zlib';
 import babel from '@rolldown/plugin-babel';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import rsc from '@vitejs/plugin-rsc';
+import { transformHoistInlineDirective, transformWrapExport } from '@vitejs/plugin-rsc/transforms';
+import type MagicString from 'magic-string';
 import { mergeConfig, runnerImport, type Plugin, type PluginOption } from 'vite';
 
 import { resolveConfig, type ResolvedConfig } from './config.js';
@@ -90,6 +92,7 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
     serverEnvironment(),
     singleReact(),
     serverOnlyModules(),
+    useCache(),
     buildOutput(loaded, buildDirectory, release),
     devRunner({ runtimeDirectory, rscEntry, buildDirectory }),
     devProxy(),
@@ -285,6 +288,8 @@ function configuration(
             __SPARK_IMAGES__: JSON.stringify({ deviceSizes, imageSizes, qualities }),
             __SPARK_STRICT_MODE__: JSON.stringify(settings.reactStrictMode),
             __SPARK_BASE_PATH__: JSON.stringify(settings.server.basePath),
+            // What `cacheLife()` can name.
+            __SPARK_CACHE_LIFE__: JSON.stringify(settings.build.cacheLife),
           },
         },
         vite,
@@ -724,6 +729,101 @@ function serverOnlyModules(): Plugin {
         );
       }
       return { id, external: true };
+    },
+  };
+}
+
+const CACHE_DIRECTIVE = /^use cache(?:: (.+))?$/;
+const CACHE_RUNTIME = '@jaldis/spark/runtime/use-cache';
+
+/** The kind of cache a `'use cache'` directive names. */
+function cacheKind(directive: string, where: string): 'default' | 'remote' | 'private' {
+  const variant = CACHE_DIRECTIVE.exec(directive)?.[1];
+  if (variant === undefined) return 'default';
+  if (variant === 'remote' || variant === 'private') return variant;
+  throw new Error(
+    `'${directive}' in ${where} is not a cache Spark knows: use 'use cache', 'use cache: remote' or 'use cache: private'`,
+  );
+}
+
+type Program = Parameters<typeof transformWrapExport>[1];
+
+/** The `'use cache'` directive a module opens with, if any. */
+function moduleCacheDirective(program: Program): string | undefined {
+  for (const statement of program.body) {
+    if (statement.type !== 'ExpressionStatement' || !('directive' in statement)) break;
+    const directive = statement.directive;
+    if (typeof directive === 'string' && CACHE_DIRECTIVE.test(directive)) return directive;
+  }
+  return undefined;
+}
+
+// `'use cache'` functions keep their results in the server's data cache.
+// Each is wrapped in `cacheFunction`, under an id made of its module, the
+// module's code (so changed code does not reuse old results) and its name.
+// Values an inline one uses from around it become arguments, and with them
+// part of what its result is kept by.
+function useCache(): Plugin {
+  let root = '';
+  return {
+    name: 'spark:use-cache',
+    configResolved(config) {
+      root = config.root;
+    },
+    transform(code, id) {
+      if (!code.includes('use cache') || id.includes('/node_modules/') || id.startsWith('\0')) {
+        return undefined;
+      }
+      if (!/(['"])use cache(?:: [^'"]+)?\1/.test(code)) return undefined;
+      const program = this.parse(code);
+      const fileDirective = moduleCacheDirective(program);
+      const where = path.relative(root, id.split('?')[0] ?? id);
+      if (this.environment.name !== 'rsc') {
+        // Only a module that opens with the directive is certain to be one;
+        // the text alone may sit in a string or a comment.
+        if (fileDirective === undefined) return undefined;
+        this.error(
+          `${where} uses 'use cache', which runs on the server, but is part of client code; move the cached function to a server module`,
+        );
+      }
+      const moduleId = createHash('sha256').update(`${where}\0${code}`).digest('hex').slice(0, 16);
+      const wrap = (value: string, name: string, kind: string): string =>
+        `__spark_cached(${JSON.stringify(`${moduleId}#${name}`)}, ${JSON.stringify(kind)}, ${value})`;
+      let output: MagicString;
+      if (fileDirective !== undefined) {
+        const kind = cacheKind(fileDirective, where);
+        output = transformWrapExport(code, program, {
+          rejectNonAsyncFunction: true,
+          filter: (name, meta) => {
+            const node = meta.valueNode;
+            const isFunction =
+              node !== undefined &&
+              (node.type === 'FunctionDeclaration' ||
+                node.type === 'FunctionExpression' ||
+                node.type === 'ArrowFunctionExpression');
+            if (!isFunction && node !== undefined) {
+              this.error(
+                `${where} is a '${fileDirective}' module, so it may only export async functions; ${name} is not one`,
+              );
+            }
+            return true;
+          },
+          runtime: (value, name) => wrap(value, name, kind),
+        }).output;
+      } else {
+        const hoisted = transformHoistInlineDirective(code, program, {
+          directive: CACHE_DIRECTIVE,
+          rejectNonAsyncFunction: true,
+          noExport: true,
+          hoistRuntime: true,
+          runtime: (value, name, meta) =>
+            wrap(value, name, cacheKind(meta.directiveMatch[0], where)),
+        });
+        if (hoisted.names.length === 0) return undefined;
+        output = hoisted.output;
+      }
+      output.prepend(`import { cachedFunction as __spark_cached } from '${CACHE_RUNTIME}';\n`);
+      return { code: output.toString(), map: output.generateMap({ hires: 'boundary' }) };
     },
   };
 }

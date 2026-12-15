@@ -226,11 +226,45 @@ export type SparkConfig = {
     allowedOrigins?: string[];
   };
   /**
+   * Lifetimes `cacheLife()` can name, in seconds: `{ blog: { stale: 60,
+   * revalidate: 900, expire: 86_400 } }`. Fields left out come from
+   * `default`; the built-in profiles (`default`, `seconds`, `minutes`,
+   * `hours`, `days`, `weeks`, `max`) may be redefined. `Infinity` is never.
+   */
+  cacheLife?: Record<string, Partial<CacheLifetime>>;
+  /**
    * A path the application is served under, such as `/docs`. Paths in the
    * application (links, redirects, rewrites, `router.push`) leave it out;
    * Spark adds it to the URLs it sends to the browser.
    */
   basePath?: string;
+};
+
+/** How long a cached result lasts, in seconds; `Infinity` for never. */
+export type CacheLifetime = {
+  /** How long the browser may show it without asking the server. */
+  stale: number;
+  /** How long the server serves it before computing it again in the background. */
+  revalidate: number;
+  /** How long it may be served at all; past it, it is computed while the request waits. */
+  expire: number;
+};
+
+export const BUILT_IN_CACHE_PROFILES: Readonly<Record<string, CacheLifetime>> = {
+  default: { stale: 300, revalidate: 900, expire: Infinity },
+  seconds: { stale: 30, revalidate: 1, expire: 60 },
+  minutes: { stale: 300, revalidate: 60, expire: 3600 },
+  hours: { stale: 300, revalidate: 3600, expire: 86_400 },
+  days: { stale: 300, revalidate: 86_400, expire: 604_800 },
+  weeks: { stale: 300, revalidate: 604_800, expire: 2_592_000 },
+  max: { stale: 300, revalidate: 2_592_000, expire: 31_536_000 },
+};
+
+/** A lifetime as the build writes it: `null` for never, which JSON cannot hold. */
+export type WrittenCacheLifetime = {
+  stale: number | null;
+  revalidate: number | null;
+  expire: number | null;
 };
 
 export function defineConfig(config: SparkConfig): SparkConfig {
@@ -310,6 +344,8 @@ export type ResolvedConfig = {
     /** Each value as the code it replaces with: JSON. */
     define: Record<string, string>;
     vite: UserConfig;
+    /** Every profile `cacheLife()` can name, built-in ones included. */
+    cacheLife: Record<string, WrittenCacheLifetime>;
   };
   server: ServerConfig;
 };
@@ -781,6 +817,71 @@ function basePath(value: unknown): string {
   return text;
 }
 
+function lifetimeSeconds(value: unknown, where: string): number | undefined {
+  if (value === undefined || value === Infinity) return value;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    fail(where, 'must be a whole number of seconds, at least 0, or Infinity');
+  }
+  return value;
+}
+
+function cacheProfiles(value: unknown): ResolvedConfig['build']['cacheLife'] {
+  const given = value === undefined ? {} : record(value, 'cacheLife');
+  const partial = (name: string): Partial<CacheLifetime> => {
+    const entry = given[name];
+    if (entry === undefined) return {};
+    const at = `cacheLife.${name}`;
+    const fields = record(entry, at);
+    checkKeys(fields, at, ['stale', 'revalidate', 'expire']);
+    const stale = lifetimeSeconds(fields['stale'], `${at}.stale`);
+    const revalidate = lifetimeSeconds(fields['revalidate'], `${at}.revalidate`);
+    const expire = lifetimeSeconds(fields['expire'], `${at}.expire`);
+    return {
+      ...(stale === undefined ? {} : { stale }),
+      ...(revalidate === undefined ? {} : { revalidate }),
+      ...(expire === undefined ? {} : { expire }),
+    };
+  };
+  for (const name of Object.keys(given)) {
+    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) {
+      fail(
+        `cacheLife.${name}`,
+        'must be named with letters, digits, "_" and "-", starting with a letter',
+      );
+    }
+  }
+  const builtInDefault = BUILT_IN_CACHE_PROFILES['default'];
+  if (builtInDefault === undefined) throw new Error('the default cache profile is missing');
+  const defaults: CacheLifetime = { ...builtInDefault, ...partial('default') };
+  const names = new Set([...Object.keys(BUILT_IN_CACHE_PROFILES), ...Object.keys(given)]);
+  return Object.fromEntries(
+    [...names].map((name) => {
+      // A redefined profile starts from `default`, as a new one does.
+      const lifetime: CacheLifetime =
+        name === 'default'
+          ? defaults
+          : name in given
+            ? { ...defaults, ...partial(name) }
+            : (BUILT_IN_CACHE_PROFILES[name] ?? defaults);
+      if (lifetime.expire !== Infinity && lifetime.expire <= lifetime.revalidate) {
+        fail(
+          `cacheLife.${name}.expire`,
+          `(${String(lifetime.expire)}) must be longer than revalidate (${String(lifetime.revalidate)})`,
+        );
+      }
+      const written = (seconds: number): number | null => (seconds === Infinity ? null : seconds);
+      return [
+        name,
+        {
+          stale: written(lifetime.stale),
+          revalidate: written(lifetime.revalidate),
+          expire: written(lifetime.expire),
+        },
+      ];
+    }),
+  );
+}
+
 /** A middleware matcher in the form the server reads; errors name `where`. */
 export function normalizeMatcher(value: unknown, where: string): NormalizedMatcher[] {
   const entries = Array.isArray(value) ? value : [value];
@@ -888,6 +989,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'vite',
     'actions',
     'basePath',
+    'cacheLife',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
@@ -897,6 +999,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       reactCompiler: flag(config['reactCompiler'], 'reactCompiler', false),
       define: definitions(config['define']),
       vite: viteSettings(config['vite']),
+      cacheLife: cacheProfiles(config['cacheLife']),
     },
     server: {
       hosts: hosts(config['hosts']),

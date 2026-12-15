@@ -66,7 +66,20 @@ describe('resolveConfig', () => {
       middleware: undefined,
       dev: { restartOn: [] },
       reactStrictMode: true,
-      build: { reactCompiler: false, define: {}, vite: {} },
+      build: {
+        reactCompiler: false,
+        define: {},
+        vite: {},
+        cacheLife: {
+          default: { stale: 300, revalidate: 900, expire: null },
+          seconds: { stale: 30, revalidate: 1, expire: 60 },
+          minutes: { stale: 300, revalidate: 60, expire: 3600 },
+          hours: { stale: 300, revalidate: 3600, expire: 86_400 },
+          days: { stale: 300, revalidate: 86_400, expire: 604_800 },
+          weeks: { stale: 300, revalidate: 604_800, expire: 2_592_000 },
+          max: { stale: 300, revalidate: 2_592_000, expire: 31_536_000 },
+        },
+      },
       server: {
         hosts: {},
         converters: {},
@@ -116,6 +129,32 @@ describe('resolveConfig', () => {
       ['/do cs', 'must be segments'],
     ]) {
       await expect(resolveConfig({ basePath })).rejects.toThrow(message);
+    }
+  });
+
+  it('checks the cache profiles', async () => {
+    const { cacheLife } = (
+      await resolveConfig({
+        cacheLife: {
+          default: { stale: 60 },
+          blog: { revalidate: 120, expire: 3600 },
+          forever: { revalidate: Infinity },
+        },
+      })
+    ).build;
+    expect(cacheLife['default']).toEqual({ stale: 60, revalidate: 900, expire: null });
+    // Fields left out come from the redefined default.
+    expect(cacheLife['blog']).toEqual({ stale: 60, revalidate: 120, expire: 3600 });
+    expect(cacheLife['forever']).toEqual({ stale: 60, revalidate: null, expire: null });
+    expect(cacheLife['hours']).toEqual({ stale: 300, revalidate: 3600, expire: 86_400 });
+    const refusals: Array<[unknown, string]> = [
+      [{ blog: { revalidate: 600, expire: 600 } }, 'cacheLife.blog.expire (600) must be longer'],
+      [{ blog: { stale: -1 } }, 'cacheLife.blog.stale must be a whole number'],
+      [{ blog: { ttl: 5 } }, 'cacheLife.blog.ttl is not a setting Spark knows'],
+      [{ '1st': {} }, 'cacheLife.1st must be named'],
+    ];
+    for (const [cacheLife, message] of refusals) {
+      await expect(resolveConfig({ cacheLife })).rejects.toThrow(message);
     }
   });
 

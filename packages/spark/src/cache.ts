@@ -20,6 +20,8 @@
 import { commands } from './runtime/commands.js';
 
 export type { FetchCacheOptions } from './fetch.js';
+export type { CacheLifetime } from './config.js';
+export { cacheLife, cacheTag, type CacheLifetimeInput } from './runtime/use-cache.js';
 
 function normalize(path: string): string {
   const trimmed = path.replace(/\/+$/, '');

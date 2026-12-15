@@ -11,6 +11,9 @@ pre-1.0 caveat that minor versions may still break things.
 
 ### Added
 
+- `'use cache'`, `'use cache: remote'` and `'use cache: private'` keep what
+  functions and components return, with `cacheLife` and `cacheTag` from
+  `@jaldis/spark/cache` and `cacheLife` profiles in `spark.config.ts`.
 - `basePath` serves the application under a path such as `/docs`.
 - `actions.maxBodyBytes` limits a server action's request body, 1 MiB by
   default; a larger one gets 413 before any JavaScript runs.
