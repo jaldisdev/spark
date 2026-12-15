@@ -11,6 +11,13 @@ pre-1.0 caveat that minor versions may still break things.
 
 ### Added
 
+- `cacheComponents: true` prerenders every page as a static shell: what does
+  not read the request is rendered by the build and sent at once, what does
+  is streamed into its `<Suspense>` boundaries per request. Pages whose
+  parameters were not listed are kept after their first request.
+- `connection()` from `@jaldis/spark/server` waits for the request, for
+  values that differ per request, and `export const instant = false` lets a
+  page wait for the request without a shell.
 - `'use cache'`, `'use cache: remote'` and `'use cache: private'` keep what
   functions and components return, with `cacheLife` and `cacheTag` from
   `@jaldis/spark/cache` and `cacheLife` profiles in `spark.config.ts`.
