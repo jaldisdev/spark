@@ -201,7 +201,7 @@ function to keep the value with the cached result, or after
 `await connection()` (from `@jaldis/spark/server`), inside `<Suspense>`, to
 have them per request. A cached function that never settles while the shell
 renders (because it waits for request data passed in) fails the build after
-50 seconds.
+`prerenderTimeout` seconds, 50 unless `spark.config.ts` says otherwise.
 
 `spark dev` renders every page per request, as before; beside each page
 load it builds the page's shell the way the build would, and shows in the

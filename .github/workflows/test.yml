@@ -75,6 +75,12 @@ jobs:
   e2e:
     name: End to end
     runs-on: ubuntu-latest
+    services:
+      # The shared store the cacheComponents example's production tests use
+      redis:
+        image: redis:7
+        ports:
+          - 6391:6379
     env:
       # The showcase is compiled twice, for production and for `spark dev`;
       # both link V8.

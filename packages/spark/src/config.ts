@@ -241,6 +241,12 @@ export type SparkConfig = {
    */
   cacheComponents?: boolean;
   /**
+   * Seconds the cached functions of a static shell may take while it renders
+   * before the build gives up on them: one that never finishes waits for the
+   * request. Defaults to 50.
+   */
+  prerenderTimeout?: number;
+  /**
    * A path the application is served under, such as `/docs`. Paths in the
    * application (links, redirects, rewrites, `router.push`) leave it out;
    * Spark adds it to the URLs it sends to the browser.
@@ -356,6 +362,8 @@ export type ResolvedConfig = {
     vite: UserConfig;
     /** Every profile `cacheLife()` can name, built-in ones included. */
     cacheLife: Record<string, WrittenCacheLifetime>;
+    /** Seconds a shell's cached functions may take. */
+    prerenderTimeout: number;
   };
   server: ServerConfig;
 };
@@ -1001,6 +1009,7 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
     'basePath',
     'cacheLife',
     'cacheComponents',
+    'prerenderTimeout',
   ]);
   return {
     middleware: middlewareStack(config['middleware']),
@@ -1011,6 +1020,8 @@ export async function resolveConfig(exported: unknown): Promise<ResolvedConfig> 
       define: definitions(config['define']),
       vite: viteSettings(config['vite']),
       cacheLife: cacheProfiles(config['cacheLife']),
+      prerenderTimeout:
+        optionalInteger(config['prerenderTimeout'], 'prerenderTimeout', 1, 3600) ?? 50,
     },
     server: {
       hosts: hosts(config['hosts']),

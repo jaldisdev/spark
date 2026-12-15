@@ -292,6 +292,7 @@ function configuration(
             __SPARK_CACHE_LIFE__: JSON.stringify(settings.build.cacheLife),
             // Whether every page is prerendered as a static shell.
             __SPARK_CACHE_COMPONENTS__: JSON.stringify(settings.server.cacheComponents),
+            __SPARK_PRERENDER_TIMEOUT__: JSON.stringify(settings.build.prerenderTimeout),
           },
         },
         vite,

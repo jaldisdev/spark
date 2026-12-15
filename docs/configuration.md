@@ -59,6 +59,7 @@ and writes the result into the release, where the server checks it again. In
 | `basePath`                         | A path to serve the application under, such as `/docs`. Below.                                                                      |
 | `cacheLife`                        | Profiles for `cacheLife()`: `{ blog: { stale: 60, revalidate: 900, expire: 86_400 } }`; see [data](data.md#cached-functions).       |
 | `cacheComponents`                  | `true` prerenders every page as a static shell, with holes for what reads the request; see [rendering](rendering.md#static-shells). |
+| `prerenderTimeout`                 | Seconds a static shell's cached functions may take while the build renders it; 50 by default.                                       |
 
 Spark brings React's Vite plugin and takes module aliases from `paths` in
 `tsconfig.json`, so an application needs no `vite.config.ts`. One that has
