@@ -105,11 +105,20 @@ jobs:
       # starts within Playwright's wait for it
       - run: cargo build --locked -p spark-example-showcase
       - run: pnpm --filter @jaldis/spark-showcase typecheck
+      # The application with cacheComponents has no native code: it runs on
+      # the plain `spark` binary.
+      - run: pnpm --filter @jaldis/spark-example-cache-components server
+      - run: pnpm --filter @jaldis/spark-example-cache-components build
+      - run: pnpm --filter @jaldis/spark-example-cache-components typecheck
+      # After the builds, which write the types the examples are linted with
       - run: pnpm eslint examples
       - run: pnpm --filter @jaldis/spark-showcase exec playwright install --with-deps chromium
       - run: pnpm --filter @jaldis/spark-showcase test:e2e
+      - run: pnpm --filter @jaldis/spark-example-cache-components test:e2e
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-traces
-          path: examples/showcase/test-results/
+          path: |
+            examples/showcase/test-results/
+            examples/cache-components/test-results/

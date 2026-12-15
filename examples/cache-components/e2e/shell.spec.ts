@@ -19,7 +19,7 @@
 
 import { existsSync } from 'node:fs';
 
-import { expect, test } from '../fixtures';
+import { expect, test } from './fixtures';
 
 const started = new Date();
 
@@ -30,7 +30,7 @@ test('the build keeps the static shell of a page with holes', () => {
 });
 
 test('the shell arrives at once, and the holes follow', async () => {
-  const response = await fetch('http://localhost:3100/shell', {
+  const response = await fetch('http://localhost:3200/shell', {
     headers: { cookie: 'visitor=ada' },
   });
   const reader = response.body?.getReader();
@@ -54,7 +54,7 @@ test('a resumed page keeps what the shell was built with, and hydrates', async (
   page,
   context,
 }) => {
-  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3100' }]);
+  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3200' }]);
   await page.goto('/shell');
   await expect(page.locator('#visitor')).toHaveText('Welcome, ada');
   // Cached while the build rendered the shell, before this server started:
@@ -67,7 +67,7 @@ test('a resumed page keeps what the shell was built with, and hydrates', async (
 });
 
 test('a navigation to a page with holes gets its whole payload', async ({ context }) => {
-  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3100' }]);
+  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3200' }]);
   const response = await context.request.get('/shell', {
     headers: { accept: 'text/x-component' },
   });
