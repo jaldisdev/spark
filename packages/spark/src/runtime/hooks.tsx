@@ -33,6 +33,7 @@ import {
   prefetch,
   refresh,
   type NavigateOptions,
+  type PrefetchOptions,
 } from './router.js';
 import { useEnclosingSlots, useSegmentsBelow } from './segments.js';
 
@@ -43,7 +44,8 @@ export type Router = {
   refresh(): void;
   back(): void;
   forward(): void;
-  prefetch(href: string): void;
+  /** Load `href` ahead of time: by default only the shell of a page with holes. */
+  prefetch(href: string, options?: PrefetchOptions): void;
   /**
    * Close the parallel route `slot` (a modal, say): back to where it was
    * opened from, or, without that history, to `fallback`, the page's
@@ -69,8 +71,8 @@ const router: Omit<Router, 'dismiss'> = {
   forward() {
     window.history.forward();
   },
-  prefetch(href) {
-    prefetch(href);
+  prefetch(href, options = {}) {
+    prefetch(href, options);
   },
 };
 

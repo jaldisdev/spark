@@ -185,7 +185,9 @@ synchronous native command cannot wait and fails the build). A cached
 - Client navigations to a page with holes render its payload per request.
   Prefetching one (`<Link prefetch>`, `router.prefetch()`) fetches only its
   shell: following the link shows it at once, holes as their fallbacks,
-  while the rest is rendered.
+  while the rest is rendered. `<Link prefetchFull>` and
+  `router.prefetch(href, { full: true })` load the whole page instead,
+  rendered for the visitor ahead of time.
 
 What reads the request outside any `<Suspense>` leaves the shell empty: the
 whole page waits for each request, and `spark build` warns. Wrap it in

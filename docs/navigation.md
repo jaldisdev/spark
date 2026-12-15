@@ -15,11 +15,12 @@ import { Link } from '@jaldis/spark/link';
 <Link href="/pricing" prefetch="hover">Pricing</Link>
 ```
 
-| Prop       |                                                                              |
-| ---------- | ---------------------------------------------------------------------------- |
-| `replace`  | Replace the history entry instead of adding one.                             |
-| `scroll`   | Scroll to the top, or the fragment, afterwards. Default `true`.              |
-| `prefetch` | `'hover'`, `'viewport'` or `false` (default): load the target ahead of time. |
+| Prop           |                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `replace`      | Replace the history entry instead of adding one.                                                                                     |
+| `scroll`       | Scroll to the top, or the fragment, afterwards. Default `true`.                                                                      |
+| `prefetch`     | `'hover'`, `'viewport'` or `false` (default): load the target ahead of time.                                                         |
+| `prefetchFull` | Load the whole page ahead of time, rendered for this visitor, not only the shell of a page with [holes](rendering.md#static-shells). |
 
 A plain `<a>` is an ordinary browser navigation: a full page load. Use it for
 links the client router should not handle. Modified clicks (new tab, new
