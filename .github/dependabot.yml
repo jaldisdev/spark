@@ -1,0 +1,55 @@
+version: 2
+
+updates:
+  # One entry covers the whole Cargo workspace.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      # The deno_* extensions are released together against one deno_core and
+      # its V8, so they have to move together or not at all.
+      deno:
+        patterns:
+          - deno_*
+          - serde_v8
+          - v8
+      # The QUIC stack is pre-1.0 and its crates are version-locked to one
+      # another, so they have to move together or not at all.
+      quic:
+        patterns:
+          - quinn*
+          - h3
+          - h3-*
+      rust:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  # One entry covers the whole pnpm workspace.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    # pnpm refuses to install releases younger than a day, so proposing one
+    # would only produce a lockfile update that fails.
+    cooldown:
+      default-days: 1
+    groups:
+      npm:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
