@@ -117,6 +117,12 @@ Every matching rule adds its headers to the response, later rules overriding
 earlier ones for the same name. Rules match the path the browser asked for,
 before rewrites. Values may use placeholders.
 
+## Trailing slashes
+
+A path ending in `/` is redirected (308) to the same path without it,
+keeping the query: `/about/?tab=team` to `/about?tab=team`. This happens
+before anything else, Rust middleware included.
+
 ## Order
 
 For each request: Rust middleware, then headers are decided, then redirects,

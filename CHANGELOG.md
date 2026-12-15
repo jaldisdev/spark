@@ -11,6 +11,7 @@ pre-1.0 caveat that minor versions may still break things.
 
 ### Changed
 
+- A path with a trailing slash redirects (308) to the path without it.
 - `spark start` begins like `spark build` and `spark dev`: Spark's version, the
   local and network addresses and the environment files, then `Ready` once
   the server accepts connections.

@@ -100,6 +100,48 @@ impl Pipeline {
         }
         Self { chain }
     }
+
+    /// Answer what never reaches the application: a path with a trailing
+    /// slash.
+    fn admit(request: &Request) -> Option<Response> {
+        if let Some(location) = without_trailing_slash(request.uri()) {
+            let mut response = http::Response::new(Body::Empty);
+            *response.status_mut() = StatusCode::PERMANENT_REDIRECT;
+            match http::HeaderValue::from_str(&location) {
+                Ok(location) => {
+                    response
+                        .headers_mut()
+                        .insert(http::header::LOCATION, location);
+                }
+                Err(error) => {
+                    tracing::error!(%error, location, "the path without its trailing slash is not a valid location");
+                    return Some(spark_http::text(StatusCode::BAD_REQUEST, "Bad Request\n"));
+                }
+            }
+            spark_http::label(&mut response, "redirect");
+            return Some(response);
+        }
+        None
+    }
+}
+
+/// Where a path with trailing slashes redirects to: the same path without
+/// them, keeping the query.
+fn without_trailing_slash(uri: &http::Uri) -> Option<String> {
+    let path = uri.path();
+    if path.len() <= 1 || !path.ends_with('/') {
+        return None;
+    }
+    let trimmed = path.trim_end_matches('/');
+    // Browsers read `//host` and `/\host` in a `Location` as another site.
+    if trimmed.starts_with("//") || trimmed.starts_with("/\\") {
+        return None;
+    }
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    Some(match uri.query() {
+        Some(query) => format!("{trimmed}?{query}"),
+        None => trimmed.to_owned(),
+    })
 }
 
 impl Dispatch for Pipeline {
@@ -124,7 +166,10 @@ impl Dispatch for Pipeline {
         }
         let method = request.method().clone();
         let encodings = compression::accepted(request.headers());
-        let response = self.chain.run(request).instrument(span.clone()).await;
+        let response = match Self::admit(&request) {
+            Some(response) => response,
+            None => self.chain.run(request).instrument(span.clone()).await,
+        };
         span.record("status", response.status().as_u16());
         let response = compression::compress(&method, &encodings, response);
         spark_http::into_transport(response)

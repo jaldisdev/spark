@@ -182,3 +182,65 @@ async fn a_converter_from_rust_and_from_the_configuration_conflicts() {
         .expect("startup must fail");
     assert!(error.to_string().contains("\"year\""), "{error}");
 }
+
+async fn serve(config: AppConfig) -> (spark::SparkServer, String) {
+    let server = server()
+        .config(config)
+        .start()
+        .await
+        .expect("the server must start");
+    let base = format!("http://{}", server.addresses().first().expect("an address"));
+    (server, base)
+}
+
+fn configured() -> AppConfig {
+    AppConfig::load(&fixture().join("config.json")).expect("a valid configuration")
+}
+
+fn not_following() -> reqwest::Client {
+    client();
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client")
+}
+
+fn location(response: &reqwest::Response) -> Option<&str> {
+    response
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+}
+
+#[tokio::test]
+async fn a_trailing_slash_redirects_to_the_path_without_it() {
+    let (server, base) = serve(configured()).await;
+    let client = not_following();
+
+    let response = client
+        .get(format!("{base}/archive/7/?view=full"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.status(), 308);
+    assert_eq!(location(&response), Some("/archive/7?view=full"));
+
+    let response = client
+        .get(format!("{base}/archive//"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(location(&response), Some("/archive"));
+
+    let response = client.get(format!("{base}/")).send().await.expect("works");
+    assert_eq!(response.status(), 200);
+
+    // Without its slashes this would be another site's address.
+    let response = client
+        .get(format!("{base}//evil.example/"))
+        .send()
+        .await
+        .expect("works");
+    assert_ne!(response.status(), 308);
+    server.shutdown().await.expect("the server must stop");
+}
