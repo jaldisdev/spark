@@ -17,20 +17,60 @@
 // limitations under the License.
 //
 
+import { existsSync } from 'node:fs';
+
 import { expect, test } from '../fixtures';
 
-// SPIKE (phase 8): a page served as its static shell, then resumed.
-test('a shell is resumed with what reads the request, and hydrates', async ({ page, context }) => {
-  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3100' }]);
-  const response = await context.request.get('/shell');
-  const html = await response.text();
-  // The shell carries the cached part and the fallback; the rest fills the hole.
-  expect(html).toContain('Looking you up…');
-  expect(html).toMatch(/Edition of \d{4}-/);
-  expect(html).toContain('ada');
+const started = new Date();
 
+test('the build keeps the static shell of a page with holes', () => {
+  const page = '.build/production/prerendered/pages/shell';
+  expect(existsSync(`${page}/shell.json`)).toBe(true);
+  expect(existsSync(`${page}/index.html`)).toBe(false);
+});
+
+test('the shell arrives at once, and the holes follow', async () => {
+  const response = await fetch('http://localhost:3100/shell', {
+    headers: { cookie: 'visitor=ada' },
+  });
+  const reader = response.body?.getReader();
+  if (reader === undefined) throw new Error('the page has no body');
+  const sent = performance.now();
+  const first = await reader.read();
+  const firstAfter = performance.now() - sent;
+  const shell = new TextDecoder().decode(first.value);
+  expect(shell).toContain('Looking you up…');
+  expect(shell).not.toContain('Welcome, ada');
+  let rest = '';
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    rest += new TextDecoder().decode(chunk.value);
+  }
+  expect(rest).toContain('Welcome, <!-- -->ada');
+  expect(performance.now() - sent).toBeGreaterThan(400);
+  expect(firstAfter).toBeLessThan(300);
+});
+
+test('a resumed page keeps what the shell was built with, and hydrates', async ({
+  page,
+  context,
+}) => {
+  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3100' }]);
   await page.goto('/shell');
   await expect(page.locator('#visitor')).toHaveText('Welcome, ada');
+  // Cached while the build rendered the shell, before this server started:
+  // the request renders it from the shell's snapshot, so the page agrees.
+  const edition = (await page.locator('#edition').textContent()) ?? '';
+  const built = new Date(edition.replace('Edition of ', ''));
+  expect(built.getTime()).toBeLessThan(started.getTime());
   await page.getByRole('button', { name: 'Clicked 0' }).click();
   await expect(page.getByRole('button', { name: 'Clicked 1' })).toBeVisible();
+});
+
+test('a navigation to a page with holes gets its whole payload', async ({ context }) => {
+  await context.addCookies([{ name: 'visitor', value: 'ada', url: 'http://localhost:3100' }]);
+  const response = await context.request.get('/shell', {
+    headers: { accept: 'text/x-component' },
+  });
+  expect(response.status()).toBe(200);
+  expect(await response.text()).toContain('ada');
 });

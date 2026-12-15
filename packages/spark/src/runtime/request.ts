@@ -24,6 +24,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { CacheLifetime } from '../config.js';
 import type { PageLocation } from './payload.js';
+import type { CachedEntry } from './plan.js';
 import type { ServerErrorReport } from './report.js';
 
 /**
@@ -66,6 +67,12 @@ export type RequestStore = {
    * forever, so it becomes a hole the request fills in.
    */
   shell: boolean;
+  /**
+   * Cached results a shell was rendered with, by key without dimensions:
+   * filled while the build renders it, read first when a request resumes it,
+   * so what the request renders agrees with the shell.
+   */
+  cacheSnapshot: Map<string, CachedEntry>;
 };
 
 /** A `'use cache'` function running: what it settles on as it runs. */
@@ -115,6 +122,7 @@ export function createRequestStore(
     stale: undefined,
     privateResults: new Map(),
     shell: false,
+    cacheSnapshot: new Map(),
   };
 }
 
