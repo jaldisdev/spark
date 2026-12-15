@@ -101,6 +101,8 @@ export type StoredShell = {
   html: string;
   postponed: unknown;
   cache: [string, CachedEntry][];
+  /** Whether it is the shell every URL of a route shares. */
+  route?: boolean;
 };
 
 /** Whether every unmatched slot has a default, which a full page load needs. */

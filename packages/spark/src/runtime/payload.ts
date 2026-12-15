@@ -29,6 +29,12 @@ export type SegmentPayload = {
   /** Identifies the segment across navigations: its directory and value. */
   key: string;
   /**
+   * The segment's React key when the page renders from or for the shell
+   * every URL of its route shares: its directory alone, the same for every
+   * parameter value, so the request's tree matches the shell's.
+   */
+  shellKey?: string;
+  /**
    * What the segment contributes to the URL, for
    * `useSelectedLayoutSegments`: fixed text, a parameter's value, or
    * `(group)`. Empty for the root, slots and pages.
@@ -86,6 +92,12 @@ export type PageLocation = {
   pathname: string;
   search: string;
   params: Record<string, string | number | string[]>;
+  /**
+   * Set while a static shell renders: `page` for one URL's, whose query is
+   * not known; `route` for the shell of every URL of a route, whose path
+   * and parameters are not known either.
+   */
+  shell?: 'page' | 'route';
 };
 
 export type Payload = {
