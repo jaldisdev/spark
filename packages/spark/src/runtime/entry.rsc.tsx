@@ -789,8 +789,9 @@ async function recover(failure: Failure, root: PlanNode, rendering: Rendering): 
 
 /**
  * A page rendered to be kept: rendered in full before it is answered, so the
- * answer can say which data it showed (`spark-prerender-tags`) and how long
- * it stays fresh (`spark-prerender-revalidate`).
+ * answer can say which data it showed (`spark-prerender-tags`), how long it
+ * stays fresh (`spark-prerender-revalidate`) and how long browsers may keep
+ * it (`spark-prerender-stale`).
  */
 async function prerendered(
   request: Request,
@@ -809,6 +810,9 @@ async function prerendered(
   headers.set('spark-prerender-tags', JSON.stringify([...store.tags]));
   if (store.revalidate !== undefined) {
     headers.set('spark-prerender-revalidate', String(store.revalidate));
+  }
+  if (store.stale !== undefined) {
+    headers.set('spark-prerender-stale', String(Math.floor(store.stale)));
   }
   return new Response(body, { status: response.status, headers });
 }

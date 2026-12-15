@@ -17,6 +17,8 @@ pre-1.0 caveat that minor versions may still break things.
 - `revalidateTag(tag, profile)` serves stale data while it is fetched again,
   until the profile's `expire`; `updateTag(tag)` invalidates at once from a
   server action.
+- A prerendered page's payload says how long browsers may keep it
+  (`spark-stale`), from the `stale` of the cached functions it used.
 - `basePath` serves the application under a path such as `/docs`.
 - `actions.maxBodyBytes` limits a server action's request body, 1 MiB by
   default; a larger one gets 413 before any JavaScript runs.

@@ -41,7 +41,10 @@ import { interruptOf } from '../interrupts.js';
 import { handleRedirectsWith, SegmentRoot } from './segments.js';
 
 const COMPONENT_TYPE = 'text/x-component';
+/** How long a prefetched page is used, unless the server says longer. */
 const PREFETCH_LIFETIME = 30_000;
+/** How long, in seconds, the server says a payload may be kept. */
+const STALE_HEADER = 'spark-stale';
 
 export type NavigateOptions = {
   /** Replace the current history entry instead of adding one. */
@@ -114,7 +117,15 @@ let interception: Interception = { origin: '', slot: undefined };
 const visited = new Map<string, Location>();
 const prefetched = new Map<
   string,
-  { state: string; dimensions: string; from: string; at: number; payload: Promise<Payload> }
+  {
+    state: string;
+    dimensions: string;
+    from: string;
+    at: number;
+    /** Milliseconds it may be used for; until the answer arrives, the shortest. */
+    lifetime: number;
+    payload: Promise<Payload>;
+  }
 >();
 let show: ((shown: Shown) => void) | undefined;
 const listeners = new Set<() => void>();
@@ -286,7 +297,8 @@ function adoptDimensions(payload: Payload): void {
 }
 
 function isFresh(
-  cached: { state: string; dimensions: string; from: string; at: number } | undefined,
+  cached:
+    { state: string; dimensions: string; from: string; at: number; lifetime: number } | undefined,
   state: string,
 ): boolean {
   return (
@@ -294,8 +306,16 @@ function isFresh(
     cached.state === state &&
     cached.dimensions === currentDimensions &&
     cached.from === fromPath() &&
-    Date.now() - cached.at < PREFETCH_LIFETIME
+    Date.now() - cached.at < cached.lifetime
   );
+}
+
+/** How long a payload may be used: what the server says, never under the default. */
+function lifetimeOf(response: Response): number {
+  const seconds = Number(response.headers.get(STALE_HEADER) ?? '');
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.max(seconds * 1000, PREFETCH_LIFETIME)
+    : PREFETCH_LIFETIME;
 }
 
 /** Show a new payload from the server, reusing what it left out. */
@@ -385,7 +405,7 @@ async function requestPayload(
   refresh = false,
   dismissed: readonly string[] = [],
   prefetching = false,
-): Promise<{ payload: Payload; url: string }> {
+): Promise<{ payload: Payload; url: string; lifetime: number }> {
   const headers: Record<string, string> = { accept: COMPONENT_TYPE };
   // Only for the development server's request log, which leaves prefetches out.
   if (prefetching) headers['spark-prefetch'] = '1';
@@ -402,7 +422,11 @@ async function requestPayload(
   // awaited rather than chained.
   const payload = await createFromFetch<Payload>(Promise.resolve(response));
   // Redirects are followed by fetch; the address bar shows where they led.
-  return { payload, url: response.url === '' ? url : response.url };
+  return {
+    payload,
+    url: response.url === '' ? url : response.url,
+    lifetime: lifetimeOf(response),
+  };
 }
 
 function scrollAfter(url: string): void {
@@ -541,12 +565,20 @@ export function prefetch(href: string): void {
   const state = encodedState();
   if (isFresh(prefetched.get(target.href), state)) return;
   const dimensions = currentDimensions;
-  const payload = requestPayload(target.href, state, false, [], true).then(
-    (result) => result.payload,
-  );
+  const entry = {
+    state,
+    dimensions,
+    from: fromPath(),
+    at: Date.now(),
+    lifetime: PREFETCH_LIFETIME,
+    payload: requestPayload(target.href, state, false, [], true).then((result) => {
+      entry.lifetime = result.lifetime;
+      return result.payload;
+    }),
+  };
   // A failed prefetch is simply not used; the navigation fetches again.
-  payload.catch(() => prefetched.delete(target.href));
-  prefetched.set(target.href, { state, dimensions, from: fromPath(), at: Date.now(), payload });
+  entry.payload.catch(() => prefetched.delete(target.href));
+  prefetched.set(target.href, entry);
 }
 
 /** Render every server component of the current page again. */

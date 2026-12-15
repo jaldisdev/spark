@@ -58,6 +58,9 @@ const TARGETS: &str = "/__spark/prerender";
 const TAGS_HEADER: &str = "spark-prerender-tags";
 /// The seconds a prerendered page stays fresh, as the page says.
 const REVALIDATE_HEADER: &str = "spark-prerender-revalidate";
+const STALE_HEADER: &str = "spark-prerender-stale";
+/// How long the browser may keep a payload, in seconds.
+const BROWSER_STALE_HEADER: &str = "spark-stale";
 /// Brotli quality for pages rendered while serving, where time matters more
 /// than the last few bytes; the build uses the best.
 const SERVING_QUALITY: u32 = 6;
@@ -76,6 +79,10 @@ struct Stored {
     tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revalidate: Option<u64>,
+    /// How long browsers may keep its payload, from the cached functions
+    /// it rendered with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stale: Option<u64>,
 }
 
 /// A page the application asks to prerender.
@@ -225,7 +232,7 @@ impl Prerendered {
     /// navigation, and whether it is stale. The query plays no part: a
     /// prerendered page has none.
     pub(crate) async fn serve(&self, request: &Request, key: &PageKey) -> Option<(Response, bool)> {
-        let stale = {
+        let (stale, browser_stale) = {
             let pages = self.pages();
             let page = pages.get(key)?;
             let expired = page.stored.revalidate.is_some_and(|seconds| {
@@ -233,7 +240,10 @@ impl Prerendered {
                     .elapsed()
                     .is_ok_and(|age| age >= Duration::from_secs(seconds))
             });
-            expired || self.invalidations.stamp(&all_tags(&page.stored)) != page.stamp
+            (
+                expired || self.invalidations.stamp(&all_tags(&page.stored)) != page.stamp,
+                page.stored.stale,
+            )
         };
         let wants_payload = request
             .headers()
@@ -253,6 +263,11 @@ impl Prerendered {
         response
             .headers_mut()
             .append(header::VARY, HeaderValue::from_static("accept"));
+        if wants_payload && let Some(seconds) = browser_stale {
+            response
+                .headers_mut()
+                .insert(BROWSER_STALE_HEADER, HeaderValue::from(seconds));
+        }
         Some((response, stale))
     }
 
@@ -368,15 +383,18 @@ fn reported_by(headers: &http::HeaderMap, previous: &Stored) -> Stored {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
         .unwrap_or_default();
-    let revalidate = headers
-        .get(REVALIDATE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok());
+    let number = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+    };
     Stored {
         path: previous.path.clone(),
         host: previous.host.clone(),
         tags,
-        revalidate,
+        revalidate: number(REVALIDATE_HEADER),
+        stale: number(STALE_HEADER),
     }
 }
 
@@ -447,6 +465,7 @@ pub async fn render_all(
             host: target.host.clone(),
             tags: Vec::new(),
             revalidate: None,
+            stale: None,
         };
         // Under a base path, the root is the base path itself: with its slash,
         // it would be redirected there.
@@ -508,12 +527,14 @@ mod tests {
                 host: None,
                 tags: vec!["news".to_owned()],
                 revalidate: None,
+                stale: None,
             },
             Stored {
                 path: "/".to_owned(),
                 host: Some("docs.example".to_owned()),
                 tags: Vec::new(),
                 revalidate: Some(3600),
+                stale: None,
             },
         ];
         for page in &stored {

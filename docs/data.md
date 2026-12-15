@@ -90,7 +90,7 @@ throw: read them outside and pass what you need. `dimensions()` may be read.
 
 After `revalidate`, the result is still served while one request computes
 it again in the background; after `expire`, the next request waits for a new
-one. `stale` is for the browser and not used yet. `cacheLife({ revalidate:
+one. `stale` is how long browsers may keep a prerendered page that used the result (see below). `cacheLife({ revalidate:
 60 })` sets seconds directly, `cacheLife` in `spark.config.ts` adds profiles
 or redefines these, and fields left out come from `default`. Without
 `cacheLife`, a result lasts as long as `default` and the shortest of the
@@ -127,6 +127,11 @@ Data fetched while an invalidation was happening is stored as already stale.
 
 Call these from server actions, route handlers or middleware; after an action,
 the page renders again with fresh data.
+
+A prerendered page's payload tells the browser how long it may reuse it
+when prefetched: the shortest `stale` of the cached functions it rendered
+with, and at least 30 seconds. Other pages' prefetches are used for 30
+seconds.
 
 From outside the application, such as a deploy script or after editing
 content elsewhere, `spark revalidate` does the same for every server sharing

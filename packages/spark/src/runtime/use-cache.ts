@@ -176,6 +176,7 @@ function propagate(
   if (store === undefined) return;
   // A prerendered page goes stale with the data it shows.
   for (const tag of tags) store.tags.add(tag);
+  if (lifetime.stale !== Infinity) store.stale = Math.min(store.stale ?? Infinity, lifetime.stale);
   if (lifetime.revalidate !== Infinity) {
     store.revalidate = Math.min(store.revalidate ?? Infinity, lifetime.revalidate);
   }
@@ -427,7 +428,13 @@ async function privateCall(
     inner: undefined,
     tags: new Set(),
   };
-  const call = (): Promise<unknown> => cacheScopeStorage.run(scope, () => run(...parameters));
+  const call = async (): Promise<unknown> => {
+    const result = await cacheScopeStorage.run(scope, () => run(...parameters));
+    // Kept nowhere on the server, a private result still bounds how long
+    // browsers may keep the page.
+    propagate({ ...settledLifetime(scope), revalidate: Infinity, expire: Infinity }, [], store);
+    return result;
+  };
   if (store === undefined) return call();
   let key: string;
   try {

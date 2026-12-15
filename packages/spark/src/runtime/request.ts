@@ -57,6 +57,8 @@ export type RequestStore = {
   tags: Set<string>;
   /** How long a prerendered page stays fresh, in seconds, as the page says. */
   revalidate: number | undefined;
+  /** How long browsers may keep what was rendered, from the cached functions it used. */
+  stale: number | undefined;
   /** Results of `'use cache: private'` functions, by key, for this request only. */
   privateResults: Map<string, Promise<unknown>>;
 };
@@ -105,6 +107,7 @@ export function createRequestStore(
     prerendering: undefined,
     tags: new Set(),
     revalidate: undefined,
+    stale: undefined,
     privateResults: new Map(),
   };
 }

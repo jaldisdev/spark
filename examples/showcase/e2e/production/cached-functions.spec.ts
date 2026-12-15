@@ -97,6 +97,13 @@ test('revalidateTag with a profile serves the old result while it is computed ag
     .not.toBe(shown);
 });
 
+test('a prerendered page tells browsers how long they may keep it', async ({ request }) => {
+  const response = await request.get('/cached-functions/kept', {
+    headers: { accept: 'text/x-component' },
+  });
+  expect(response.headers()['spark-stale']).toBe('120');
+});
+
 test("reading the request inside 'use cache' fails", async ({ request }) => {
   const response = await request.get('/cached-functions/refused');
   expect(response.status()).toBe(500);
