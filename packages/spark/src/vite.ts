@@ -19,7 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { access, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
@@ -45,6 +45,7 @@ import {
   type RouteEntry,
   type VirtualRouteFile,
 } from './routes.js';
+import { cachedTransform, writeFileAtomic, type TransformHandler } from './transform-cache.js';
 
 export type SparkOptions = {
   /** Spark's configuration file, relative to the project root. */
@@ -107,13 +108,6 @@ export default function spark(options: SparkOptions = {}): PluginOption[] {
 // Entries no build has asked for this long are removed
 const COMPILED_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;
 
-type TransformHandler = (
-  this: { environment: { name: string; config: { root: string } } },
-  code: string,
-  id: string,
-  meta: unknown,
-) => unknown;
-
 function isTransformHook(value: unknown): value is { handler: TransformHandler } {
   return (
     typeof value === 'object' &&
@@ -147,50 +141,15 @@ async function reactCompiler(buildDirectory: string): Promise<Plugin> {
   const plugin = await babel({ presets: [reactCompilerPreset()] });
   const hook = plugin.transform;
   if (!isTransformHook(hook)) throw new Error('the React Compiler plugin has no transform');
-  const transform = hook.handler;
-  const base = createHash('sha256');
-  for (const name of ['@rolldown/plugin-babel', 'babel-plugin-react-compiler', '@babel/core']) {
-    base.update(`${name}@${packageVersion(name)}\0`);
-  }
-  let pruned = false;
-  const cached: TransformHandler = async function (code, id, meta) {
-    const cache = path.resolve(
-      this.environment.config.root,
-      buildDirectory,
-      'cache',
-      'react-compiler',
-    );
-    if (!pruned) {
-      pruned = true;
-      await mkdir(cache, { recursive: true });
-      const now = Date.now();
-      for (const entry of await readdir(cache)) {
-        const file = path.join(cache, entry);
-        if (now - (await stat(file)).mtimeMs > COMPILED_LIFETIME_MS)
-          await rm(file, { force: true });
-      }
-    }
-    const key = base
-      .copy()
-      .update(this.environment.name)
-      .update('\0')
-      .update(id)
-      .update('\0')
-      .update(code)
-      .digest('hex');
-    const file = path.join(cache, `${key}.json`);
-    try {
-      const stored = await readFile(file, 'utf8');
-      await utimes(file, new Date(), new Date());
-      return JSON.parse(stored) as unknown;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    const result = await transform.call(this, code, id, meta);
-    await writeFile(file, JSON.stringify(result ?? null));
-    return result;
-  };
-  hook.handler = cached;
+  const salt = ['@rolldown/plugin-babel', 'babel-plugin-react-compiler', '@babel/core']
+    .map((name) => `${name}@${packageVersion(name)}`)
+    .join('\0');
+  hook.handler = cachedTransform(hook.handler, {
+    directory: (context) =>
+      path.resolve(context.environment.config.root, buildDirectory, 'cache', 'react-compiler'),
+    salt,
+    lifetimeMs: COMPILED_LIFETIME_MS,
+  });
   // Typed as the bundler's plugin, which Vite's extends with hooks this one
   // does not use; at run time it is a Vite plugin like any other
   return plugin as unknown as Plugin;
@@ -893,7 +852,7 @@ async function precompress(directory: string, cache: string): Promise<void> {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         const fresh = await compress(content);
         compressed = fresh.length < content.length ? fresh : Buffer.alloc(0);
-        await writeFile(cached, compressed);
+        await writeFileAtomic(cached, compressed);
       }
       if (compressed.length > 0) await writeFile(`${file}.${extension}`, compressed);
     }

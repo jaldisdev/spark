@@ -9,6 +9,15 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+### Fixed
+
+- A build no longer fails with `SyntaxError: Unexpected end of JSON input`
+  when the same module goes through the React Compiler twice at once: cache
+  entries are now written whole or not at all, and an empty or truncated
+  entry is compiled again instead of failing the build.
+- Output files with the same content no longer risk getting a truncated
+  `.br` or `.gz`: the precompression cache is written the same way.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
