@@ -76,8 +76,7 @@ impl StaticAssets {
         content_type: Option<&'static str>,
     ) -> Option<Response> {
         let method = request.method();
-        let content_type =
-            content_type.map_or_else(|| files::content_type(path), str::to_owned);
+        let content_type = content_type.map_or_else(|| files::content_type(path), str::to_owned);
         let compressible = compression::compressible(&content_type);
 
         // The precompressed variant is looked for before the file itself, as
@@ -157,11 +156,7 @@ impl StaticAssets {
     }
 
     /// The best precompressed variant of `path` the client accepts.
-    async fn variant(
-        &self,
-        path: &Path,
-        request: &Request,
-    ) -> Option<(OpenFile, Encoding)> {
+    async fn variant(&self, path: &Path, request: &Request) -> Option<(OpenFile, Encoding)> {
         for encoding in compression::accepted(request.headers()) {
             let mut name = path.as_os_str().to_owned();
             name.push(".");
@@ -284,7 +279,11 @@ mod tests {
             .serve(&get("/app.js", Some("gzip")))
             .await
             .expect("served");
-        assert!(!response.headers().contains_key(http::header::CONTENT_ENCODING));
+        assert!(
+            !response
+                .headers()
+                .contains_key(http::header::CONTENT_ENCODING)
+        );
         let body = response.into_body().collect().await.expect("read");
         assert_eq!(body, "plain");
     }

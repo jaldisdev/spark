@@ -102,7 +102,9 @@ pub fn conditional(request: &Request, mut response: Response) -> Response {
         http::header::VARY,
     ] {
         for value in parts.headers.get_all(&name) {
-            not_modified.headers_mut().append(name.clone(), value.clone());
+            not_modified
+                .headers_mut()
+                .append(name.clone(), value.clone());
         }
     }
     not_modified
