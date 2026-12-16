@@ -193,7 +193,28 @@ pub(crate) fn compress(method: &Method, accepted: &[Encoding], mut response: Res
         header::CONTENT_ENCODING,
         HeaderValue::from_static(encoding.token()),
     );
+    weaken_entity_tag(&mut parts.headers);
     Response::from_parts(parts, body)
+}
+
+/// A strong entity tag promises the exact bytes it was given for, which the
+/// compressed body no longer is; as a weak tag it still revalidates.
+fn weaken_entity_tag(headers: &mut HeaderMap) {
+    let Some(tag) = headers.get(header::ETAG) else {
+        return;
+    };
+    if tag.as_bytes().starts_with(b"W/") {
+        return;
+    }
+    match HeaderValue::from_bytes(&[b"W/", tag.as_bytes()].concat()) {
+        Ok(weak) => {
+            headers.insert(header::ETAG, weak);
+        }
+        Err(error) => {
+            tracing::error!(%error, "a strong entity tag could not be weakened; dropping it");
+            headers.remove(header::ETAG);
+        }
+    }
 }
 
 async fn compress_stream(body: Body, mut encoder: Encoder, sender: StreamSender) {
@@ -348,5 +369,38 @@ mod tests {
         for content_type in ["image/png", "application/octet-stream", "font/woff2"] {
             assert!(!compressible(content_type), "{content_type}");
         }
+    }
+
+    fn tagged(tag: &'static str) -> Response {
+        let mut response = crate::http::text(StatusCode::OK, "x".repeat(MINIMUM_SIZE as usize));
+        response
+            .headers_mut()
+            .insert(header::ETAG, HeaderValue::from_static(tag));
+        response
+    }
+
+    #[test]
+    fn compressing_weakens_a_strong_entity_tag() {
+        let compressed = compress(&Method::GET, &[Encoding::Gzip], tagged("\"abc\""));
+        assert_eq!(
+            compressed.headers().get(header::CONTENT_ENCODING),
+            Some(&HeaderValue::from_static("gzip"))
+        );
+        assert_eq!(
+            compressed.headers().get(header::ETAG),
+            Some(&HeaderValue::from_static("W/\"abc\""))
+        );
+
+        let weak = compress(&Method::GET, &[Encoding::Gzip], tagged("W/\"abc\""));
+        assert_eq!(
+            weak.headers().get(header::ETAG),
+            Some(&HeaderValue::from_static("W/\"abc\""))
+        );
+
+        let identity = compress(&Method::GET, &[], tagged("\"abc\""));
+        assert_eq!(
+            identity.headers().get(header::ETAG),
+            Some(&HeaderValue::from_static("\"abc\""))
+        );
     }
 }

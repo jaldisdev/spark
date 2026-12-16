@@ -24,6 +24,7 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use http::StatusCode;
+use sha2::{Digest, Sha256};
 use spark_transport::transport::{HttpRequest, HttpResponse, Scheme};
 pub use spark_transport::transport::{RequestBody, ResponseBody as Body};
 
@@ -47,6 +48,89 @@ pub fn text(status: StatusCode, body: impl Into<Bytes>) -> Response {
         http::HeaderValue::from_static("text/plain; charset=utf-8"),
     );
     response
+}
+
+/// `response` with an entity tag, answered as `304 Not Modified` when the
+/// request's `If-None-Match` shows the client already has it.
+///
+/// A response without an `ETag` is tagged with a hash of its body, which is
+/// only possible for a body held in memory; give a streamed or file body its
+/// own `ETag` before calling this. Only a successful answer to `GET` or `HEAD`
+/// is ever replaced.
+pub fn conditional(request: &Request, mut response: Response) -> Response {
+    let method = request.method();
+    if (method != http::Method::GET && method != http::Method::HEAD)
+        || !response.status().is_success()
+    {
+        return response;
+    }
+    if !response.headers().contains_key(http::header::ETAG)
+        && let Body::Bytes(body) = response.body()
+    {
+        match http::HeaderValue::from_str(&entity_tag(body)) {
+            Ok(tag) => {
+                response.headers_mut().insert(http::header::ETAG, tag);
+            }
+            Err(error) => {
+                tracing::error!(%error, "an entity tag is not a valid header value");
+                return response;
+            }
+        }
+    }
+    let Some(tag) = response
+        .headers()
+        .get(http::header::ETAG)
+        .and_then(|tag| tag.to_str().ok())
+    else {
+        return response;
+    };
+    if !matches_none(request.headers(), tag) {
+        return response;
+    }
+
+    let (parts, _) = response.into_parts();
+    let mut not_modified = http::Response::new(Body::Empty);
+    *not_modified.status_mut() = StatusCode::NOT_MODIFIED;
+    *not_modified.extensions_mut() = parts.extensions;
+    // The headers a 304 carries over from the response it stands for.
+    for name in [
+        http::header::CACHE_CONTROL,
+        http::header::CONTENT_LOCATION,
+        http::header::DATE,
+        http::header::ETAG,
+        http::header::EXPIRES,
+        http::header::VARY,
+    ] {
+        for value in parts.headers.get_all(&name) {
+            not_modified.headers_mut().append(name.clone(), value.clone());
+        }
+    }
+    not_modified
+}
+
+/// A strong tag for `body`. Compression weakens it on the way out.
+fn entity_tag(body: &[u8]) -> String {
+    let digest = Sha256::digest(body);
+    let hex: String = digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("\"{hex}\"")
+}
+
+/// Whether `If-None-Match` names `tag`, compared weakly as that header always
+/// is.
+fn matches_none(headers: &http::HeaderMap, tag: &str) -> bool {
+    let opaque = |tag: &str| tag.trim_start_matches("W/").to_owned();
+    let tag = opaque(tag);
+    headers
+        .get_all(http::header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|candidate| candidate == "*" || opaque(candidate) == tag)
 }
 
 pub(crate) fn from_transport(request: HttpRequest) -> Request {
@@ -102,4 +186,74 @@ pub(crate) fn authority(request: &Request) -> Option<&str> {
                 .get(http::header::HOST)
                 .and_then(|value| value.to_str().ok())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn get(if_none_match: Option<&str>) -> Request {
+        let mut request = http::Request::new(RequestBody::Empty);
+        if let Some(value) = if_none_match {
+            request.headers_mut().insert(
+                http::header::IF_NONE_MATCH,
+                http::HeaderValue::from_str(value).expect("a valid header value"),
+            );
+        }
+        request
+    }
+
+    fn strings() -> Response {
+        let mut response = text(StatusCode::OK, "{}");
+        response.headers_mut().insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_static("public, max-age=300"),
+        );
+        response
+    }
+
+    #[test]
+    fn a_body_in_memory_is_tagged_with_its_hash() {
+        let response = conditional(&get(None), strings());
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(http::header::ETAG)
+                .and_then(|tag| tag.to_str().ok()),
+            Some(entity_tag(b"{}").as_str())
+        );
+    }
+
+    #[test]
+    fn a_current_copy_is_answered_with_not_modified() {
+        let tag = entity_tag(b"{}");
+        for value in [
+            tag.clone(),
+            format!("W/{tag}"),
+            format!("\"other\", W/{tag}"),
+            "*".to_owned(),
+        ] {
+            let response = conditional(&get(Some(&value)), strings());
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{value}");
+            let headers = response.headers();
+            assert!(headers.contains_key(http::header::ETAG));
+            assert!(headers.contains_key(http::header::CACHE_CONTROL));
+            assert!(!headers.contains_key(http::header::CONTENT_TYPE));
+        }
+        let response = conditional(&get(Some("\"other\"")), strings());
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn only_successful_reads_are_replaced() {
+        let mut post = get(Some("*"));
+        *post.method_mut() = http::Method::POST;
+        assert_eq!(conditional(&post, strings()).status(), StatusCode::OK);
+        let missing = text(StatusCode::NOT_FOUND, "Not Found\n");
+        assert_eq!(
+            conditional(&get(Some("*")), missing).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }

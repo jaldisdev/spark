@@ -24,7 +24,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use http::{HeaderValue, Method, StatusCode};
-use spark_transport::files::{OpenFile, ResolvedRange};
+use spark_transport::files::{self, OpenFile, ResolvedRange};
 
 use crate::compression::{self, Encoding};
 use crate::http::{self as spark_http, Body, Request, Response};
@@ -76,29 +76,36 @@ impl StaticAssets {
         content_type: Option<&'static str>,
     ) -> Option<Response> {
         let method = request.method();
-        let file = match OpenFile::open(path).await {
-            Ok(file) => file,
-            Err(error) if error.is_not_found() => return None,
-            Err(error) => {
-                tracing::debug!(%error, "a static file could not be opened");
-                return None;
-            }
-        };
-
-        let content_type = content_type.map_or_else(|| file.content_type.clone(), str::to_owned);
-        let last_modified = file.last_modified();
+        let content_type =
+            content_type.map_or_else(|| files::content_type(path), str::to_owned);
         let compressible = compression::compressible(&content_type);
+
+        // The precompressed variant is looked for before the file itself, as
+        // opening a small file reads it whole, and that read would be thrown
+        // away whenever a variant is sent instead.
+        let variant = if compressible {
+            self.variant(path, request).await
+        } else {
+            None
+        };
+        let (file, encoding) = match variant {
+            Some((file, encoding)) => (file, Some(encoding)),
+            None => match OpenFile::open(path).await {
+                Ok(file) => (file, None),
+                Err(error) if error.is_not_found() => return None,
+                Err(error) => {
+                    tracing::debug!(%error, "a static file could not be opened");
+                    return None;
+                }
+            },
+        };
+        let last_modified = file.last_modified();
 
         let mut response = if not_modified_since(request, file.modified) {
             let mut response = http::Response::new(Body::Empty);
             *response.status_mut() = StatusCode::NOT_MODIFIED;
             response
         } else {
-            let (file, encoding) = if compressible {
-                self.variant(path, request).await.unwrap_or((file, None))
-            } else {
-                (file, None)
-            };
             let size = file.size;
             let body = if method == Method::HEAD {
                 Body::Empty
@@ -154,13 +161,13 @@ impl StaticAssets {
         &self,
         path: &Path,
         request: &Request,
-    ) -> Option<(OpenFile, Option<Encoding>)> {
+    ) -> Option<(OpenFile, Encoding)> {
         for encoding in compression::accepted(request.headers()) {
             let mut name = path.as_os_str().to_owned();
             name.push(".");
             name.push(encoding.extension());
             match OpenFile::open(PathBuf::from(name)).await {
-                Ok(file) => return Some((file, Some(encoding))),
+                Ok(file) => return Some((file, encoding)),
                 Err(error) if error.is_not_found() => {}
                 Err(error) => {
                     tracing::warn!(%error, "a precompressed static file could not be opened");
@@ -236,5 +243,49 @@ mod tests {
             assets.locate("/.build/index-abc.js"),
             Some(assets.root.join(".build/index-abc.js"))
         );
+    }
+
+    fn get(path: &str, accept_encoding: Option<&'static str>) -> Request {
+        let mut request = http::Request::new(spark_http::RequestBody::Empty);
+        *request.uri_mut() = path.parse().expect("a path");
+        if let Some(value) = accept_encoding {
+            request.headers_mut().insert(
+                http::header::ACCEPT_ENCODING,
+                HeaderValue::from_static(value),
+            );
+        }
+        request
+    }
+
+    #[tokio::test]
+    async fn a_precompressed_variant_is_sent_when_accepted() {
+        let directory = tempfile::tempdir().expect("a directory");
+        std::fs::write(directory.path().join("app.js"), "plain").expect("written");
+        std::fs::write(directory.path().join("app.js.br"), "brotli").expect("written");
+        let assets = StaticAssets::new(directory.path()).expect("exists");
+
+        let response = assets
+            .serve(&get("/app.js", Some("br, gzip")))
+            .await
+            .expect("served");
+        let headers = response.headers();
+        assert_eq!(
+            headers.get(http::header::CONTENT_ENCODING),
+            Some(&HeaderValue::from_static("br"))
+        );
+        assert_eq!(
+            headers.get(http::header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("text/javascript"))
+        );
+        let body = response.into_body().collect().await.expect("read");
+        assert_eq!(body, "brotli");
+
+        let response = assets
+            .serve(&get("/app.js", Some("gzip")))
+            .await
+            .expect("served");
+        assert!(!response.headers().contains_key(http::header::CONTENT_ENCODING));
+        let body = response.into_body().collect().await.expect("read");
+        assert_eq!(body, "plain");
     }
 }

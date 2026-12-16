@@ -126,6 +126,13 @@ pub fn resolve_range(start: Option<u64>, end: Option<u64>, size: u64) -> Resolve
     ResolvedRange::Partial { start, end, size }
 }
 
+/// The media type a file is sent as, going by its name.
+pub fn content_type(path: &Path) -> String {
+    mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string()
+}
+
 /// A file that has been opened and measured, ready to be sent.
 #[derive(Debug)]
 pub struct OpenFile {
@@ -187,10 +194,7 @@ impl OpenFile {
             return Err(FileError::NotAFile { path });
         }
         let file = tokio::fs::File::from_std(file);
-
-        let content_type = mime_guess::from_path(&path)
-            .first_or_octet_stream()
-            .to_string();
+        let content_type = content_type(&path);
 
         Ok(Self {
             size: metadata.len(),
