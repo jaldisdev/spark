@@ -9,8 +9,28 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- `spark_framework::http::conditional` gives a Rust route handler's response
+  an entity tag, a hash of its body unless it has one, and answers
+  `304 Not Modified` when the request's `If-None-Match` already names it.
+
+### Changed
+
+- A static file with a precompressed `.br` or `.gz` variant is sent without
+  reading the original first.
+
 ### Fixed
 
+- In `spark dev`, an application with Spark installed as a package (with
+  pnpm, for example) no longer fails to start with `Failed to resolve import
+  "@vitejs/plugin-rsc/browser"`, or with `usePathname() can only be used
+  inside a Spark page`: Spark is no longer pre-bundled for the browser, so
+  its client router exists once.
+- A compressed response carries a weak entity tag: a strong one promised the
+  exact bytes of the uncompressed body.
 - A build no longer fails with `SyntaxError: Unexpected end of JSON input`
   when the same module goes through the React Compiler twice at once: cache
   entries are now written whole or not at all, and an empty or truncated
