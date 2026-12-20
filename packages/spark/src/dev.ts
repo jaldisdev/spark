@@ -72,8 +72,10 @@ const CLIENT_ENTRIES = [
 
 export function devRunner(options: DevRunnerOptions): Plugin {
   // The endpoint hands out transformed server source, so only the isolates
-  // that were given this token may use it.
-  const token = randomBytes(32).toString('hex');
+  // that were given this token may use it. `spark dev` keeps one for all of
+  // Vite's restarts: the server it started still serves the pages the browser
+  // reloads into until it is restarted on the new runner.
+  const token = process.env[DEV_TOKEN_VARIABLE] ?? randomBytes(32).toString('hex');
   return {
     name: 'spark:dev-runner',
     apply: 'serve',
@@ -273,6 +275,9 @@ async function serveSource(
 
 /** Where `spark dev` runs the Spark server; set before Vite starts. */
 export const DEV_BACKEND_VARIABLE = 'SPARK_DEV_BACKEND';
+
+/** The token the dev runner's isolates use with Vite; set by `spark dev` before Vite starts. */
+export const DEV_TOKEN_VARIABLE = 'SPARK_DEV_TOKEN';
 
 async function isFile(file: string): Promise<boolean> {
   try {

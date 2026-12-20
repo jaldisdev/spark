@@ -23,6 +23,7 @@
 // `start` and anything else not handled here goes to the server binary.
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, watch } from 'node:fs';
 import { access, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -34,7 +35,7 @@ import { styleText } from 'node:util';
 
 import { createBuilder, createServer, loadEnv, type Logger, type ViteDevServer } from 'vite';
 
-import { DEV_BACKEND_VARIABLE } from './dev.js';
+import { DEV_BACKEND_VARIABLE, DEV_TOKEN_VARIABLE } from './dev.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 import { COLOUR_CODE, duration, Progress, type Step } from './terminal.js';
 import type { SparkConfigApi } from './vite.js';
@@ -599,6 +600,7 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   const native = await exists(path.join(root, 'Cargo.toml'));
   const backendPort = await freePort();
   process.env[DEV_BACKEND_VARIABLE] = `http://127.0.0.1:${String(backendPort)}`;
+  process.env[DEV_TOKEN_VARIABLE] = randomBytes(32).toString('hex');
 
   const compile = async (): Promise<string> => {
     progress.begin(['Compiling the native code']);
@@ -700,48 +702,66 @@ async function dev(root: string, arguments_: readonly string[]): Promise<void> {
     }, 100);
   };
 
-  // The dev runner is rewritten whenever Vite (re)starts, with a new token.
+  // A restart of Vite closes its watcher and puts a new one in its place, on
+  // the same server object, with the settings `spark.config` has now.
+  const watchSources = (watcher: ViteDevServer['watcher']): void => {
+    const changed = (file: string): void => {
+      if (changesRouteTree(file, root)) restart('The route tree changed');
+    };
+    watcher.on('add', changed);
+    watcher.on('unlink', changed);
+    // Routes declared in code may change with any edit to their modules.
+    const declarations = path.join(root, 'src/routes');
+    watcher.on('change', (file) => {
+      const declaring =
+        file.startsWith(declarations + path.sep) ||
+        (path.dirname(file) === path.dirname(declarations) &&
+          /^routes\.[jt]sx?$/.test(path.basename(file)));
+      if (declaring) restart('The route declarations changed');
+    });
+    if (native) {
+      watcher.add([path.join(root, 'Cargo.toml')]);
+      watcher.on('change', (file) => {
+        if (file.endsWith('.rs') || path.basename(file) === 'Cargo.toml') {
+          restart(`${path.relative(root, file)} changed`, true);
+        }
+      });
+    }
+    // Files the server reads when it starts, listed in `dev.restartOn`
+    const restartOn = restartTargets(vite, root);
+    if (restartOn.length > 0) {
+      watcher.add(restartOn);
+      const restartFor = (file: string): void => {
+        const named = restartOn.some(
+          (entry) => file === entry || file.startsWith(entry + path.sep),
+        );
+        if (named) restart(`${path.relative(root, file)} changed`, false, true);
+      };
+      watcher.on('change', restartFor);
+      watcher.on('add', restartFor);
+      watcher.on('unlink', restartFor);
+    }
+  };
+  let watched = vite.watcher;
+  watchSources(watched);
+
+  // The dev runner is rewritten whenever Vite (re)starts.
   const runnerDirectory = path.join(root, '.build/dev');
   await mkdir(runnerDirectory, { recursive: true });
   const runnerWatcher = watch(runnerDirectory, (_event, name) => {
+    if (name !== 'ready') return;
     // Vite writes it on every start, so this is routine rather than news.
-    if (name === 'ready') restart(undefined);
+    // After a restart of Vite, which `spark.config` changing causes, pages
+    // reload once the server has the new settings: the browser reloaded by
+    // itself as soon as Vite was back, while the old server still answered.
+    const viteRestarted = vite.watcher !== watched;
+    if (viteRestarted) {
+      watched = vite.watcher;
+      watchSources(watched);
+    }
+    restart(undefined, false, viteRestarted);
   });
 
-  const changed = (file: string): void => {
-    if (changesRouteTree(file, root)) restart('The route tree changed');
-  };
-  vite.watcher.on('add', changed);
-  vite.watcher.on('unlink', changed);
-  // Routes declared in code may change with any edit to their modules.
-  const declarations = path.join(root, 'src/routes');
-  vite.watcher.on('change', (file) => {
-    const declaring =
-      file.startsWith(declarations + path.sep) ||
-      (path.dirname(file) === path.dirname(declarations) &&
-        /^routes\.[jt]sx?$/.test(path.basename(file)));
-    if (declaring) restart('The route declarations changed');
-  });
-  if (native) {
-    vite.watcher.add([path.join(root, 'Cargo.toml')]);
-    vite.watcher.on('change', (file) => {
-      if (file.endsWith('.rs') || path.basename(file) === 'Cargo.toml') {
-        restart(`${path.relative(root, file)} changed`, true);
-      }
-    });
-  }
-  // Files the server reads when it starts, listed in `dev.restartOn`
-  const restartOn = restartTargets(vite, root);
-  if (restartOn.length > 0) {
-    vite.watcher.add(restartOn);
-    const restartFor = (file: string): void => {
-      const named = restartOn.some((entry) => file === entry || file.startsWith(entry + path.sep));
-      if (named) restart(`${path.relative(root, file)} changed`, false, true);
-    };
-    vite.watcher.on('change', restartFor);
-    vite.watcher.on('add', restartFor);
-    vite.watcher.on('unlink', restartFor);
-  }
   await start();
   progress.line(
     `${progress.style('green', '✓')} Ready in ${duration(performance.now() - started)}`,

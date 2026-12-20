@@ -9,6 +9,17 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+### Fixed
+
+- In `spark dev`, changing `spark.config.ts` no longer shows `Internal Server
+  Error` until the page is reloaded by hand: the server started before the
+  change keeps answering while Vite restarts, and pages reload once the
+  server has the new settings.
+- In `spark dev`, changes to the route tree, to routes declared in code, to
+  native code and to the files in `dev.restartOn` restart the server again
+  after `spark.config.ts` has changed, and `dev.restartOn` takes the paths
+  it names now.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
