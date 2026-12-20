@@ -109,7 +109,13 @@ export function devRunner(options: DevRunnerOptions): Plugin {
           // the app fails to load or reloads. Crawling from the route files
           // reaches every client module the app can render, and settles the
           // packages once, at startup.
-          client: { optimizeDeps: { entries: CLIENT_ENTRIES } },
+          //
+          // Spark itself stays out: the browser entry loads its runtime from
+          // the package's files, so a pre-bundled `navigation` or `link` would
+          // carry a second router whose hooks never see the page's context,
+          // and whose import of the RSC plugin would have to resolve from the
+          // application, where a strict installation does not put it.
+          client: { optimizeDeps: { entries: CLIENT_ENTRIES, exclude: ['@jaldis/spark'] } },
         },
         // The development overlay shows files relative to the project.
         define: { __SPARK_DEV_ROOT__: JSON.stringify(root) },
