@@ -35,7 +35,7 @@ import { styleText } from 'node:util';
 
 import { createBuilder, createServer, loadEnv, type Logger, type ViteDevServer } from 'vite';
 
-import { DEV_BACKEND_VARIABLE, DEV_TOKEN_VARIABLE } from './dev.js';
+import { DEV_BACKEND_VARIABLE, DEV_TOKEN_VARIABLE, sparkVersion } from './dev.js';
 import { newReleaseId, publishRelease, RELEASE_VARIABLE, releaseDirectory } from './release.js';
 import { COLOUR_CODE, duration, Progress, type Step } from './terminal.js';
 import type { SparkConfigApi } from './vite.js';
@@ -250,14 +250,6 @@ function viteConfig(root: string): { configFile: string; configLoader?: 'native'
   };
 }
 
-/** This package's version, for the CLI's heading. */
-async function version(): Promise<string> {
-  const manifest = JSON.parse(
-    await readFile(new URL('../package.json', import.meta.url), 'utf8'),
-  ) as { version?: unknown };
-  return typeof manifest.version === 'string' ? manifest.version : 'unknown';
-}
-
 /** Vite's messages as part of a step: its file listing is kept, its warnings listed. */
 function stepLogger(step: Step): Logger {
   const warnedOnce = new Set<string>();
@@ -411,7 +403,7 @@ function printRoutes(
 
 async function build(root: string, verbose: boolean): Promise<void> {
   const progress = new Progress({ verbose });
-  progress.heading(await version(), 'build');
+  progress.heading(await sparkVersion(), 'build');
   environmentFacts(progress, root, 'production');
   progress.line();
   const started = performance.now();
@@ -595,7 +587,7 @@ function changesRouteTree(file: string, root: string): boolean {
 
 async function dev(root: string, arguments_: readonly string[]): Promise<void> {
   const progress = new Progress();
-  progress.heading(await version(), 'dev');
+  progress.heading(await sparkVersion(), 'dev');
   const started = performance.now();
   const native = await exists(path.join(root, 'Cargo.toml'));
   const backendPort = await freePort();
@@ -858,7 +850,7 @@ function networkAddress(): string | undefined {
 /** `spark start`: the heading and addresses, then the server binary's own output. */
 async function start(root: string, arguments_: readonly string[]): Promise<number> {
   const progress = new Progress();
-  progress.heading(await version(), 'start');
+  progress.heading(await sparkVersion(), 'start');
   const started = performance.now();
   const { host, port } = await startAddress(root, arguments_);
   const scheme = arguments_.includes('--tls') ? 'https' : 'http';

@@ -46,6 +46,24 @@ test('a server error opens the overlay with its source', async ({ page }) => {
   await expect.poll(() => overlayText(page, '.trigger')).toBe('1 issue');
 });
 
+test('the overlay copies the error with its stack and the Spark version', async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/broken');
+  await expect.poll(() => overlayText(page, '.badge')).toBe('Server error');
+
+  await page.getByRole('button', { name: 'Copy error' }).click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toContain('## Error Type\nServer error');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('Error: This page is broken on purpose.');
+  expect(copied).toContain('src/app/default/broken/page.tsx:');
+  expect(copied).toMatch(/Spark version: \d+\.\d+\.\d+/);
+});
+
 test('a healthy page shows no overlay', async ({ page }) => {
   await page.goto('/about');
   await expect(page.getByRole('heading', { name: 'About this demo' })).toBeVisible();

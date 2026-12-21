@@ -70,6 +70,14 @@ const CLIENT_ENTRIES = [
   '!**/*.d.{ts,mts,cts}',
 ];
 
+/** This package's version, for the CLI's heading and the error overlay. */
+export async function sparkVersion(): Promise<string> {
+  const manifest = JSON.parse(
+    await readFile(new URL('../package.json', import.meta.url), 'utf8'),
+  ) as { version?: unknown };
+  return typeof manifest.version === 'string' ? manifest.version : 'unknown';
+}
+
 export function devRunner(options: DevRunnerOptions): Plugin {
   // The endpoint hands out transformed server source, so only the isolates
   // that were given this token may use it. `spark dev` keeps one for all of
@@ -79,7 +87,7 @@ export function devRunner(options: DevRunnerOptions): Plugin {
   return {
     name: 'spark:dev-runner',
     apply: 'serve',
-    config(userConfig) {
+    async config(userConfig) {
       const environment = {
         resolve: {
           // Spark's runtime cannot load Node packages as they are installed,
@@ -119,8 +127,12 @@ export function devRunner(options: DevRunnerOptions): Plugin {
           // application, where a strict installation does not put it.
           client: { optimizeDeps: { entries: CLIENT_ENTRIES, exclude: ['@jaldis/spark'] } },
         },
-        // The development overlay shows files relative to the project.
-        define: { __SPARK_DEV_ROOT__: JSON.stringify(root) },
+        define: {
+          // The development overlay shows files relative to the project.
+          __SPARK_DEV_ROOT__: JSON.stringify(root),
+          // Copied errors say which Spark they happened in.
+          __SPARK_VERSION__: JSON.stringify(await sparkVersion()),
+        },
         server: {
           // The browser loads Spark's own client modules from wherever the
           // package is, which may be outside the project when it is linked.

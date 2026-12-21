@@ -77,6 +77,7 @@ const FRAMEWORK_PATHS = (() => {
 })();
 
 declare const __SPARK_DEV_ROOT__: string;
+declare const __SPARK_VERSION__: string;
 
 const STYLE = `
 :host { all: initial; }
@@ -296,6 +297,34 @@ function displayFile(file: string): string {
   return file.startsWith('/@fs/') ? absolute : file.replace(/^\/(?=src\/)/, '');
 }
 
+function formatFrame(frame: Frame): string {
+  const location = `${displayFile(frame.file)}:${String(frame.line)}:${String(frame.column)}`;
+  return frame.name === undefined ? `    at ${location}` : `    at ${frame.name} (${location})`;
+}
+
+/** The error as plain text, for pasting into an issue or a conversation. */
+function errorReport(error: CollectedError, frames: readonly Frame[]): string {
+  const sections = [`## Error Type\n${KIND_LABELS[error.kind]}`];
+  const message = error.message === '' ? error.name : `${error.name}: ${error.message}`;
+  const stack = frames.map(formatFrame).join('\n');
+  sections.push(`## Error Message\n${message}${stack === '' ? '' : `\n\n${stack}`}`);
+  if (error.where !== undefined) {
+    const phase = PHASE_LABELS[error.where.phase] ?? error.where.phase;
+    sections.push(`## Location\n${phase} · ${error.where.method} ${error.where.url}`);
+  }
+  const buildFrame = error.buildFrame?.trim() ?? '';
+  if (buildFrame !== '') sections.push(`## Code Frame\n${buildFrame}`);
+  const at = error.buildLocation;
+  if (at !== undefined) {
+    const position = at.line === undefined ? '' : `:${String(at.line)}:${String(at.column ?? 1)}`;
+    sections.push(`## File\n${displayFile(at.file)}${position}`);
+  }
+  const componentStack = error.componentStack?.trim() ?? '';
+  if (componentStack !== '') sections.push(`## Component Stack\n${componentStack}`);
+  sections.push(`Spark version: ${__SPARK_VERSION__}`);
+  return `${sections.join('\n\n')}\n`;
+}
+
 class Overlay {
   private readonly host = document.createElement('spark-dev-overlay');
   private readonly root: HTMLDivElement;
@@ -497,11 +526,19 @@ class Overlay {
       this.errors.splice(this.index, 1);
       this.clear([]);
     });
+    const copy = element('button', 'action', 'Copy error');
+    copy.title = 'Copy the error, its stack and the Spark version';
+    copy.addEventListener('click', () => {
+      this.copy(error, copy).catch((failure: unknown) => {
+        console.error('copying the error failed:', failure);
+        copy.textContent = 'Copying failed';
+      });
+    });
     const reload = element('button', 'action', 'Reload the page');
     reload.addEventListener('click', () => {
       location.reload();
     });
-    main.append(element('div', 'actions', dismiss, reload));
+    main.append(element('div', 'actions', copy, dismiss, reload));
 
     const notice = element('div', 'notice');
     notice.innerHTML =
@@ -513,6 +550,15 @@ class Overlay {
       if (event.target === backdrop) this.setOpen(false);
     });
     return backdrop;
+  }
+
+  private async copy(error: CollectedError, button: HTMLButtonElement): Promise<void> {
+    const frames = error.kind === 'build' ? [] : await this.frames(error);
+    await navigator.clipboard.writeText(errorReport(error, frames));
+    button.textContent = 'Copied';
+    setTimeout(() => {
+      button.textContent = 'Copy error';
+    }, 2000);
   }
 
   private frameHeader(frame: {
