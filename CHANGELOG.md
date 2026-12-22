@@ -9,6 +9,14 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+### Added
+
+- The error overlay of `spark dev` copies an error to the clipboard with its
+  type, message, stack, where it happened, its component stack and the Spark
+  version, ready to paste into an issue.
+
 ### Fixed
 
 - In `spark dev`, changing `spark.config.ts` no longer shows `Internal Server
