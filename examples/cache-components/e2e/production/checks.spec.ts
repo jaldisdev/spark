@@ -61,3 +61,14 @@ test('uncached data is a hole in the shell, however fast it answers', async ({ r
   expect(html).toContain('fresh-from-fetch');
   expect(html).toMatch(/Visits <!-- -->\d+/);
 });
+
+test('a page under ensureStatic = shell keeps a shell, and one requiring navigation is stored whole', async ({
+  request,
+}) => {
+  const pages = '.build/production/prerendered/pages/ensured';
+  expect(existsSync(`${pages}/shell.json`)).toBe(true);
+  expect(existsSync(`${pages}/whole/index.html`)).toBe(true);
+  expect(existsSync(`${pages}/whole/shell.json`)).toBe(false);
+  expect(await (await request.get('/ensured')).text()).toMatch(/Welcome, (?:<!-- -->)?stranger/);
+  expect(await (await request.get('/ensured/whole')).text()).toContain('Edition of');
+});

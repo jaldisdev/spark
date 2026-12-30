@@ -9,6 +9,12 @@ pre-1.0 caveat that minor versions may still break things.
 
 ## [Unreleased]
 
+### Added
+
+- `export const ensureStatic` from a page or layout requires its pages to
+  stay static under `cacheComponents`: `'shell'` fails the build for an
+  empty static shell, `'navigation'` for any hole, naming what made it.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

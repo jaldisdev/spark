@@ -78,6 +78,8 @@ export type RequestStore = {
   pendingCache: Map<string, number>;
   /** What a shell's render did that a shell cannot hold, to fail its build with. */
   shellProblems: string[];
+  /** What made the holes of a shell, in the order they were made, for messages. */
+  holes: Set<string>;
   /** Set while a shell's metadata resolves: its head is static, so the request is refused. */
   shellMetadata: boolean;
   /**
@@ -144,6 +146,7 @@ export function createRequestStore(
     cacheSnapshot: new Map(),
     pendingCache: new Map(),
     shellProblems: [],
+    holes: new Set(),
     shellMetadata: false,
     shellCheck: undefined,
     genericShell: false,
@@ -192,6 +195,7 @@ export function shellHole<T>(store: RequestStore, caller: string): Promise<T> {
       `${caller} is read by the metadata of ${new URL(store.request.url).pathname}, which is kept as a static shell: its head is rendered once, for every request, and cannot read the request`,
     );
   }
+  store.holes.add(caller);
   return hole();
 }
 
@@ -236,10 +240,12 @@ function guardCommands(): void {
   Object.defineProperty(globalThis, COMMANDS_KEY, {
     configurable: true,
     value: Object.freeze({
-      invoke: (plugin: string, command: string, parameters: unknown[]): Promise<unknown> =>
-        application(plugin) && uncachedInShell() !== undefined
-          ? hole()
-          : bridge.invoke(plugin, command, parameters),
+      invoke: (plugin: string, command: string, parameters: unknown[]): Promise<unknown> => {
+        const store = application(plugin) ? uncachedInShell() : undefined;
+        if (store === undefined) return bridge.invoke(plugin, command, parameters);
+        store.holes.add(`the command ${plugin}.${command}()`);
+        return hole();
+      },
       invokeSync: (plugin: string, command: string, parameters: unknown[]): unknown => {
         // It cannot wait for the request: it is refused instead.
         if (application(plugin)) refuseInShell(`The command ${plugin}.${command}()`);

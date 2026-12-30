@@ -21,6 +21,8 @@
 // browser errors is not used here.
 import { expect, test, type Page } from '@playwright/test';
 
+import { freePort, serve, writeApplication } from '../scratch';
+
 function overlayText(page: Page, selector: string): Promise<string | null> {
   return page.evaluate(
     (selector) =>
@@ -43,4 +45,37 @@ test('a page whose shell is fine shows no overlay', async ({ page }) => {
   await expect(page.locator('#visitor')).toBeVisible();
   await page.waitForTimeout(500);
   expect(await overlayText(page, '.trigger')).toBeNull();
+});
+
+test('a page breaking its ensureStatic shows in the overlay while developing', async ({ page }) => {
+  test.setTimeout(180_000);
+  const root = await writeApplication('ensure-development', {
+    'page.tsx': `import { cookies } from '@jaldis/spark/headers';
+import { Suspense } from 'react';
+
+export const ensureStatic = 'navigation';
+
+async function Visitor() {
+  return <p id="visitor">{(await cookies()).get('visitor')?.value ?? 'stranger'}</p>;
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Looking you up…</p>}>
+      <Visitor />
+    </Suspense>
+  );
+}
+`,
+  });
+  const server = await serve(root, 'dev', await freePort());
+  try {
+    await page.goto(server.url);
+    await expect(page.locator('#visitor')).toHaveText('stranger');
+    await expect
+      .poll(() => overlayText(page, '.exception-value'))
+      .toContain("/ must be stored whole, as page.tsx exports ensureStatic = 'navigation'");
+  } finally {
+    await server.stop();
+  }
 });

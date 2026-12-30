@@ -160,7 +160,9 @@ async function cachedFetch(
     : uncachedInShell();
   if (policy === undefined) {
     // Not cached, so per request: a hole in a static shell.
-    return shell === undefined ? upstream(request) : hole();
+    if (shell === undefined) return upstream(request);
+    shell.holes.add(`an uncached fetch of ${request.url}`);
+    return hole();
   }
   // Cached, so the shell lasts as long as the response does.
   if (shell !== undefined && policy.revalidate !== null) {

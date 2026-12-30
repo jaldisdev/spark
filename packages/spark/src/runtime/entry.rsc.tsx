@@ -853,6 +853,20 @@ function refusedSearchParams(file: string): Promise<SearchParams> {
 }
 
 /**
+ * The search parameters of a static shell: a hole, recorded as one only once
+ * the page awaits them, since every page is handed them.
+ */
+function searchParamsHole(store: RequestStore): Promise<SearchParams> {
+  const waiting = {
+    then() {
+      store.holes.add('searchParams');
+    },
+  };
+  // Pages only ever await it, which needs nothing but `then`.
+  return waiting as unknown as Promise<SearchParams>;
+}
+
+/**
  * What `name` gives where it cannot be known: a thenable rather than a
  * rejected promise, so nothing is reported unless it is awaited.
  */
@@ -895,6 +909,16 @@ const ROUTE_SHELL_HEADER = 'spark-route-shell';
 /** The URLs of every page that exports `prerender = true`. */
 async function prerenderTargets(): Promise<PrerenderTarget[]> {
   const targets: PrerenderTarget[] = [];
+  if (!CACHE_COMPONENTS) {
+    for (const file of files) {
+      if (!/(?:^|\/)(?:page|layout)\.[jt]sx?$/.test(file)) continue;
+      if ((await load(file))?.['ensureStatic'] !== undefined) {
+        throw new Error(
+          `${file} exports ensureStatic, which needs cacheComponents: true in spark.config.ts`,
+        );
+      }
+    }
+  }
   for (const file of files) {
     if (!/(?:^|\/)page\.[jt]sx?$/.test(file)) continue;
     // A parallel route's page shows inside another page, never on its own.
@@ -1204,7 +1228,7 @@ async function respond(
   }
   const rendering: Rendering = {
     searchParams: store.shell
-      ? hole()
+      ? searchParamsHole(store)
       : store.prerendering === undefined
         ? Promise.resolve(searchParamsOf(target))
         : refusedSearchParams(store.prerendering),
@@ -1332,7 +1356,7 @@ async function respond(
     // Only middleware that leaves prerendered pages alone lets a page without
     // holes be served from files; otherwise it is resumed like any shell.
     const middleware = unprerenderable(context, new URL(request.url).pathname) !== undefined;
-    return buildShell(payload, middleware, await mayBlock(plan));
+    return buildShell(payload, middleware, await shellRequirements(plan));
   }
   if (deliver !== undefined) {
     deliver(payload);
@@ -1416,26 +1440,128 @@ async function settled(store: RequestStore): Promise<void> {
   }
 }
 
-/**
- * Whether a page or layout the plan renders lets the page wait for the
- * request without a shell (`export const instant = false`).
- */
-async function mayBlock(plan: Plan): Promise<boolean> {
-  const files: string[] = [];
-  const visit = (node: PlanNode): void => {
-    for (const kind of ['layout', 'page'] as const) {
-      const file = node.files[kind];
-      if (file !== undefined) files.push(file);
-    }
-    for (const slot of [node.children, ...Object.values(node.slots)]) {
-      if (slot?.kind === 'matched') visit(slot.node);
-    }
-  };
-  visit(plan.root);
-  for (const file of files) {
-    if ((await load(file))?.['instant'] === false) return true;
+/** How static a page must stay, as `export const ensureStatic` says. */
+type StaticLevel = 'shell' | 'navigation';
+
+const STATIC_RANK = { shell: 1, navigation: 2 } as const;
+
+/** An `ensureStatic` a page or layout exports, and its file. */
+type StaticSetting = { level: StaticLevel | false; file: string };
+
+/** What the segments a plan renders ask of the page's static shell. */
+type ShellRequirements = {
+  /** The file that lets the page wait for the request without a shell (`instant = false`). */
+  mayWait: string | undefined;
+  /** The strictest `ensureStatic` of the segments, and the file that sets it. */
+  ensureStatic: { level: StaticLevel; file: string } | undefined;
+};
+
+function staticLevelOf(file: string, value: unknown): StaticLevel | false | undefined {
+  if (value === undefined || value === 'auto') return undefined;
+  if (value === false || value === 'shell' || value === 'navigation') return value;
+  throw new Error(
+    `${file} exports ensureStatic = ${JSON.stringify(value)}; it must be 'auto', 'shell', 'navigation' or false`,
+  );
+}
+
+function rankOf(level: StaticLevel | false): number {
+  return level === false ? 0 : STATIC_RANK[level];
+}
+
+function stricter(
+  current: StaticSetting | undefined,
+  candidate: StaticSetting | undefined,
+): StaticSetting | undefined {
+  if (current === undefined) return candidate;
+  if (candidate === undefined) return current;
+  return rankOf(candidate.level) > rankOf(current.level) ? candidate : current;
+}
+
+/** Refuse a segment's `ensureStatic` that undoes the one above it. */
+function checkOverride(above: StaticSetting, below: StaticSetting): void {
+  if ((above.level === false) !== (below.level === false)) {
+    throw new Error(
+      `${below.file} exports ensureStatic = ${JSON.stringify(below.level)}, but ${above.file} above it exports ${JSON.stringify(above.level)}: false and a static level cannot be mixed between a segment and the segments below it`,
+    );
   }
-  return false;
+  if (rankOf(below.level) < rankOf(above.level)) {
+    throw new Error(
+      `${below.file} exports ensureStatic = ${JSON.stringify(below.level)}, but ${above.file} above it requires ${JSON.stringify(above.level)}: a segment may only make it stricter`,
+    );
+  }
+}
+
+/**
+ * What the pages and layouts the plan renders ask of its shell. A segment's
+ * `ensureStatic` holds for the whole page: what is below it may only be
+ * stricter, and parallel routes rendered together set the same value or
+ * none.
+ */
+async function shellRequirements(plan: Plan): Promise<ShellRequirements> {
+  let mayWait: string | undefined;
+  let strictest: StaticSetting | undefined;
+  /** The strictest setting the node and the segments below it export. */
+  const visit = async (
+    node: PlanNode,
+    above: StaticSetting | undefined,
+  ): Promise<StaticSetting | undefined> => {
+    const settingOf = async (file: string | undefined): Promise<StaticSetting | undefined> => {
+      if (file === undefined) return undefined;
+      const module = await load(file);
+      if (module?.['instant'] === false) mayWait ??= file;
+      const level = staticLevelOf(file, module?.['ensureStatic']);
+      return level === undefined ? undefined : { level, file };
+    };
+    const own = await settingOf(node.files.layout);
+    if (own !== undefined && above !== undefined) checkOverride(above, own);
+    const inherited = own ?? above;
+    // A page is what its layout shows as `children`, beside the layout's
+    // parallel routes: it is one of them, not above them.
+    const outlets: Array<() => Promise<StaticSetting | undefined>> = [
+      async () => {
+        const page = await settingOf(node.files.page);
+        if (page !== undefined && inherited !== undefined) checkOverride(inherited, page);
+        return page;
+      },
+      ...[node.children, ...Object.values(node.slots)].map(
+        (slot) => () =>
+          slot?.kind === 'matched' ? visit(slot.node, inherited) : Promise.resolve(undefined),
+      ),
+    ];
+    let set: StaticSetting | undefined;
+    for (const outlet of outlets) {
+      const below = await outlet();
+      if (below === undefined) continue;
+      if (set !== undefined && set.level !== below.level) {
+        throw new Error(
+          `${set.file} and ${below.file} are rendered together in parallel routes but export different ensureStatic values (${JSON.stringify(set.level)} and ${JSON.stringify(below.level)}): parallel routes rendered together must export the same value or none; export it once from the layout that holds them`,
+        );
+      }
+      set = below;
+    }
+    const result = stricter(own, set);
+    strictest = stricter(strictest, result);
+    return result;
+  };
+  await visit(plan.root, undefined);
+  const ensureStatic =
+    strictest === undefined || strictest.level === false
+      ? undefined
+      : { level: strictest.level, file: strictest.file };
+  if (mayWait !== undefined && ensureStatic !== undefined) {
+    throw new Error(
+      `${mayWait} exports instant = false, so the page may wait for the request without a shell, but ${ensureStatic.file} exports ensureStatic = '${ensureStatic.level}': remove one of them`,
+    );
+  }
+  return { mayWait, ensureStatic };
+}
+
+/** What made a shell's holes, for messages about them. */
+function holeCauses(store: RequestStore): string {
+  if (store.holes.size === 0) {
+    return 'something waits for the request that Spark cannot name, such as a client component calling useSearchParams(), or uncached work that is not a fetch';
+  }
+  return `it waits for ${[...store.holes].join(', ')}`;
 }
 
 /**
@@ -1503,7 +1629,7 @@ async function prerenderUntilSettled(
 async function buildShell(
   payload: Payload,
   middleware: boolean,
-  mayWait: boolean,
+  requirements: ShellRequirements,
 ): Promise<Response> {
   const store = requestStorage.getStore();
   if (store === undefined) throw new Error('a shell is built outside a request');
@@ -1514,8 +1640,23 @@ async function buildShell(
   const ssr = await import.meta.viteRsc.loadModule<typeof SsrEntry>('ssr', 'index');
   const shell = await ssr.prerenderShell(new Response(shellPayload).body ?? new ReadableStream());
   if (store.shellProblems.length > 0) throw new Error(store.shellProblems.join('\n'));
-  if (shell.prelude.length === 0 && !mayWait && !store.genericShell) {
-    const message = `${new URL(store.request.url).pathname} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request. Wrap it in <Suspense>, cache it with 'use cache', or export const instant = false to say the page may wait.`;
+  const path = new URL(store.request.url).pathname;
+  const required = requirements.ensureStatic;
+  // A route's shared shell has its parameters for holes and is kept only
+  // when it shows something: the pages of the route's values are checked.
+  if (required?.level === 'navigation' && shell.postponed !== null && !store.genericShell) {
+    throw new Error(
+      `${path} must be stored whole, as ${required.file} exports ensureStatic = 'navigation', but its shell has holes: ${holeCauses(store)}. Cache what the page shows with 'use cache', or lower ensureStatic to 'shell' to let parts of it be rendered per request inside <Suspense>.`,
+    );
+  }
+  if (shell.prelude.length === 0 && requirements.mayWait === undefined && !store.genericShell) {
+    const problem = `${path} has an empty static shell: something outside <Suspense> reads the request (cookies(), headers(), searchParams, connection()) or waits for uncached data, so the whole page waits for each request (${holeCauses(store)}). Wrap it in <Suspense> or cache it with 'use cache'`;
+    if (required !== undefined) {
+      throw new Error(
+        `${problem}; ${required.file} exports ensureStatic = '${required.level}', which requires a shell.`,
+      );
+    }
+    const message = `${problem}, or export const instant = false to say the page may wait.`;
     if (import.meta.env.DEV) reportServerError(new Error(message), 'static shell');
     // `spark build` lists lines with this prefix as warnings.
     else console.warn(`spark: warning: ${message}`);

@@ -194,6 +194,38 @@ whole page waits for each request, and `spark build` warns. Wrap it in
 `<Suspense>`, cache it, or `export const instant = false` from the page or a
 layout to say it may wait.
 
+### Requiring a page to stay static
+
+A page or a layout can require what it renders to stay static, so that a
+component that starts reading the request fails the build instead of
+quietly moving the page from its file to a render per request:
+
+```tsx
+export const ensureStatic = 'navigation';
+```
+
+- `'shell'`: the page must have a static shell. An empty shell fails the
+  build, where it would otherwise warn.
+- `'navigation'`: the page must have no holes, so it is stored whole. Any
+  hole fails the build. JavaScript middleware that applies to the page does
+  not count: the page is resumed for it, but what it shows stays static.
+- `'auto'`, or no export: nothing is required here; a level set elsewhere
+  on the page still holds.
+- `false`: nothing is required, and no segment above or below may require
+  a level.
+
+The error names what made the holes, such as `cookies()` or an uncached
+`fetch`. A level holds for the whole page: a layout's level covers every
+page below it, parallel routes included, and a level set in one parallel
+route covers the routes rendered beside it. A segment below may make it
+stricter, never weaker. Parallel routes rendered together must export the
+same value or none; to give them one, export it from the layout that holds
+them. `ensureStatic` cannot be combined with `export const instant = false`,
+and needs `cacheComponents`. Values of a route's parameters not listed by
+`generateStaticParams` are checked when their page is first kept: one that
+fails is logged and rendered per request. `spark dev` shows violations in
+the error overlay.
+
 The time and random values would be the same for every visitor if kept in
 a shell: `Date.now()`, `new Date()`, `Math.random()` and
 `crypto.randomUUID()` fail the build there. Call them in a `'use cache'`
