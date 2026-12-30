@@ -585,6 +585,8 @@ impl SparkBuilder {
             state: Arc::new(self.state),
             kv: kv.clone(),
             invalidations: Arc::clone(&invalidations),
+            routes: resolver.clone(),
+            base_path: self.config.base_path.as_str().into(),
         };
         let mut middleware = self.middleware;
         if let Some(global) = global_native {

@@ -408,7 +408,7 @@ impl Terminal for Finish {
 /// The URL pattern the route file that answers `plan` is for: its
 /// directories below the tree's root, without groups and slots.
 /// `(shop)/@cart/items/[id:int]/page.tsx` answers `/items/[id:int]`.
-fn route_pattern(plan: &Plan) -> Option<String> {
+pub(crate) fn route_pattern(plan: &Plan) -> Option<String> {
     let file = plan.leaf_file()?;
     let directories = file
         .rsplit_once('/')

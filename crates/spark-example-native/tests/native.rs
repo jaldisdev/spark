@@ -40,6 +40,10 @@ fn client() -> reqwest::Client {
 }
 
 async fn start() -> (SparkServer, String) {
+    start_with(spark::config::AppConfig::default()).await
+}
+
+async fn start_with(config: spark::config::AppConfig) -> (SparkServer, String) {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixture");
     let server = Spark::builder()
         .server(ServerConfig {
@@ -48,6 +52,7 @@ async fn start() -> (SparkServer, String) {
             ..ServerConfig::default()
         })
         .bundle(&fixture, fixture.join("index.js"))
+        .config(config)
         .native(native())
         .state(Greeting("hello"))
         .isolates(1)
@@ -299,5 +304,57 @@ async fn cookies_set_in_native_code_reach_the_response_and_the_rest_of_the_reque
         .expect("works");
     assert!(set_cookies(&plain).is_empty());
 
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn url_for_builds_urls_of_routes_the_tree_has() {
+    let (server, base) = start().await;
+    let links: Value = client()
+        .get(format!("{base}/api/links"))
+        .send()
+        .await
+        .expect("works")
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(links["sum"], "/api/sum/40/2");
+    assert_eq!(links["echo"], "/api/echo/ada%20l");
+    assert_eq!(links["itself"], "/api/links");
+    let refused = |name: &str, reason: &str| {
+        let text = links[name].as_str().expect("text");
+        assert!(
+            text.starts_with("refused:") && text.contains(reason),
+            "{name}: {text}"
+        );
+    };
+    refused("missing", r#"\"name\" is missing"#);
+    refused("unknown", r#"the pattern has no parameter \"page\""#);
+    refused("nowhere", "no route answers /api/nowhere");
+    refused(
+        "other",
+        "/api/sum/1/2 is answered by /api/sum/[a:int]/[b:int], not by this pattern",
+    );
+    server.shutdown().await.expect("the server must stop");
+}
+
+#[tokio::test]
+async fn url_for_starts_with_the_base_path() {
+    let config = spark::config::AppConfig {
+        base_path: "/docs".to_owned(),
+        ..spark::config::AppConfig::default()
+    };
+    let (server, base) = start_with(config).await;
+    let links: Value = client()
+        .get(format!("{base}/docs/api/links"))
+        .send()
+        .await
+        .expect("works")
+        .text()
+        .await
+        .map(|text| serde_json::from_str::<Value>(&text).expect("JSON"))
+        .expect("a body");
+    assert_eq!(links["sum"], "/docs/api/sum/40/2");
     server.shutdown().await.expect("the server must stop");
 }

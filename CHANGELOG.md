@@ -18,6 +18,9 @@ pre-1.0 caveat that minor versions may still break things.
   `spark::route::cookie` and set them with `spark::route::set_cookie`: the
   cookie goes out with the response, and the rest of the request, server
   components included, sees it.
+- `RouteContext::url_for` and `spark::route::url_for` give the URL of a
+  route from its pattern and parameters, checked against the route tree and
+  under the base path.
 
 ## [0.4.0] - 2026-12-22
 

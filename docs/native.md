@@ -155,6 +155,22 @@ does them, and when the application sets a cookie of the same name too,
 its own goes out last, so the browser keeps it. A cookie is for the whole
 site (`Path=/`) unless `.path()` says otherwise.
 
+### Links to other routes
+
+`context.url_for(pattern, params)` gives the URL of another route, from the
+pattern `href()` takes in JavaScript:
+
+```rust
+let location = context.url_for("/users/[id:int]", serde_json::json!({ "id": 42 }))?;
+// "/users/42", under the base path if there is one
+```
+
+The parameters are a struct or a map, a catch-all's value a list. It fails
+unless that route answers the URL in this request's route tree, so a
+misspelt pattern, a missing or unknown parameter, a value the converter
+does not take, or a route that shadows it are errors, not broken links.
+Middleware calls `spark::route::url_for(&request, pattern, params)`.
+
 ## Middleware
 
 `src/middleware.rs` wraps every request, outside all JavaScript middleware:

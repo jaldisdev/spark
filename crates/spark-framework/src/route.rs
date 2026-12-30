@@ -44,13 +44,15 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::HeaderValue;
 pub use http::{Method, StatusCode, header};
+use percent_encoding::utf8_percent_encode;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use spark_kv::{Kv, KvError};
-use spark_router::resolve::ParamValue;
+use spark_router::resolve::{ParamValue, Resolver};
 
 use crate::attributes::Attributes;
 use crate::cache::{Invalidations, revalidated_path_tag};
+use crate::cookie::COMPONENT;
 pub use crate::cookie::{Cookie, SameSite, cookie, cookies, set_cookie};
 use crate::dimensions::Dimensions;
 pub use crate::http::{Body, Request, Response};
@@ -312,6 +314,10 @@ pub(crate) struct Shared {
     pub(crate) state: Arc<StateMap>,
     pub(crate) kv: Kv,
     pub(crate) invalidations: Arc<Invalidations>,
+    /// The route tree, for [`url_for`]; `None` when the application has none.
+    pub(crate) routes: Option<Arc<Resolver>>,
+    /// The path the application is served under; empty at the root.
+    pub(crate) base_path: Arc<str>,
 }
 
 fn shared(request: &Request) -> Result<&Shared> {
@@ -350,6 +356,128 @@ pub fn kv(request: &Request) -> Result<Kv> {
     Ok(shared(request)?.kv.clone())
 }
 
+/// Where the request's routes are looked up: its host, and the tree
+/// middleware assigned it.
+#[derive(Clone)]
+struct RouteScope {
+    host: Option<String>,
+    tree: Option<String>,
+}
+
+impl RouteScope {
+    fn of(request: &Request) -> Self {
+        Self {
+            host: crate::rules::host_of(request),
+            tree: crate::hosts::assigned(request).map(str::to_owned),
+        }
+    }
+}
+
+/// The URL of the route `pattern` names, such as `/blog/[id:int]`, with
+/// `params` in its parameters, for middleware; see [`RouteContext::url_for`].
+pub fn url_for(request: &Request, pattern: &str, params: impl Serialize) -> Result<String> {
+    url_in(shared(request)?, &RouteScope::of(request), pattern, params)
+}
+
+/// The URL `pattern` gives with `params`, checked against the route tree.
+fn url_in(
+    shared: &Shared,
+    scope: &RouteScope,
+    pattern: &str,
+    params: impl Serialize,
+) -> Result<String> {
+    let refuse = |reason: String| Error::internal(format!("url_for({pattern:?}): {reason}"));
+    let values = match serde_json::to_value(params).map_err(|error| refuse(error.to_string()))? {
+        serde_json::Value::Object(values) => values,
+        serde_json::Value::Null => serde_json::Map::new(),
+        _ => {
+            return Err(refuse(
+                "the parameters must be a struct or a map".to_owned(),
+            ));
+        }
+    };
+    let path = fill(pattern, &values).map_err(refuse)?;
+    let routes = shared
+        .routes
+        .as_ref()
+        .ok_or_else(|| refuse("the application has no route tree".to_owned()))?;
+    let plan = routes
+        .resolve_in(&path, scope.host.as_deref(), scope.tree.as_deref())
+        .ok_or_else(|| refuse(format!("no route answers {path}")))?;
+    let answering = crate::dispatch::route_pattern(&plan)
+        .ok_or_else(|| refuse(format!("nothing answers {path} on its own")))?;
+    if answering != pattern {
+        return Err(refuse(format!(
+            "{path} is answered by {answering}, not by this pattern"
+        )));
+    }
+    Ok(format!("{}{path}", shared.base_path))
+}
+
+/// The path `pattern` gives with `values`, encoded as `href()` in JavaScript
+/// encodes it. Every value must be used.
+fn fill(
+    pattern: &str,
+    values: &serde_json::Map<String, serde_json::Value>,
+) -> std::result::Result<String, String> {
+    let text = |name: &str| -> std::result::Result<String, String> {
+        match values.get(name) {
+            Some(serde_json::Value::String(text)) => Ok(text.clone()),
+            Some(serde_json::Value::Number(number)) => Ok(number.to_string()),
+            Some(_) => Err(format!("{name:?} must be text or a number")),
+            None => Err(format!("{name:?} is missing")),
+        }
+    };
+    let mut used = Vec::new();
+    let mut segments = Vec::new();
+    for segment in pattern.split('/').filter(|segment| !segment.is_empty()) {
+        let optional = segment.starts_with("[[...") && segment.ends_with("]]");
+        if optional || (segment.starts_with("[...") && segment.ends_with(']')) {
+            let inner = segment.trim_start_matches('[').trim_end_matches(']');
+            let name = inner
+                .trim_start_matches("...")
+                .split([':', '='])
+                .next()
+                .unwrap_or_default();
+            used.push(name.to_owned());
+            let parts = match values.get(name) {
+                None if optional => continue,
+                Some(serde_json::Value::Array(parts)) if !parts.is_empty() => parts,
+                _ => return Err(format!("{name:?} needs a list of at least one segment")),
+            };
+            for part in parts {
+                let serde_json::Value::String(part) = part else {
+                    return Err(format!("the segments of {name:?} must be text"));
+                };
+                segments.push(utf8_percent_encode(part, COMPONENT).to_string());
+            }
+            continue;
+        }
+        let mut filled = String::new();
+        let mut rest = segment;
+        while let Some(start) = rest.find('[') {
+            let end = rest[start..]
+                .find(']')
+                .map(|end| start + end)
+                .ok_or_else(|| format!("{segment:?} has an unclosed parameter"))?;
+            filled.push_str(&rest[..start]);
+            let name = rest[start + 1..end]
+                .split([':', '='])
+                .next()
+                .unwrap_or_default();
+            used.push(name.to_owned());
+            filled.push_str(&utf8_percent_encode(&text(name)?, COMPONENT).to_string());
+            rest = &rest[end + 1..];
+        }
+        filled.push_str(rest);
+        segments.push(filled);
+    }
+    if let Some(unknown) = values.keys().find(|name| !used.contains(name)) {
+        return Err(format!("the pattern has no parameter {unknown:?}"));
+    }
+    Ok(format!("/{}", segments.join("/")))
+}
+
 /// The surroundings of one request to a native route.
 pub struct RouteContext<P = Params> {
     /// The route's parameters, converted by the route's converters and then
@@ -357,10 +485,23 @@ pub struct RouteContext<P = Params> {
     pub params: P,
     dimensions: Dimensions,
     attributes: Attributes,
+    scope: RouteScope,
     shared: Shared,
 }
 
 impl<P> RouteContext<P> {
+    /// The URL of the route `pattern` names, such as `/blog/[id:int]`, with
+    /// `params` in its parameters: a struct or a map, a catch-all's value a
+    /// list. It fails unless the URL is answered by that route, in this
+    /// request's tree, and starts with the application's base path.
+    ///
+    /// ```ignore
+    /// let location = context.url_for("/users/[id:int]", serde_json::json!({ "id": 42 }))?;
+    /// ```
+    pub fn url_for(&self, pattern: &str, params: impl Serialize) -> Result<String> {
+        url_in(&self.shared, &self.scope, pattern, params)
+    }
+
     /// A dimension middleware set for this request, such as the locale.
     pub fn dimension(&self, name: &str) -> Option<&str> {
         self.dimensions.get(name)
@@ -472,12 +613,14 @@ where
             };
             let dimensions = crate::dimensions::of(&request);
             let attributes = crate::attributes::of(&request);
+            let scope = RouteScope::of(&request);
             handler(
                 request,
                 RouteContext {
                     params,
                     dimensions,
                     attributes,
+                    scope,
                     shared,
                 },
             )
@@ -557,12 +700,14 @@ where
             };
             let dimensions = crate::dimensions::of(&request);
             let attributes = crate::attributes::of(&request);
+            let scope = RouteScope::of(&request);
             middleware(
                 request,
                 RouteContext {
                     params,
                     dimensions,
                     attributes,
+                    scope,
                     shared,
                 },
                 next,
@@ -761,5 +906,49 @@ impl Native {
                 Error::internal(message).into_response()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::fill;
+
+    fn filled(pattern: &str, values: serde_json::Value) -> std::result::Result<String, String> {
+        match values {
+            serde_json::Value::Object(values) => fill(pattern, &values),
+            _ => Err("not an object".to_owned()),
+        }
+    }
+
+    #[test]
+    fn fills_parameters_as_href_does() {
+        assert_eq!(filled("/", json!({})).as_deref(), Ok("/"));
+        assert_eq!(
+            filled("/files/[...path]", json!({ "path": ["a b", "c"] })).as_deref(),
+            Ok("/files/a%20b/c")
+        );
+        assert_eq!(
+            filled("/docs/[[...rest]]", json!({})).as_deref(),
+            Ok("/docs")
+        );
+        assert_eq!(
+            filled("/data/[file].json", json!({ "file": "x/y" })).as_deref(),
+            Ok("/data/x%2Fy.json")
+        );
+        assert_eq!(
+            filled("/blog/[id:int]", json!({ "id": 7 })).as_deref(),
+            Ok("/blog/7")
+        );
+    }
+
+    #[test]
+    fn refuses_what_does_not_fit() {
+        assert!(filled("/files/[...path]", json!({ "path": [] })).is_err());
+        assert!(filled("/files/[...path]", json!({ "path": [1] })).is_err());
+        assert!(filled("/blog/[id]", json!({ "id": true })).is_err());
+        assert!(filled("/blog/[id", json!({ "id": 1 })).is_err());
+        assert!(filled("/blog", json!({ "id": 1 })).is_err());
     }
 }
