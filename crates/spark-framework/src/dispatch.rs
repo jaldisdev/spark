@@ -35,6 +35,7 @@ use tracing::Instrument as _;
 use crate::assets::StaticAssets;
 use crate::compression;
 use crate::config::ActionsConfig;
+use crate::cookie::PendingCookies;
 use crate::http::{self as spark_http, Body, Connection, Request, RequestBody, Response};
 use crate::images::{IMAGE_PATH, ImageService};
 use crate::metrics;
@@ -84,9 +85,13 @@ pub(crate) struct Chain {
 impl Chain {
     pub(crate) async fn run(&self, mut request: Request) -> Response {
         request.extensions_mut().insert(self.shared.clone());
-        Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal))
+        let cookies = PendingCookies::default();
+        request.extensions_mut().insert(cookies.clone());
+        let mut response = Next::start(Arc::clone(&self.middleware), Arc::clone(&self.terminal))
             .run(request)
-            .await
+            .await;
+        cookies.apply(&mut response);
+        response
     }
 }
 

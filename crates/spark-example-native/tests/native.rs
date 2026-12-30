@@ -242,3 +242,62 @@ async fn native_middleware_and_commands() {
     );
     server.shutdown().await.expect("the server must stop");
 }
+
+#[tokio::test]
+async fn cookies_set_in_native_code_reach_the_response_and_the_rest_of_the_request() {
+    let (server, base) = start().await;
+    let set_cookies = |response: &reqwest::Response| -> Vec<String> {
+        response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|value| value.to_str().expect("text").to_owned())
+            .collect()
+    };
+
+    // Middleware sets one, the native route sees it and sets another.
+    let native = client()
+        .get(format!("{base}/api/cookies"))
+        .header("x-set-theme", "dark mode")
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(
+        set_cookies(&native),
+        ["theme=dark%20mode; Path=/", "visited=yes; Path=/; HttpOnly"]
+    );
+    let seen: Value = serde_json::from_str(&native.text().await.expect("a body")).expect("JSON");
+    assert_eq!(seen, json!({ "theme": "dark mode", "visited": "yes" }));
+
+    // JavaScript sees the cookies as the browser will send them from now
+    // on, and its own cookie of the same name goes out last.
+    let javascript = client()
+        .get(format!("{base}/api/js"))
+        .header("cookie", "keep=1; other=2")
+        .header("x-set-theme", "dark")
+        .header("x-clear-keep", "yes")
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(
+        set_cookies(&javascript),
+        [
+            "theme=dark; Path=/",
+            "keep=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "theme=javascript; Path=/",
+        ]
+    );
+    let body: Value =
+        serde_json::from_str(&javascript.text().await.expect("a body")).expect("JSON");
+    assert_eq!(body["cookie"], "other=2; theme=dark");
+
+    // Nothing set, nothing sent.
+    let plain = client()
+        .get(format!("{base}/api/js"))
+        .send()
+        .await
+        .expect("works");
+    assert!(set_cookies(&plain).is_empty());
+
+    server.shutdown().await.expect("the server must stop");
+}

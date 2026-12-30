@@ -124,6 +124,37 @@ Native routes are part of the same route tree as the JavaScript ones: they
 match and are ordered by the same rules, and redirects, rewrites and Rust
 middleware apply to them.
 
+### Cookies
+
+```rust
+use spark::route::{Cookie, Request, Result, SameSite, cookie, set_cookie};
+use std::time::Duration;
+
+pub async fn post(mut request: Request) -> Result<&'static str> {
+    let theme = cookie(&request, "theme"); // Option<String>, decoded
+    set_cookie(
+        &mut request,
+        Cookie::new("seen", "yes")
+            .max_age(Duration::from_secs(86_400))
+            .http_only(true)
+            .secure(true)
+            .same_site(SameSite::Lax),
+    )?;
+    Ok("ok")
+}
+```
+
+`cookie(&request, name)` and `cookies(&request)` read what the request
+carries, decoded. `set_cookie(&mut request, cookie)` works in handlers and
+middleware alike: the cookie goes out with the response, whatever answers
+it, and everything that handles the request after the call sees it among
+the request's cookies, `cookies()` in server components included.
+`Cookie::removal(name)` removes one, for the browser and for the rest of
+the request. Values are encoded and decoded as `cookies()` in JavaScript
+does them, and when the application sets a cookie of the same name too,
+its own goes out last, so the browser keeps it. A cookie is for the whole
+site (`Path=/`) unless `.path()` says otherwise.
+
 ## Middleware
 
 `src/middleware.rs` wraps every request, outside all JavaScript middleware:
@@ -149,7 +180,8 @@ parameters: `middleware(request, context, next)`.
 
 Middleware reads the [application state](#application-state) with
 `spark::route::state::<T>(&request)` and the key-value store with
-`spark::route::kv(&request)`. `spark::route::rewrite(&mut request, "/d/42")`
+`spark::route::kv(&request)`, and sets [cookies](#cookies) for the response
+and the rest of the request with `spark::route::set_cookie(&mut request, …)`. `spark::route::rewrite(&mut request, "/d/42")`
 answers the request as if it had asked for another path, while the browser
 keeps its URL, as a configured rewrite does: for decisions a URL pattern
 cannot make, such as one that depends on what an id names.

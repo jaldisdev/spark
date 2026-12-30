@@ -25,5 +25,16 @@ export default async function handler(request, context) {
   if (new URL(request.url).pathname === '/greet') {
     return new Response(hello('ada'));
   }
-  return Response.json({ answeredBy: 'javascript', route: context?.route?.leaf ?? null });
+  const headers = new Headers();
+  // The application's own cookie of the same name goes out after the one
+  // Rust middleware set, so it is the one the browser keeps.
+  if (request.headers.has('x-set-theme')) headers.append('set-cookie', 'theme=javascript; Path=/');
+  return Response.json(
+    {
+      answeredBy: 'javascript',
+      route: context?.route?.leaf ?? null,
+      ...(request.headers.has('cookie') ? { cookie: request.headers.get('cookie') } : {}),
+    },
+    { headers },
+  );
 }

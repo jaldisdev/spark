@@ -28,6 +28,7 @@ pub mod cache;
 pub mod cli;
 mod compression;
 pub mod config;
+pub(crate) mod cookie;
 pub mod dimensions;
 mod dispatch;
 pub mod fetch_cache;

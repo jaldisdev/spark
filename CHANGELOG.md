@@ -14,6 +14,10 @@ pre-1.0 caveat that minor versions may still break things.
 - `export const ensureStatic` from a page or layout requires its pages to
   stay static under `cacheComponents`: `'shell'` fails the build for an
   empty static shell, `'navigation'` for any hole, naming what made it.
+- Native route handlers and middleware read cookies with
+  `spark::route::cookie` and set them with `spark::route::set_cookie`: the
+  cookie goes out with the response, and the rest of the request, server
+  components included, sees it.
 
 ## [0.4.0] - 2026-12-22
 

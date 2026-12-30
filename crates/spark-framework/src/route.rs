@@ -51,6 +51,7 @@ use spark_router::resolve::ParamValue;
 
 use crate::attributes::Attributes;
 use crate::cache::{Invalidations, revalidated_path_tag};
+pub use crate::cookie::{Cookie, SameSite, cookie, cookies, set_cookie};
 use crate::dimensions::Dimensions;
 pub use crate::http::{Body, Request, Response};
 pub use crate::middleware::Next;
