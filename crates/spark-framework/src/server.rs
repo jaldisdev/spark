@@ -237,6 +237,7 @@ pub struct SparkBuilder {
     image_cache: Option<PathBuf>,
     prerendered: Option<PathBuf>,
     prerendering: bool,
+    blocking: Option<std::time::Duration>,
 }
 
 impl SparkBuilder {
@@ -407,6 +408,14 @@ impl SparkBuilder {
     /// The pages `spark build` prerendered, served without JavaScript.
     pub fn prerendered(mut self, directory: impl Into<PathBuf>) -> Self {
         self.prerendered = Some(directory.into());
+        self
+    }
+
+    /// Warn when one poll of a native route handler or middleware takes
+    /// longer than `threshold`, holding the worker thread every other
+    /// request scheduled on it waits for. `spark dev` warns from 100 ms.
+    pub fn warn_blocking(mut self, threshold: std::time::Duration) -> Self {
+        self.blocking = Some(threshold);
         self
     }
 
@@ -587,6 +596,7 @@ impl SparkBuilder {
             invalidations: Arc::clone(&invalidations),
             routes: resolver.clone(),
             base_path: self.config.base_path.as_str().into(),
+            blocking: self.blocking,
         };
         let mut middleware = self.middleware;
         if let Some(global) = global_native {

@@ -24,6 +24,7 @@
 
 mod assets;
 pub mod attributes;
+mod blocking;
 pub mod cache;
 pub mod cli;
 mod compression;

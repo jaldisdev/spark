@@ -21,6 +21,9 @@ pre-1.0 caveat that minor versions may still break things.
 - `RouteContext::url_for` and `spark::route::url_for` give the URL of a
   route from its pattern and parameters, checked against the route tree and
   under the base path.
+- `spark dev` warns when a native route handler or middleware holds a worker
+  thread for over 100 ms in one poll, naming its file;
+  `SparkBuilder::warn_blocking` turns the warning on elsewhere.
 
 ## [0.4.0] - 2026-12-22
 

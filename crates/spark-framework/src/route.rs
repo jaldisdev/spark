@@ -40,6 +40,7 @@ use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderValue;
@@ -51,6 +52,7 @@ use spark_kv::{Kv, KvError};
 use spark_router::resolve::{ParamValue, Resolver};
 
 use crate::attributes::Attributes;
+use crate::blocking::Watched;
 use crate::cache::{Invalidations, revalidated_path_tag};
 use crate::cookie::COMPONENT;
 pub use crate::cookie::{Cookie, SameSite, cookie, cookies, set_cookie};
@@ -318,6 +320,23 @@ pub(crate) struct Shared {
     pub(crate) routes: Option<Arc<Resolver>>,
     /// The path the application is served under; empty at the root.
     pub(crate) base_path: Arc<str>,
+    /// How long one poll of native code may take before it is reported as
+    /// blocking; `None` reports nothing.
+    pub(crate) blocking: Option<Duration>,
+}
+
+impl Shared {
+    /// `future`, reported as `label` when a poll of it blocks.
+    fn watched<'a>(
+        &self,
+        label: &Arc<str>,
+        future: BoxFuture<'a, Response>,
+    ) -> BoxFuture<'a, Response> {
+        match self.blocking {
+            Some(threshold) => Box::pin(Watched::new(future, Arc::clone(label), threshold)),
+            None => future,
+        }
+    }
 }
 
 fn shared(request: &Request) -> Result<&Shared> {
@@ -721,13 +740,18 @@ where
 /// A middleware bound to one request's parameters, as the chain runs it.
 pub(crate) struct Bound {
     pub(crate) middleware: NativeMiddleware,
+    /// Its file, for reports.
+    pub(crate) file: Arc<str>,
     pub(crate) params: Vec<(String, ParamValue)>,
     pub(crate) shared: Shared,
 }
 
 impl Middleware for Bound {
     fn handle(&self, request: Request, next: Next) -> BoxFuture<'_, Response> {
-        (self.middleware.0)(request, self.params.clone(), self.shared.clone(), next)
+        self.shared.watched(
+            &self.file,
+            (self.middleware.0)(request, self.params.clone(), self.shared.clone(), next),
+        )
     }
 }
 
@@ -776,9 +800,15 @@ impl Middleware for MatchedMiddleware {
         if self.matchers.matching(&facts).is_empty() {
             return Box::pin(next.run(request));
         }
-        (self.middleware.0)(request, Vec::new(), self.shared.clone(), next)
+        self.shared.watched(
+            &GLOBAL_MIDDLEWARE_FILE.into(),
+            (self.middleware.0)(request, Vec::new(), self.shared.clone(), next),
+        )
     }
 }
+
+/// The global middleware's file, for reports.
+const GLOBAL_MIDDLEWARE_FILE: &str = "src/middleware.rs";
 
 /// An application's native code: its route handlers and middleware by their
 /// file in the route tree, and its command modules.
@@ -893,8 +923,10 @@ impl Native {
             }
             return response;
         };
+        let label: Arc<str> = format!("{path} {method}").into();
+        let handling = shared.watched(&label, (handler.0)(request, params, shared.clone()));
         // Its own task, so a panic ends this request and not the server.
-        match tokio::spawn((handler.0)(request, params, shared)).await {
+        match tokio::spawn(handling).await {
             Ok(response) => response,
             Err(error) => {
                 let message = if error.is_panic() {

@@ -23,6 +23,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::blocking::Excluded;
 use crate::http::{Request, Response};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -53,16 +54,21 @@ impl Next {
     }
 
     pub async fn run(self, request: Request) -> Response {
-        match self.chain.get(self.position).map(Arc::clone) {
-            Some(middleware) => {
-                let next = Self {
-                    position: self.position + 1,
-                    ..self
-                };
-                middleware.handle(request, next).await
+        // What follows is not the calling middleware's own work, should a
+        // poll of it be timed (`crate::blocking`).
+        Excluded::new(async move {
+            match self.chain.get(self.position).map(Arc::clone) {
+                Some(middleware) => {
+                    let next = Self {
+                        position: self.position + 1,
+                        ..self
+                    };
+                    middleware.handle(request, next).await
+                }
+                None => self.terminal.respond(request).await,
             }
-            None => self.terminal.respond(request).await,
-        }
+        })
+        .await
     }
 }
 

@@ -37,6 +37,10 @@ use spark_transport::observability::ExporterConfig;
 /// Set by the npm `spark dev` to the Vite dev server's address.
 const DEV_ORIGIN_VARIABLE: &str = "SPARK_DEV_ORIGIN";
 
+/// How long a poll of native code may take in development before it is
+/// reported as blocking: generous, as development builds are unoptimised.
+const DEVELOPMENT_BLOCKING_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(100);
+
 const USAGE: &str = "\
 Usage: spark start [options]
        spark dev [options]
@@ -589,6 +593,7 @@ fn start(
         fetch_cache.enabled = false;
         builder = builder
             .bundle(&directory, directory.join("runner.js"))
+            .warn_blocking(DEVELOPMENT_BLOCKING_THRESHOLD)
             .isolates(isolates.unwrap_or(1));
         // The application's files are the dev server's to serve, images too.
         // Vite serves them under the base path, as the browser asks for them.

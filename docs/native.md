@@ -171,6 +171,23 @@ misspelt pattern, a missing or unknown parameter, a value the converter
 does not take, or a route that shadows it are errors, not broken links.
 Middleware calls `spark::route::url_for(&request, pattern, params)`.
 
+### Blocking the executor
+
+Handlers and middleware run on the server's worker threads, shared by every
+request. Code that blocks one (`std::thread::sleep`, synchronous file or
+network access, a long computation) delays every request scheduled on it.
+`spark dev` warns when one poll of a native route handler or middleware
+holds its thread for more than 100 ms, naming the file:
+
+```
+WARN file=api/report/route.rs GET milliseconds=412: native code held a worker thread for 412 ms without yielding, …
+```
+
+Move such work into `tokio::task::spawn_blocking`. A middleware is not
+blamed for what comes after it in `next.run`. In production, the warning
+is off unless `SparkBuilder::warn_blocking(threshold)` turns it on.
+Commands are not watched.
+
 ## Middleware
 
 `src/middleware.rs` wraps every request, outside all JavaScript middleware:

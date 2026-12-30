@@ -4438,6 +4438,7 @@ dependencies = [
  "spark-framework",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

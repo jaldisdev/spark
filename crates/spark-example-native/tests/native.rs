@@ -20,6 +20,8 @@
 #![allow(clippy::expect_used)]
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use spark::transport::config::{BindAddress, HttpVersion, ServerConfig};
@@ -44,8 +46,15 @@ async fn start() -> (SparkServer, String) {
 }
 
 async fn start_with(config: spark::config::AppConfig) -> (SparkServer, String) {
+    start_built(config, |builder| builder).await
+}
+
+async fn start_built(
+    config: spark::config::AppConfig,
+    configure: impl FnOnce(spark::SparkBuilder) -> spark::SparkBuilder,
+) -> (SparkServer, String) {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixture");
-    let server = Spark::builder()
+    let server = configure(Spark::builder())
         .server(ServerConfig {
             bind: BindAddress::tcp("127.0.0.1", 0),
             http: HttpVersion::Http1,
@@ -357,4 +366,68 @@ async fn url_for_starts_with_the_base_path() {
         .expect("a body");
     assert_eq!(links["sum"], "/docs/api/sum/40/2");
     server.shutdown().await.expect("the server must stop");
+}
+
+/// What the tests of this binary log, from the first test that asks on.
+fn captured_logs() -> Arc<Mutex<Vec<u8>>> {
+    static LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+    Arc::clone(LOGS.get_or_init(|| {
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&logs);
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || Captured(Arc::clone(&writer)))
+            .init();
+        logs
+    }))
+}
+
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_code_that_blocks_its_thread_is_reported() {
+    let logs = captured_logs();
+    let (server, base) = start_built(spark::config::AppConfig::default(), |builder| {
+        builder.warn_blocking(Duration::from_millis(50))
+    })
+    .await;
+    let response = client()
+        .get(format!("{base}/api/blocking"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(response.text().await.expect("a body"), "done");
+    let fine = client()
+        .get(format!("{base}/api/sum/1/1"))
+        .send()
+        .await
+        .expect("works");
+    assert_eq!(fine.text().await.expect("a body"), "2");
+    server.shutdown().await.expect("the server must stop");
+
+    let logged =
+        String::from_utf8_lossy(&logs.lock().unwrap_or_else(PoisonError::into_inner)).into_owned();
+    let warnings: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("without yielding"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logged}");
+    assert!(
+        warnings[0].contains("file=api/blocking/route.rs GET"),
+        "{logged}"
+    );
 }

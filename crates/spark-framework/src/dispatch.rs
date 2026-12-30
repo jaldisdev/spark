@@ -746,10 +746,11 @@ impl Application {
             .map(|plan| {
                 native_middleware_files(plan)
                     .iter()
-                    .filter_map(|file| self.native.scoped(file))
-                    .map(|middleware| {
+                    .filter_map(|file| Some((file, self.native.scoped(file)?)))
+                    .map(|(file, middleware)| {
                         Arc::new(Bound {
                             middleware: middleware.clone(),
+                            file: file.as_str().into(),
                             params: plan.params.clone(),
                             shared: self.shared.clone(),
                         }) as Arc<dyn Middleware>
