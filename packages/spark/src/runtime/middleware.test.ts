@@ -36,7 +36,7 @@ const tagging =
     return response;
   };
 
-const rewriting: Middleware = (request, next: Next) => {
+const rewriting: Middleware = (request, next) => {
   const url = new URL(request.url);
   if (url.pathname !== '/old') return next();
   return next(new Request(new URL('/new?from=old', url), request));

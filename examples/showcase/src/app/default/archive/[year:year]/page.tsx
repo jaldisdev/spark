@@ -21,7 +21,7 @@ import type { PageProps } from '@jaldis/spark/routes';
 
 export default async function Archive({ params }: PageProps<'/archive/[year:year]'>) {
   const { year } = await params;
-  const next: number = year + 1;
+  const next = year + 1;
   return (
     <main>
       <h1>Archive {year}</h1>

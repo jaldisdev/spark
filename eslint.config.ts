@@ -51,6 +51,9 @@ export default defineConfig(
         'error',
         { 'ts-expect-error': 'allow-with-description' },
       ],
+      // Reads the route string in `LayoutProps<'/gallery', 'modal'>` as a declared
+      // key, so it flags every layout that destructures its slots.
+      '@typescript-eslint/no-unused-destructure-type-properties': 'off',
       'no-empty': ['error', { allowEmptyCatch: false }],
       'no-var': 'error',
       'prefer-const': 'error',
