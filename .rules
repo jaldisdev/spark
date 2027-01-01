@@ -80,7 +80,7 @@
   //
   // This source file is part of the Spark open source project.
   //
-  // Copyright (c) 2026 Jaldis B.V.
+  // Copyright (c) 2026-present Jaldis B.V.
   //
   // Licensed under the MIT OR Apache-2.0 license (the "License");
   // you may not use this file except in compliance with the License.
@@ -98,5 +98,5 @@
   ```
 * Leave one blank line between the header and the first line of code.
 * In shell scripts, the header follows the shebang line and uses `#` comments.
-* Keep the year a file was first added. Do not update it on later edits.
+* The year range is always `2026-present`, the year the project started. Do not change it for new files or on later edits.
 * Do not name other projects in headers or comments, including where code was adapted from.
